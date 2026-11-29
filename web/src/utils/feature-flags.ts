@@ -633,3 +633,17 @@ export const AGENTS_COLUMN_PICKER_FLAG = 'web.agents_column_picker';
 export function agentsColumnPickerEnabled(): boolean {
   return isFeatureEnabled(AGENTS_COLUMN_PICKER_FLAG);
 }
+
+/**
+ * Native MCP client OAuth login and verification flow (hub.mcp_client_auth,
+ * ptone/scion#10066): gates the private per-agent MCP auth review page
+ * (`/agents/:id/mcp-auth`). Presentation only: the hub enforces the experiment
+ * on all `/api/v1/agents/:id/mcp-auth/*` endpoints (404 while off).
+ * Default OFF.
+ */
+export const MCP_CLIENT_AUTH_FLAG = 'hub.mcp_client_auth';
+
+/** Whether the private MCP client auth review UI is enabled in this session. */
+export function mcpClientAuthEnabled(): boolean {
+  return isFeatureEnabled(MCP_CLIENT_AUTH_FLAG);
+}
