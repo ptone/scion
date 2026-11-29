@@ -106,6 +106,7 @@ func scopesForRole(role AgentRole) []AgentTokenScope {
 			// artifacts homed in the agent's own project.
 			ScopeProjectArtifactWrite,
 			ScopeProjectArtifactRequestReview,
+			ScopeSystemOneEvaluate,
 		}
 	case AgentRoleFull:
 		return []AgentTokenScope{
@@ -124,6 +125,7 @@ func scopesForRole(role AgentRole) []AgentTokenScope {
 			ScopeProjectArtifactRead,
 			ScopeProjectArtifactWrite,
 			ScopeProjectArtifactRequestReview,
+			ScopeSystemOneEvaluate,
 		}
 	case "":
 		return nil

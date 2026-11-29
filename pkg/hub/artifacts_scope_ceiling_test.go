@@ -168,6 +168,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 		ScopeProjectArtifactWrite:         true,
 		ScopeProjectArtifactRequestReview: true,
 		ScopeProjectSkillWrite:            true,
+		ScopeSystemOneEvaluate:            true,
 	}
 	require.NoError(t, checkCeilingOptionalRoleScopesReviewed(ceilingOptionalRoleScopes, reviewed, ScopesForRole))
 
@@ -177,6 +178,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectArtifactWrite:         true,
 			ScopeProjectArtifactRequestReview: true,
 			ScopeProjectSkillWrite:            true,
+			ScopeSystemOneEvaluate:            true,
 			ScopeProjectTemplateWrite:         true,
 		}
 		err := checkCeilingOptionalRoleScopesReviewed(candidate, reviewed, ScopesForRole)
@@ -191,6 +193,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectArtifactWrite:         false,
 			ScopeProjectArtifactRequestReview: true,
 			ScopeProjectSkillWrite:            true,
+			ScopeSystemOneEvaluate:            true,
 		}
 		err := checkCeilingOptionalRoleScopesReviewed(bad, reviewed, ScopesForRole)
 		require.Error(t, err)

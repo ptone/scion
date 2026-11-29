@@ -149,6 +149,8 @@ var expectedSelectorRegistry = map[string][]string{
 
 	// Project System One instance allowlist (owner/admin rule applies on top).
 	"project:manage_system_one_instances": {"project.manage_system_one_instances"},
+	// Standalone System One evaluation (ptone/scion#10138).
+	"system_one:evaluate": {"system_one.evaluate"},
 
 	// scheduled_event selectors (reads, cancellation, pause and authoring).
 	"scheduled_event:delete": {"scheduled_event.delete"},
