@@ -127,6 +127,7 @@ type CompositeStore struct {
 	*AgentReincarnationStore
 	*UserTerminalWorkspaceStore
 	*UserExecContainerStore
+	*MCPAuthAttemptStore
 	*HubInstanceStore
 	*TestIdentityDelegationStore
 	*UserDeletionStore
@@ -378,6 +379,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		AgentReincarnationStore:     NewAgentReincarnationStore(client),
 		UserTerminalWorkspaceStore:  NewUserTerminalWorkspaceStore(client),
 		UserExecContainerStore:      NewUserExecContainerStore(client),
+		MCPAuthAttemptStore:         NewMCPAuthAttemptStore(client),
 		HubInstanceStore:            NewHubInstanceStore(client),
 		TestIdentityDelegationStore: NewTestIdentityDelegationStore(client),
 		UserDeletionStore:           NewUserDeletionStore(client),
