@@ -510,6 +510,9 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/admin\/skill-registries\/[^/]+$/)) {
       return 'Skill Registry';
     }
+    if (path.startsWith('/prototype/mcp-auth/')) {
+      return 'MCP Auth Prototype';
+    }
 
     return 'Page Not Found';
   }

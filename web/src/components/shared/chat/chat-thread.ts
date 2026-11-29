@@ -6780,7 +6780,7 @@ export class ScionChatThread extends LitElement {
       if (
         node instanceof Element &&
         node.matches(
-          'a, button, summary, sl-button, sl-icon-button, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, .entity-link, .mention, .reply-preview'
+          'a, button, summary, sl-button, sl-icon-button, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, scion-mcp-auth-chat-card, .entity-link, .mention, .reply-preview'
         )
       ) {
         return;
@@ -7780,6 +7780,7 @@ export class ScionChatThread extends LitElement {
             : nothing}
           ${this.renderRetentionNotice()}
           ${guard([this.messageRowsVersion, this.seenExpired], () => this.renderMessages())}
+          ${this.renderMcpAuthPrototypeCard()}
           ${
             // On a phone or tablet the typing indicator is the last item in
             // the list, so it takes no room from the composer and someone
@@ -7817,6 +7818,25 @@ export class ScionChatThread extends LitElement {
       return nothing;
     }
     return renderRetentionDivider(this.retentionPurgedBefore);
+  }
+
+  private _mcpAuthPrototypeLoaded = false;
+
+  private renderMcpAuthPrototypeCard(): TemplateResult | typeof nothing {
+    if (this.threadName !== 'release-planning' || this.filtered) {
+      return nothing;
+    }
+    if (!this._mcpAuthPrototypeLoaded) {
+      this._mcpAuthPrototypeLoaded = true;
+      void import('../../../prototype/mcp-auth/chat-card.js').then(() => {
+        this.requestUpdate();
+      });
+    }
+    const chatPath =
+      this.projectId && this.conversationKey
+        ? `/chat/space/${this.projectId}/thread/${this.conversationKey}`
+        : '/chat';
+    return html`<scion-mcp-auth-chat-card .chatPath=${chatPath}></scion-mcp-auth-chat-card>`;
   }
 
   private renderMessages() {

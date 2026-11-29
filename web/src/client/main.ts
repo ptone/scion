@@ -781,6 +781,21 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/github-app-setup.js'),
   },
   {
+    pattern: /^\/prototype\/mcp-auth\/review$/,
+    tag: 'scion-page-mcp-auth-review',
+    load: () => import('../prototype/mcp-auth/review-page.js'),
+  },
+  {
+    pattern: /^\/prototype\/mcp-auth\/provider$/,
+    tag: 'scion-page-mcp-auth-provider',
+    load: () => import('../prototype/mcp-auth/provider-page.js'),
+  },
+  {
+    pattern: /^\/prototype\/mcp-auth\/template$/,
+    tag: 'scion-page-mcp-auth-template',
+    load: () => import('../prototype/mcp-auth/template-page.js'),
+  },
+  {
     pattern: /^\/projects\/new$/,
     tag: 'scion-page-project-create',
     load: () => import('../components/pages/project-create.js'),
