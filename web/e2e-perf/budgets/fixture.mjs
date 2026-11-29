@@ -206,6 +206,7 @@ export function buildFixture() {
           'hub.jira_integration': false,
           'hub.k8s_workload_identity_setup': false,
           'hub.large_uploads': false,
+          'hub.mcp_client_auth': false,
           'hub.message_policies': false,
           'hub.system_one': false,
           'hub.triggers': false,
