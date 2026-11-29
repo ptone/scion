@@ -38,7 +38,7 @@ export class ScionPageMcpAuthReview extends LitElement {
     }
 
     .page {
-      max-width: 52rem;
+      max-width: 46rem;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -177,27 +177,6 @@ export class ScionPageMcpAuthReview extends LitElement {
       color: var(--scion-success-text);
       font-weight: 600;
     }
-
-    .log-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.35rem;
-      font-family: var(--scion-font-mono);
-      font-size: 0.78rem;
-    }
-
-    .log-item {
-      padding: 0.35rem 0.5rem;
-      border-radius: var(--scion-radius-sm, 0.25rem);
-      background: var(--scion-bg-subtle);
-    }
-
-    .log-rejected {
-      border-left: 3px solid var(--scion-warning-text);
-    }
   `;
 
   override connectedCallback(): void {
@@ -230,18 +209,13 @@ export class ScionPageMcpAuthReview extends LitElement {
   private renderWrongUserView(s: McpAuthSnapshot): TemplateResult {
     return html`
       <div class="card" data-testid="mcp-auth-wrong-user-view">
-        <span class="eyebrow">Private connection view · Access restricted (illustrative)</span>
+        <span class="eyebrow">Private connection view</span>
         <h2>Intended account owner required</h2>
         <p>
-          This connection request belongs to <strong>${MCP_AUTH_FIXTURE.ownerName}</strong>. You are
-          currently previewing as <strong>${MCP_AUTH_FIXTURE.teammateName}</strong>
-          (${MCP_AUTH_FIXTURE.teammateIdentity}). Shared chat membership grants no account access
-          and shows no actionable controls.
+          This connection request belongs to <strong>${MCP_AUTH_FIXTURE.ownerName}</strong>. Shared
+          chat membership grants no account access.
         </p>
-        <p class="muted">
-          Status: <strong>${s.state === 'ready' ? 'Ready' : 'Pending'}</strong>. Viewer mode is an
-          illustrative presentation scenario, not a tested authorization mechanism.
-        </p>
+        <p class="muted">Status: <strong>${s.state === 'ready' ? 'Ready' : 'Pending'}</strong>.</p>
         <div class="actions">
           <sl-button variant="default" @click=${(): void => navigateTo(s.chatReturnPath)}>
             Back to chat
@@ -257,18 +231,14 @@ export class ScionPageMcpAuthReview extends LitElement {
 
     return html`
       <div>
-        <div class="eyebrow">
-          Private connection view · visible to ${f.ownerName} (${f.ownerIdentity})
-        </div>
+        <div class="eyebrow">Private connection view · visible to ${f.ownerName}</div>
         <h2>${this.headingForState(s.state)}</h2>
       </div>
 
       <div class="steps" aria-label="Authorization progress">
         <span class="step ${stepIdx === 0 ? 'active' : stepIdx > 0 ? 'done' : ''}">1. Review</span>
         <span>→</span>
-        <span class="step ${stepIdx === 1 ? 'active' : stepIdx > 1 ? 'done' : ''}">
-          2. Simulated consent
-        </span>
+        <span class="step ${stepIdx === 1 ? 'active' : stepIdx > 1 ? 'done' : ''}">2. Sign in</span>
         <span>→</span>
         <span class="step ${stepIdx === 2 ? 'active' : stepIdx > 2 ? 'done' : ''}">
           3. Activate agent
@@ -288,46 +258,26 @@ export class ScionPageMcpAuthReview extends LitElement {
             <span class="kv-val">${f.agentName} · ${f.harnessLabel}</span>
           </div>
           <div class="kv-row">
-            <span class="kv-key">MCP server (fictional)</span>
+            <span class="kv-key">Service</span>
             <span class="kv-val">${f.serverName} · <code>${f.serverHost}</code></span>
           </div>
           <div class="kv-row">
-            <span class="kv-key">Sign-in destination (simulated)</span>
+            <span class="kv-key">Sign-in destination</span>
             <span class="kv-val"><code>${f.signInHost}</code></span>
           </div>
           <div class="kv-row">
-            <span class="kv-key">Fictional account</span>
+            <span class="kv-key">Account</span>
             <span class="kv-val">${f.ownerName} (${f.ownerIdentity})</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">Active attempt</span>
-            <span class="kv-val"><code>${s.activeAttemptId ?? 'none'}</code></span>
           </div>
         </div>
 
         ${this.renderStatePanel(s)}
         ${s.lastRejection
           ? html`<div class="callout" data-testid="mcp-review-rejection-note">
-              <strong>Rejected late/duplicate completion:</strong> ${s.lastRejection}
+              <strong>Ignored callback:</strong> ${s.lastRejection}
             </div>`
           : nothing}
       </div>
-
-      <sl-details summary="Prototype attempt & transition log (${s.eventLog.length})">
-        <ul class="log-list" data-testid="mcp-prototype-log">
-          ${s.eventLog
-            .slice()
-            .reverse()
-            .map(
-              (entry) => html`
-                <li class="log-item ${entry.kind === 'rejected' ? 'log-rejected' : ''}">
-                  [${entry.at}] [${entry.kind}]${entry.attemptId ? ` [${entry.attemptId}]` : ''}
-                  ${entry.summary}
-                </li>
-              `
-            )}
-        </ul>
-      </sl-details>
     `;
   }
 
@@ -335,22 +285,21 @@ export class ScionPageMcpAuthReview extends LitElement {
     const f = MCP_AUTH_FIXTURE;
     const returnHref =
       s.entrySource === 'template' ? '/prototype/mcp-auth/template' : s.chatReturnPath;
-    const returnLabel = s.entrySource === 'template' ? 'Back to template setup' : 'Back to chat';
+    const returnLabel = s.entrySource === 'template' ? 'Back to template' : 'Back to chat';
 
     switch (s.state) {
       case 'needs_authorization':
       case 'reviewing':
         return html`
           <div>
-            <h3>Requested permissions (simulated)</h3>
+            <h3>Requested access</h3>
             <ul class="scope-list">
               ${f.requestedScopes.map((sc) => html`<li>${sc}</li>`)}
             </ul>
           </div>
           <div class="callout">
-            You’ll continue to a generic <strong>simulated authorization service</strong>
-            (<code>${f.signInHost}</code>) to approve, cancel, or expire this mock attempt. No real
-            credentials or passwords are entered here.
+            You’ll continue to the service’s authorization page (<code>${f.signInHost}</code>) to
+            choose an account and review access. No password is entered in Scion.
           </div>
           <div class="actions">
             <sl-button
@@ -364,7 +313,7 @@ export class ScionPageMcpAuthReview extends LitElement {
                 navigateTo('/prototype/mcp-auth/provider');
               }}
             >
-              Continue to simulated sign-in
+              Continue to sign in
               <sl-icon slot="suffix" name="box-arrow-up-right"></sl-icon>
             </sl-button>
             <sl-button
@@ -390,10 +339,8 @@ export class ScionPageMcpAuthReview extends LitElement {
           <div class="progress-row">
             <sl-spinner></sl-spinner>
             <div>
-              <h3>Waiting for simulated consent (${s.activeAttemptId})</h3>
-              <p class="muted">
-                Complete or cancel the attempt on the simulated authorization service page.
-              </p>
+              <h3>Waiting for you to finish signing in…</h3>
+              <p class="muted">Complete authorization on <code>${f.signInHost}</code>.</p>
             </div>
           </div>
           <div class="actions">
@@ -402,16 +349,7 @@ export class ScionPageMcpAuthReview extends LitElement {
               data-testid="mcp-review-open-provider-btn"
               @click=${(): void => navigateTo('/prototype/mcp-auth/provider')}
             >
-              Open simulated consent view
-            </sl-button>
-            <sl-button
-              variant="default"
-              data-testid="mcp-review-expire-btn"
-              @click=${(): void => {
-                mcpAuthPrototype.expireConsent();
-              }}
-            >
-              Simulate expiry
+              Open sign-in page
             </sl-button>
             <sl-button
               variant="default"
@@ -420,7 +358,7 @@ export class ScionPageMcpAuthReview extends LitElement {
                 mcpAuthPrototype.cancelConsent();
               }}
             >
-              Cancel attempt
+              Cancel
             </sl-button>
           </div>
         `;
@@ -430,12 +368,9 @@ export class ScionPageMcpAuthReview extends LitElement {
         return html`
           <div class="callout">
             <strong>
-              ${s.state === 'cancelled'
-                ? 'Simulated consent cancelled.'
-                : 'Simulated sign-in expired.'}
+              ${s.state === 'cancelled' ? 'Sign-in cancelled.' : 'Sign-in expired.'}
             </strong>
-            Attempt <code>${s.lastInvalidatedAttemptId}</code> has been invalidated — any late or
-            duplicate return for that attempt will be rejected. Start a fresh attempt to try again.
+            Start a new sign-in to continue. Your agent can keep working on other tasks.
           </div>
           <div class="actions">
             <sl-button
@@ -445,18 +380,7 @@ export class ScionPageMcpAuthReview extends LitElement {
                 mcpAuthPrototype.retryAuthorization();
               }}
             >
-              Try again (fresh attempt)
-            </sl-button>
-            <sl-button
-              variant="default"
-              data-testid="mcp-review-test-stale-btn"
-              @click=${(): void => {
-                mcpAuthPrototype.simulateLateOrDuplicateReturn(
-                  s.lastInvalidatedAttemptId ?? undefined
-                );
-              }}
-            >
-              Test late return for ${s.lastInvalidatedAttemptId ?? 'old attempt'}
+              Try again
             </sl-button>
             <sl-button variant="text" @click=${(): void => navigateTo(returnHref)}>
               ${returnLabel}
@@ -467,25 +391,21 @@ export class ScionPageMcpAuthReview extends LitElement {
       case 'connected_activation_needed':
         return html`
           <div>
-            <sl-badge variant="success" pill>Account connected (simulated return)</sl-badge>
+            <sl-badge variant="success" pill>Account connected</sl-badge>
           </div>
           <h3>
             ${s.activationMode === 'restart'
               ? `Restart ${f.agentName} to apply this connection`
-              : `Reconnect MCP to apply this connection`}
+              : `Reconnect to apply this connection`}
           </h3>
-          <p>
-            Your fictional account (<strong>${f.ownerIdentity}</strong>) is connected, but
-            <strong>${f.agentName}</strong> is <strong>not ready yet</strong>. Scion must apply the
-            connection and verify authenticated access before marking the request Ready.
-          </p>
+          <p>Your account is connected. This agent hasn’t verified access yet.</p>
 
           ${s.activationMode === 'restart'
             ? html`
                 <div class="callout callout-danger" data-testid="mcp-restart-impact-box">
-                  <strong>Affected session:</strong> <code>${f.agentName}</code> (${f.harnessLabel},
-                  simulated session). Restarting interrupts any in-flight tool turn. No real agent
-                  process is restarted in this prototype.
+                  <strong>Affected session:</strong>
+                  <code>${f.agentName}</code> (${f.harnessLabel}). Restarting interrupts any
+                  in-flight tool turn.
                 </div>
                 <sl-checkbox
                   ?checked=${s.restartConfirmed}
@@ -495,7 +415,7 @@ export class ScionPageMcpAuthReview extends LitElement {
                     mcpAuthPrototype.setRestartConfirmed(Boolean(target.checked));
                   }}
                 >
-                  I confirm simulating a restart of ${f.agentName} to apply this connection.
+                  I understand this will restart ${f.agentName} to apply the connection.
                 </sl-checkbox>
               `
             : html`
@@ -513,9 +433,7 @@ export class ScionPageMcpAuthReview extends LitElement {
                 mcpAuthPrototype.startActivation();
               }}
             >
-              ${s.activationMode === 'restart'
-                ? 'Restart agent (simulated)'
-                : 'Reconnect MCP (simulated)'}
+              ${s.activationMode === 'restart' ? 'Restart agent' : 'Reconnect MCP'}
             </sl-button>
             <sl-button
               variant="default"
@@ -526,8 +444,8 @@ export class ScionPageMcpAuthReview extends LitElement {
             </sl-button>
           </div>
           <p class="muted">
-            The pending request stays visible. Connecting an account does not automatically rerun an
-            agent action.
+            The pending request stays available. Connecting an account does not automatically rerun
+            an action.
           </p>
         `;
 
@@ -538,10 +456,10 @@ export class ScionPageMcpAuthReview extends LitElement {
             <div>
               <h3>
                 ${s.activationMode === 'restart'
-                  ? `Simulating restart of ${f.agentName}…`
-                  : `Simulating MCP reconnect for ${f.agentName}…`}
+                  ? `Restarting ${f.agentName}…`
+                  : `Reconnecting MCP client for ${f.agentName}…`}
               </h3>
-              <p class="muted">Applying the simulated connection; access check runs next.</p>
+              <p class="muted">Applying your connection; access check runs next.</p>
             </div>
           </div>
         `;
@@ -551,10 +469,8 @@ export class ScionPageMcpAuthReview extends LitElement {
           <div class="progress-row" data-testid="mcp-review-checking-access">
             <sl-spinner></sl-spinner>
             <div>
-              <h3>Running simulated authenticated access check…</h3>
-              <p class="muted">
-                Verifying a harmless read-only MCP operation against <code>${f.serverHost}</code>.
-              </p>
+              <h3>Verifying authenticated access…</h3>
+              <p class="muted">Checking read-only access to <code>${f.serverHost}</code>.</p>
             </div>
           </div>
         `;
@@ -562,9 +478,8 @@ export class ScionPageMcpAuthReview extends LitElement {
       case 'activation_failed':
         return html`
           <div class="callout callout-danger" data-testid="mcp-review-activation-failed">
-            <strong>Activation failed (simulated).</strong> Your fictional account remains
-            connected, but ${f.agentName} could not apply the connection. Toggle off
-            <em>Fail activation</em> in Scenario controls to succeed on retry.
+            <strong>Activation failed.</strong> Your account remains connected, but ${f.agentName}
+            could not apply the connection.
           </div>
           <div class="actions">
             <sl-button
@@ -589,10 +504,8 @@ export class ScionPageMcpAuthReview extends LitElement {
             <sl-badge variant="danger" pill>Account connected · Access check failed</sl-badge>
           </div>
           <div class="callout callout-danger" data-testid="mcp-review-access-failed">
-            <strong>Simulated access check failed.</strong> Consent succeeded and the agent
-            reconnected, but the read-only access check to <code>${f.serverHost}</code> returned an
-            error. The agent is <strong>not</strong> marked Ready. Toggle off
-            <em>Fail access check</em> in Scenario controls and retry.
+            <strong>Access check failed.</strong> Your account is connected, but the read-only check
+            to <code>${f.serverHost}</code> failed.
           </div>
           <div class="actions">
             <sl-button
@@ -613,12 +526,12 @@ export class ScionPageMcpAuthReview extends LitElement {
       case 'ready':
         return html`
           <div>
-            <sl-badge variant="success" pill>Ready · Simulated access verified</sl-badge>
+            <sl-badge variant="success" pill>Ready</sl-badge>
           </div>
           <h3>${f.serverName} is ready for ${f.agentName}</h3>
           <p>
-            The simulated authenticated access check succeeded. Continuing the original task is
-            explicit — nothing was automatically rerun.
+            The agent successfully checked access to the MCP server. Return to chat to continue your
+            request.
           </p>
           <div class="actions">
             <sl-button
@@ -626,20 +539,7 @@ export class ScionPageMcpAuthReview extends LitElement {
               data-testid="mcp-review-return-to-chat-btn"
               @click=${(): void => navigateTo(returnHref)}
             >
-              ${s.entrySource === 'template'
-                ? 'Return to template setup'
-                : 'Return to chat to continue request'}
-            </sl-button>
-            <sl-button
-              variant="default"
-              data-testid="mcp-review-duplicate-return-btn"
-              @click=${(): void => {
-                mcpAuthPrototype.simulateLateOrDuplicateReturn(
-                  s.lastCompletedAttemptId ?? undefined
-                );
-              }}
-            >
-              Simulate duplicate return
+              ${s.entrySource === 'template' ? 'Return to template' : 'Return to chat'}
             </sl-button>
           </div>
         `;
@@ -655,7 +555,7 @@ export class ScionPageMcpAuthReview extends LitElement {
       case 'cancelled':
         return 'Connection cancelled';
       case 'expired':
-        return 'Sign-in attempt expired';
+        return 'Sign-in expired';
       case 'connected_activation_needed':
       case 'activating':
       case 'activation_failed':

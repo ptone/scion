@@ -31,11 +31,35 @@ async function waitForPrototypeCard(page, expectedState = null) {
   );
 }
 
-async function openControls(page) {
-  const panel = page.locator('[data-testid="proto-controls-panel"]');
-  if ((await panel.count()) === 0) {
-    await page.getByRole('button', { name: 'Scenario controls' }).click();
-    await panel.waitFor({ timeout: 5000 });
+async function setDrawerOpen(page, wantOpen) {
+  const drawer = page.locator('[data-testid="proto-controls-drawer"]');
+  const isOpen = await drawer.evaluate((el) => Boolean(el.open));
+  if (isOpen !== wantOpen) {
+    if (wantOpen) {
+      await page.locator('[data-testid="proto-sidebar-toggle"]').click();
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await page.waitForFunction(
+      (expected) => {
+        function findDrawer(root) {
+          for (const el of root.querySelectorAll('*')) {
+            if (el.getAttribute && el.getAttribute('data-testid') === 'proto-controls-drawer') {
+              return el;
+            }
+            if (el.shadowRoot) {
+              const f = findDrawer(el.shadowRoot);
+              if (f) return f;
+            }
+          }
+          return null;
+        }
+        const d = findDrawer(document);
+        return Boolean(d) && Boolean(d.open) === expected;
+      },
+      wantOpen,
+      { timeout: 5000 },
+    );
   }
 }
 
@@ -48,6 +72,12 @@ async function verifyFreshContext(browser, label, startPath, extraCookie = null)
 
   await page.goto(`${BASE_URL}${startPath}`, { waitUntil: 'domcontentloaded' });
   await waitForPrototypeCard(page, 'needs_authorization');
+
+  // Verify prototype controls drawer is hidden by default for streamlined UX
+  const drawerOpen = await page
+    .locator('[data-testid="proto-controls-drawer"]')
+    .evaluate((el) => Boolean(el.open));
+  assert.equal(drawerOpen, false, `${label}: prototype controls drawer should be closed by default`);
 
   const finalUrl = page.url();
   const bodyText = await page.textContent('body');
@@ -72,8 +102,10 @@ async function verifyHappyPath(page) {
   await page.locator('[data-testid="mcp-review-activate-btn"]').click();
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="ready"]').waitFor({ timeout: 10000 });
 
-  // Duplicate return after completion must not advance or corrupt state
-  await page.locator('[data-testid="mcp-review-duplicate-return-btn"]').click();
+  // Duplicate return after completion via sidebar controls must not advance or corrupt state
+  await setDrawerOpen(page, true);
+  await page.locator('[data-testid="proto-simulate-stale-return"]').click();
+  await setDrawerOpen(page, false);
   await page.locator('[data-testid="mcp-review-rejection-note"]').waitFor({ timeout: 5000 });
   assert.equal(
     await page.locator('[data-testid="mcp-auth-review-page"]').getAttribute('data-state'),
@@ -90,18 +122,23 @@ async function verifyHappyPath(page) {
 }
 
 async function verifyFailuresAndWrongUser(page) {
-  // Reset cleanly
+  // Reset cleanly via sidebar drawer
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-reset-btn"]').click();
+  await setDrawerOpen(page, false);
   await waitForPrototypeCard(page, 'needs_authorization');
 
   // Wrong-user presentation in chat (neutral status, no actionable controls)
-  await openControls(page);
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-viewer-other"]').click();
+  await setDrawerOpen(page, false);
   await page.locator('[data-testid="mcp-auth-chat-card-other"]').waitFor({ timeout: 5000 });
   assert.equal(await page.locator('[data-testid="mcp-chat-review-btn"]').count(), 0);
 
   // Switch back to owner
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-viewer-owner"]').click();
+  await setDrawerOpen(page, false);
   await waitForPrototypeCard(page, 'needs_authorization');
 
   // Cancel path + stale callback rejection + retry fresh attempt
@@ -109,7 +146,9 @@ async function verifyFailuresAndWrongUser(page) {
   await page.locator('[data-testid="mcp-review-continue-consent-btn"]').click();
   await page.locator('[data-testid="mcp-provider-cancel-btn"]').click();
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="cancelled"]').waitFor({ timeout: 10000 });
-  await page.locator('[data-testid="mcp-review-test-stale-btn"]').click();
+  await setDrawerOpen(page, true);
+  await page.locator('[data-testid="proto-simulate-stale-return"]').click();
+  await setDrawerOpen(page, false);
   await page.locator('[data-testid="mcp-review-rejection-note"]').waitFor({ timeout: 5000 });
   await page.locator('[data-testid="mcp-review-retry-btn"]').click();
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="reviewing"]').waitFor({ timeout: 10000 });
@@ -124,10 +163,11 @@ async function verifyFailuresAndWrongUser(page) {
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="reviewing"]').waitFor({ timeout: 10000 });
 
   // Restart mode confirmation + activation_failed + access_failed recovery
-  await openControls(page);
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-activation-restart"]').click();
   await page.locator('[data-testid="proto-fault-activation"]').click();
   await page.locator('[data-testid="proto-fault-access"]').click();
+  await setDrawerOpen(page, false);
 
   await page.locator('[data-testid="mcp-review-continue-consent-btn"]').click();
   await page.locator('[data-testid="mcp-provider-approve-btn"]').click();
@@ -145,24 +185,28 @@ async function verifyFailuresAndWrongUser(page) {
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="activation_failed"]').waitFor({ timeout: 10000 });
 
   // Clear activation fault -> should hit access_failed
-  await openControls(page);
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-fault-activation"]').click();
+  await setDrawerOpen(page, false);
   await page.locator('[data-testid="mcp-review-retry-activation-btn"]').click();
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="access_failed"]').waitFor({ timeout: 10000 });
 
   // Clear access fault -> retry access check -> ready
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-fault-access"]').click();
+  await setDrawerOpen(page, false);
   await page.locator('[data-testid="mcp-review-retry-access-btn"]').click();
   await page.locator('[data-testid="mcp-auth-review-page"][data-state="ready"]').waitFor({ timeout: 10000 });
   console.log('Wrong-user + cancel/expire/retry + restart confirm + activation/access failures: PASS');
 }
 
 async function verifyTemplateEntry(page) {
+  await setDrawerOpen(page, true);
   await page.locator('[data-testid="proto-reset-btn"]').click();
-  await page.getByRole('button', { name: 'Template setup' }).click();
+  await page.locator('[data-testid="proto-nav-template"]').click();
   await page.locator('[data-testid="mcp-auth-template-page"]').waitFor({ timeout: 10000 });
 
-  // Add optional fictional server requirement
+  // Add optional server requirement
   await page.locator('[data-testid="mcp-template-add-server-btn"]').click();
   await page.locator('[data-testid="mcp-template-server-acme-cloud-mcp"]').waitFor({ timeout: 5000 });
 

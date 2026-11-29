@@ -32,7 +32,7 @@ import './shared-banner.js';
 
 const OPTIONAL_CLOUD_SERVER: TemplateServerRequirement = {
   id: 'acme-cloud-mcp',
-  name: 'Acme Cloud Run MCP (Simulated)',
+  name: 'Cloud Run MCP',
   endpoint: 'https://cloudrun-mcp.acme-example.invalid/mcp',
   authHost: 'auth.acme-example.invalid',
   transport: 'streamable-http',
@@ -56,7 +56,7 @@ export class ScionPageMcpAuthTemplate extends LitElement {
     }
 
     .page {
-      max-width: 54rem;
+      max-width: 48rem;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -186,18 +186,17 @@ export class ScionPageMcpAuthTemplate extends LitElement {
         <scion-mcp-auth-prototype-banner></scion-mcp-auth-prototype-banner>
 
         <div>
-          <div class="eyebrow">Template authoring entry (simulated) · Release assistant</div>
-          <h2>Release assistant — MCP server requirements</h2>
+          <div class="eyebrow">Template editor · Release assistant</div>
+          <h2>Release assistant</h2>
         </div>
 
         <section class="card" data-testid="mcp-template-servers-card">
           <div class="row-between">
-            <h3>Required MCP servers</h3>
+            <h3>MCP servers</h3>
             <sl-badge variant="neutral" pill>No credentials stored in template</sl-badge>
           </div>
           <p class="muted">
-            The template stores only server endpoints and auth requirements. Each user connects
-            their own account when creating or testing an agent.
+            This template asks each user to connect their own account when creating an agent.
           </p>
 
           ${s.templateServers.map(
@@ -240,20 +239,20 @@ export class ScionPageMcpAuthTemplate extends LitElement {
                     @click=${(): void => mcpAuthPrototype.addTemplateServer(OPTIONAL_CLOUD_SERVER)}
                   >
                     <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                    Add fictional Cloud Run MCP requirement
+                    Add Cloud Run MCP requirement
                   </sl-button>
                 `
               : nothing}
           </div>
 
           <div class="kv-row">
-            <span class="muted">First-slice test connection (${f.agentName})</span>
+            <span class="muted">Test connection (${f.agentName})</span>
             <strong data-testid="mcp-template-connection-status">
               ${s.state === 'ready'
-                ? 'Ready (simulated access verified)'
+                ? 'Ready'
                 : s.state === 'connected_activation_needed'
                   ? 'Account connected · Activation needed'
-                  : `Not ready (${s.state})`}
+                  : 'Not connected'}
             </strong>
           </div>
 
@@ -266,10 +265,10 @@ export class ScionPageMcpAuthTemplate extends LitElement {
                 navigateTo('/prototype/mcp-auth/review');
               }}
             >
-              ${s.state === 'ready' ? 'Manage connection for this agent' : 'Connect for this agent'}
+              ${s.state === 'ready' ? 'Manage connection' : 'Connect for this agent'}
             </sl-button>
             <sl-button variant="default" @click=${(): void => navigateTo(s.chatReturnPath)}>
-              Return to #release-planning chat
+              Back to chat
             </sl-button>
           </div>
         </section>
@@ -277,18 +276,16 @@ export class ScionPageMcpAuthTemplate extends LitElement {
         <section class="card card-hypothetical" data-testid="mcp-template-hypothetical-reuse">
           <div class="row-between">
             <h3>Hypothetical: Saved-Account Reuse (Not Proven)</h3>
-            <sl-badge variant="warning" pill>Hypothetical UX · Not proven</sl-badge>
+            <sl-badge variant="warning" pill>Hypothetical · Not proven</sl-badge>
           </div>
 
           <div class="callout">
-            <strong>Separate hypothetical scenario:</strong> Reusing a saved personal connection
-            across new agents requires a validated credential persistence and refresh-rotation
-            contract. It is <strong>not</strong> proven in the first slice and is shown here only to
-            illustrate the intended per-user isolation boundary.
+            Reusing a saved personal connection across agents requires a validated persistence and
+            refresh contract (not proven in the first slice).
           </div>
 
           <div class="actions">
-            <span class="muted">Preview template usage as:</span>
+            <span class="muted">Preview as:</span>
             <sl-button
               size="small"
               variant=${s.templateViewer === 'pat' ? 'primary' : 'default'}
@@ -298,7 +295,7 @@ export class ScionPageMcpAuthTemplate extends LitElement {
                 mcpAuthPrototype.setTemplateViewer('pat');
               }}
             >
-              Pat (template author)
+              Pat (author)
             </sl-button>
             <sl-button
               size="small"
@@ -315,28 +312,25 @@ export class ScionPageMcpAuthTemplate extends LitElement {
           ${s.templateViewer === 'pat'
             ? html`
                 <div class="kv-row" data-testid="mcp-template-reuse-pat">
-                  <span>Pat’s private personal connection (hypothetical)</span>
+                  <span>Your personal connection</span>
                   <strong>
                     ${s.hypotheticalSavedConnection
-                      ? `${f.ownerIdentity} · Hypothetically saved (private to Pat)`
-                      : 'None yet — complete Connect for this agent above to preview'}
+                      ? `${f.ownerIdentity} · Connected (private to Pat)`
+                      : 'Not connected yet'}
                   </strong>
                 </div>
                 <p class="muted">
-                  Sharing the Release assistant template never shares Pat’s authorization or
-                  credentials.
+                  Your account is private. Saving or sharing this template does not share your
+                  authorization.
                 </p>
               `
             : html`
                 <div class="kv-row" data-testid="mcp-template-reuse-sam">
-                  <span>Sam’s connection for Acme GitHub MCP (Simulated)</span>
-                  <strong
-                    >Not connected — must use Sam’s own identity (${f.teammateIdentity})</strong
-                  >
+                  <span>Sam’s connection for ${f.serverName}</span>
+                  <strong>Not connected — must use ${f.teammateIdentity}</strong>
                 </div>
                 <p class="muted">
-                  Pat’s authorization is strictly private and never inherited by teammates using the
-                  same template.
+                  Teammates using this template never inherit the author’s authorization.
                 </p>
                 <div class="actions">
                   <sl-button
@@ -347,14 +341,14 @@ export class ScionPageMcpAuthTemplate extends LitElement {
                       this.samNoticeShown = true;
                     }}
                   >
-                    Connect Sam’s fictional account (illustrative)
+                    Connect Sam’s account
                   </sl-button>
                 </div>
                 ${this.samNoticeShown
                   ? html`
                       <p class="muted" data-testid="mcp-template-sam-notice">
-                        Illustrative only: Sam would enter a separate private consent flow as
-                        <code>${f.teammateIdentity}</code> without seeing or reusing Pat’s account.
+                        Sam connects their own account (<code>${f.teammateIdentity}</code>) in a
+                        separate private sign-in flow.
                       </p>
                     `
                   : nothing}

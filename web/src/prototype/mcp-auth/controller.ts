@@ -84,8 +84,8 @@ export const MCP_AUTH_FIXTURE: McpAuthFixture = {
   projectName: 'Platform project',
   threadName: 'release-planning',
   agentName: 'release-helper',
-  harnessLabel: 'Claude Code (simulated)',
-  serverName: 'Acme GitHub MCP (Simulated)',
+  harnessLabel: 'Claude Code',
+  serverName: 'GitHub MCP',
   serverHost: 'mcp.acme-example.invalid',
   signInHost: 'auth.acme-example.invalid',
   ownerName: 'Pat',
@@ -93,8 +93,8 @@ export const MCP_AUTH_FIXTURE: McpAuthFixture = {
   teammateName: 'Sam',
   teammateIdentity: 'sam-demo@example.invalid',
   requestedScopes: [
-    'repo:read — Read pull requests and issues (simulated)',
-    'metadata:read — Read repository metadata (simulated)',
+    'repo:read — Read pull requests and issues',
+    'metadata:read — Read repository metadata',
   ],
   originalUserPrompt: 'Summarize the open pull requests for our release.',
 };
@@ -128,7 +128,7 @@ export interface McpAuthSnapshot {
 const DEFAULT_TEMPLATE_SERVERS: TemplateServerRequirement[] = [
   {
     id: 'acme-github-mcp',
-    name: 'Acme GitHub MCP (Simulated)',
+    name: 'GitHub MCP',
     endpoint: 'https://mcp.acme-example.invalid/mcp',
     authHost: 'auth.acme-example.invalid',
     transport: 'streamable-http',

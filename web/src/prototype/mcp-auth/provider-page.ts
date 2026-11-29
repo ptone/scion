@@ -40,7 +40,7 @@ export class ScionPageMcpAuthProvider extends LitElement {
     }
 
     .page {
-      max-width: 46rem;
+      max-width: 40rem;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -165,35 +165,26 @@ export class ScionPageMcpAuthProvider extends LitElement {
 
         <section class="provider-card">
           <div class="provider-header">
-            <sl-badge variant="warning" pill
-              >Simulated Authorization Service · Generic Mock</sl-badge
-            >
-            <span class="domain">https://${f.signInHost}/authorize (simulated)</span>
+            <sl-badge variant="warning" pill>Simulated authorization service</sl-badge>
+            <span class="domain">https://${f.signInHost}/authorize</span>
           </div>
 
           <h2>Authorize ${f.serverName}?</h2>
-          <p class="muted">
-            This is a generic simulated consent screen for UX review only. It is not a real provider
-            login page and accepts no passwords, tokens, or credentials.
-          </p>
+          <p class="muted">Generic simulated consent page (no real login or credential form).</p>
 
           <div class="kv-list">
             <div class="kv-row">
-              <span class="kv-key">Fictional account</span>
+              <span class="kv-key">Account</span>
               <span class="kv-val">${f.ownerName} (${f.ownerIdentity})</span>
             </div>
             <div class="kv-row">
-              <span class="kv-key">Target MCP server</span>
+              <span class="kv-key">Resource</span>
               <span class="kv-val"><code>${f.serverHost}</code></span>
-            </div>
-            <div class="kv-row">
-              <span class="kv-key">Attempt ID</span>
-              <span class="kv-val"><code>${s.activeAttemptId ?? 'none'}</code></span>
             </div>
           </div>
 
           <div>
-            <strong>Simulated permissions requested:</strong>
+            <strong>Requested access:</strong>
             <ul class="scope-list">
               ${f.requestedScopes.map((sc) => html`<li>${sc}</li>`)}
             </ul>
@@ -202,9 +193,7 @@ export class ScionPageMcpAuthProvider extends LitElement {
           ${!canAct
             ? html`
                 <div class="callout">
-                  No active <code>awaiting_consent</code> attempt (current state:
-                  <code>${s.state}</code>). Return to the private Hub review view to start or retry
-                  an attempt.
+                  No active sign-in attempt. Return to Scion to start a new connection.
                 </div>
               `
             : nothing}
@@ -220,7 +209,7 @@ export class ScionPageMcpAuthProvider extends LitElement {
                 navigateTo('/prototype/mcp-auth/review');
               }}
             >
-              Approve simulated consent
+              Approve access
             </sl-button>
             <sl-button
               variant="default"
@@ -231,10 +220,10 @@ export class ScionPageMcpAuthProvider extends LitElement {
                 navigateTo('/prototype/mcp-auth/review');
               }}
             >
-              Cancel / Deny
+              Cancel
             </sl-button>
             <sl-button
-              variant="default"
+              variant="text"
               ?disabled=${!canAct}
               data-testid="mcp-provider-expire-btn"
               @click=${(): void => {
@@ -242,13 +231,7 @@ export class ScionPageMcpAuthProvider extends LitElement {
                 navigateTo('/prototype/mcp-auth/review');
               }}
             >
-              Simulate expired sign-in
-            </sl-button>
-            <sl-button
-              variant="text"
-              @click=${(): void => navigateTo('/prototype/mcp-auth/review')}
-            >
-              Return to Hub review
+              Expire attempt
             </sl-button>
           </div>
         </section>

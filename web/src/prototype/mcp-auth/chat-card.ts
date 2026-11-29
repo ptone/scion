@@ -39,7 +39,7 @@ export class ScionMcpAuthChatCard extends LitElement {
     :host {
       display: block;
       margin: 0.75rem 1rem 1rem;
-      max-width: 44rem;
+      max-width: 40rem;
     }
 
     .stack {
@@ -71,8 +71,6 @@ export class ScionMcpAuthChatCard extends LitElement {
       font-size: 0.75rem;
       font-weight: 600;
       color: var(--scion-text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
     }
 
     h3 {
@@ -200,7 +198,6 @@ export class ScionMcpAuthChatCard extends LitElement {
           <sl-badge variant=${isReady ? 'success' : 'neutral'} pill>
             ${isReady ? 'Ready' : 'Connection pending'}
           </sl-badge>
-          <span class="system-label">System connection card · Viewing as Sam</span>
         </div>
         <h3>
           ${isReady
@@ -210,7 +207,7 @@ export class ScionMcpAuthChatCard extends LitElement {
         <p class="muted">
           ${isReady
             ? 'Only readiness is shared in this conversation. Account details stay in the account owner’s private view.'
-            : 'Only the intended account owner can review or authorize this connection. Other chat participants see a neutral pending status without actionable controls.'}
+            : 'Only the intended account owner can review or authorize this connection.'}
         </p>
       </section>
     `;
@@ -221,7 +218,7 @@ export class ScionMcpAuthChatCard extends LitElement {
       <section class="card" data-testid="mcp-auth-chat-card" data-state=${s.state}>
         <div class="card-header">
           ${this.renderStateBadge(s.state)}
-          <span class="system-label">System connection card · Outside model conversation</span>
+          <span class="system-label">${MCP_AUTH_FIXTURE.agentName}</span>
         </div>
 
         ${this.renderStateBody(s)}
@@ -241,9 +238,9 @@ export class ScionMcpAuthChatCard extends LitElement {
       case 'reviewing':
         return html`<sl-badge variant="primary" pill>Reviewing connection</sl-badge>`;
       case 'awaiting_consent':
-        return html`<sl-badge variant="primary" pill>Waiting for consent</sl-badge>`;
+        return html`<sl-badge variant="primary" pill>Waiting for sign-in</sl-badge>`;
       case 'cancelled':
-        return html`<sl-badge variant="neutral" pill>Consent cancelled</sl-badge>`;
+        return html`<sl-badge variant="neutral" pill>Sign-in cancelled</sl-badge>`;
       case 'expired':
         return html`<sl-badge variant="warning" pill>Sign-in expired</sl-badge>`;
       case 'connected_activation_needed':
@@ -269,20 +266,19 @@ export class ScionMcpAuthChatCard extends LitElement {
       case 'needs_authorization':
         return html`
           <h3>Connect ${f.serverName} to ${f.agentName}</h3>
-          <p>This agent needs your permission to access the configured MCP server.</p>
+          <p>This agent needs your permission to access the ${f.serverName} server.</p>
           <div class="kv-list">
             <div class="kv-row">
               <span class="kv-key">Server</span>
-              <span class="kv-val">${f.serverName} (${f.serverHost})</span>
+              <span class="kv-val">${f.serverName}</span>
             </div>
             <div class="kv-row">
               <span class="kv-key">Requested by</span>
-              <span class="kv-val">${f.agentName} · ${f.harnessLabel}</span>
+              <span class="kv-val">${f.agentName}</span>
             </div>
           </div>
           <p class="muted">
-            Review the connection in your private Hub view. Your sign-in stays outside this
-            conversation — no token or login command is pasted in chat.
+            Review the connection in your browser. Your sign-in stays outside this conversation.
           </p>
           ${s.postponed
             ? html`<p class="muted">
@@ -316,11 +312,11 @@ export class ScionMcpAuthChatCard extends LitElement {
           <h3>
             ${s.state === 'reviewing'
               ? `Reviewing ${f.serverName} for ${f.agentName}`
-              : `Waiting for simulated consent (${s.activeAttemptId})`}
+              : `Waiting for ${f.serverName} sign-in`}
           </h3>
           <p class="muted">
-            Finish reviewing and consenting in the private Hub view. This conversation never
-            receives callbacks or tokens.
+            Finish signing in from your private connection view. Your sign-in stays outside this
+            conversation.
           </p>
           <div class="actions">
             <sl-button
@@ -328,7 +324,7 @@ export class ScionMcpAuthChatCard extends LitElement {
               data-testid="mcp-chat-resume-review-btn"
               @click=${(): void => navigateTo('/prototype/mcp-auth/review')}
             >
-              Open private review view
+              Open connection view
             </sl-button>
           </div>
         `;
@@ -339,8 +335,8 @@ export class ScionMcpAuthChatCard extends LitElement {
           <h3>${f.serverName} hasn’t been connected</h3>
           <p>
             ${s.state === 'cancelled'
-              ? 'Simulated consent was cancelled. Your agent can keep working on other tasks.'
-              : 'The simulated sign-in attempt expired. Start a fresh attempt to continue.'}
+              ? 'Sign-in was cancelled. Your agent can keep working on other tasks.'
+              : 'Start a new sign-in to continue. Your agent can keep working on other tasks.'}
           </p>
           <div class="actions">
             <sl-button
@@ -359,19 +355,14 @@ export class ScionMcpAuthChatCard extends LitElement {
       case 'connected_activation_needed':
         return html`
           <h3>Account connected — activation needed for ${f.agentName}</h3>
-          <p>
-            Your fictional account is connected, but ${f.agentName} hasn’t verified MCP access yet.
-            Consent alone does not mark the agent ready.
-          </p>
+          <p>Your account is connected, but ${f.agentName} hasn’t verified access yet.</p>
           <div class="actions">
             <sl-button
               variant="primary"
               data-testid="mcp-chat-open-activation-btn"
               @click=${(): void => navigateTo('/prototype/mcp-auth/review')}
             >
-              ${s.activationMode === 'restart'
-                ? 'Review restart & activate'
-                : 'Reconnect MCP & verify'}
+              ${s.activationMode === 'restart' ? 'Review restart' : 'Reconnect MCP'}
             </sl-button>
           </div>
         `;
@@ -381,10 +372,9 @@ export class ScionMcpAuthChatCard extends LitElement {
         return html`
           <h3>
             ${s.state === 'activating'
-              ? `Activating ${f.serverName} for ${f.agentName}…`
-              : `Checking authenticated access to ${f.serverName}…`}
+              ? `Applying connection to ${f.agentName}…`
+              : `Verifying access to ${f.serverName}…`}
           </h3>
-          <p class="muted">Simulated step in progress. No real agent process is modified.</p>
         `;
 
       case 'activation_failed':
@@ -397,8 +387,8 @@ export class ScionMcpAuthChatCard extends LitElement {
           </h3>
           <p>
             ${s.state === 'activation_failed'
-              ? 'The simulated reconnect/restart did not complete. Your account connection is still saved; retry activation from the private view.'
-              : 'Simulated consent succeeded, but the harmless read-only MCP access check failed. Readiness is withheld until access succeeds.'}
+              ? 'Your account connection is saved, but applying it to the agent did not complete.'
+              : 'Your account is connected, but the agent could not verify access to the MCP server.'}
           </p>
           <div class="actions">
             <sl-button
@@ -406,7 +396,7 @@ export class ScionMcpAuthChatCard extends LitElement {
               data-testid="mcp-chat-fix-failure-btn"
               @click=${(): void => navigateTo('/prototype/mcp-auth/review')}
             >
-              Open private view to retry
+              Review and retry
             </sl-button>
           </div>
         `;
@@ -414,10 +404,7 @@ export class ScionMcpAuthChatCard extends LitElement {
       case 'ready':
         return html`
           <h3>${f.serverName} is ready for ${f.agentName}</h3>
-          <p>
-            The agent successfully completed a simulated authenticated access check. Only readiness
-            is shared in this conversation; account details stay in your private view.
-          </p>
+          <p>The agent successfully checked access to the MCP server.</p>
           <div class="actions">
             <sl-button
               variant="primary"
@@ -427,7 +414,7 @@ export class ScionMcpAuthChatCard extends LitElement {
                 mcpAuthPrototype.continueRequest();
               }}
             >
-              ${s.continued ? 'Request continued (simulated)' : 'Continue request'}
+              ${s.continued ? 'Request continued' : 'Continue request'}
             </sl-button>
             <sl-button
               variant="default"
@@ -437,6 +424,10 @@ export class ScionMcpAuthChatCard extends LitElement {
               Manage connection
             </sl-button>
           </div>
+          <p class="muted">
+            Only readiness is shared in this conversation. Account details stay in your private
+            connection view.
+          </p>
         `;
     }
   }
@@ -446,7 +437,6 @@ export class ScionMcpAuthChatCard extends LitElement {
       <div class="continued-bubble" data-testid="mcp-chat-continued-bubble">
         <div class="continued-meta">
           <strong>${MCP_AUTH_FIXTURE.ownerName}</strong>
-          <sl-badge variant="neutral" pill>Simulated — no real agent task resumed</sl-badge>
         </div>
         <p>Continue with the pull request summary.</p>
       </div>
