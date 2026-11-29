@@ -369,6 +369,9 @@ type Server struct {
 	moveBundleJobs atomic.Pointer[moveBundleJobRegistry]
 	moveBundleOnce sync.Once
 
+	mcpAuth     *MCPAuthManager
+	mcpAuthOnce sync.Once
+
 	version string
 
 	// Workspace transfer and project delete steps, like workspaceDownload:
