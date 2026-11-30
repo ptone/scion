@@ -127,7 +127,8 @@ import '../shared/chat/chat-starred-list.js';
 import type { StarredMessageOpenDetail } from '../shared/chat/chat-starred-list.js';
 import '../shared/chat/chat-open-decisions.js';
 import type { OpenDecisionOpenDetail } from '../shared/chat/chat-open-decisions.js';
-import { decisionsEnabled } from '../../utils/feature-flags.js';
+import { decisionsEnabled, mcpClientAuthEnabled } from '../../utils/feature-flags.js';
+import { mcpAuthHref } from '../../client/mcp-auth.js';
 import { conversationSupportsStars, fetchStarDetail } from '../../client/chat-stars.js';
 import { showToast } from '../../utils/toast.js';
 import type {
@@ -6903,6 +6904,29 @@ export class ScionPageChat extends LitElement {
               ></sl-icon-button>
             </sl-tooltip>
           `
+        : nothing}
+      ${mcpClientAuthEnabled()
+        ? (() => {
+            const href = mcpAuthHref(agentId, {
+              returnTo: window.location.pathname,
+              conversationKey: this.v2Conversation?.conversationKey ?? null,
+            });
+            return html`
+              <sl-tooltip content="MCP Authorization">
+                <sl-icon-button
+                  name="shield-lock"
+                  label="MCP Authorization"
+                  data-testid="chat-agent-mcp-auth-btn"
+                  href=${href}
+                  @click=${(e: MouseEvent) => {
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    navigateTo(href);
+                  }}
+                ></sl-icon-button>
+              </sl-tooltip>
+            `;
+          })()
         : nothing}
     `;
   }
