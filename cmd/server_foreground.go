@@ -3362,6 +3362,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		BackgroundLivenessCapLocal:    cfg.Hub.BackgroundLivenessCapLocal,
 		BackgroundLivenessCapReserved: cfg.Hub.BackgroundLivenessCapReserved,
 		MissingAgentGrace:             cfg.Hub.MissingAgentGrace,
+		MessageReadyHold:              cfg.Hub.MessageReadyHold,
 		SoftDeleteRetention:           cfg.Hub.SoftDeleteRetention,
 		SoftDeleteRetainFiles:         cfg.Hub.SoftDeleteRetainFiles,
 		AuditRetentionDays:            cfg.Hub.AuditRetentionDays,
