@@ -41,6 +41,7 @@ const hostedUserGuide = {
 		{ label: 'Pre-Start Hooks', slug: 'hosted/user/pre-start-hooks' },
 		{ label: 'Agent Plugins (Experimental)', slug: 'local/agent-plugins' },
 		{ label: 'Port Forwarding & Auto-Expose', slug: 'hosted/user/port-forwarding' },
+		{ label: 'MCP Client Auth (Experimental)', slug: 'hosted/user/mcp-client-auth' },
 		{ label: 'Messaging & Notifications', slug: 'hosted/user/messaging' },
 		{ label: 'Approved Commands', slug: 'hosted/user/approved-commands' },
 		{ label: 'Using Artifacts', slug: 'hosted/user/artifacts' },
