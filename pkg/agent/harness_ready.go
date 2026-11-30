@@ -272,6 +272,9 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 	if skipConduit && m.usesConduitTransport(target) {
 		return
 	}
+	if skipConduit && m.probeDeliverSubcommand(ctx, target.ContainerID) {
+		return
+	}
 
 	probe := func() (readinessProbe, error) {
 		probeTimeout := time.Until(deadline)
