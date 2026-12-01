@@ -94,12 +94,12 @@ func TestLatestMessagesByConversationIDs_MatchesListMessages(t *testing.T) {
 	// A shared thread ID across conversations must not leak between them.
 	seedLatestMessageMix(t, s, keys, func(m *store.Message, k string) { m.ConversationID = k; m.ThreadID = "shared" })
 
-	opts := store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
 	got, err := s.LatestMessagesByConversationIDs(ctx, keys, opts)
 	require.NoError(t, err)
 	for _, k := range keys {
 		want, err := s.ListMessages(ctx, store.MessageFilter{Channel: opts.Channel,
-			ExcludeType: opts.ExcludeType, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
+			ExcludeTypes: opts.ExcludeTypes, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
 		require.NoError(t, err)
 		if len(want.Items) == 0 {
 			assert.NotContains(t, got, k)

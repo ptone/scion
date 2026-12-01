@@ -510,6 +510,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SCMMultiProvider:       testAdminPolicyDeny,
 	experiments.ProjectSSHKey:          testAdminPolicyDeny,
 	experiments.ProjectTemplateBundles: testAdminPolicyDeny,
+	experiments.ChatReactions:          testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.
