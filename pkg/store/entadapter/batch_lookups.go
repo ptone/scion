@@ -156,8 +156,8 @@ func (s *MessageStore) latestMessagesPerGroup(
 	if opts.Channel != "" {
 		query.Where(message.ChannelEQ(opts.Channel))
 	}
-	if opts.ExcludeType != "" {
-		query.Where(message.TypeNEQ(opts.ExcludeType))
+	if len(opts.ExcludeTypes) > 0 {
+		query.Where(message.TypeNotIn(opts.ExcludeTypes...))
 	}
 	query.Where(func(sel *entsql.Selector) {
 		newer := entsql.Table(message.Table).As("newer_message")
@@ -174,8 +174,12 @@ func (s *MessageStore) latestMessagesPerGroup(
 		if opts.Channel != "" {
 			conds = append(conds, entsql.EQ(newer.C(message.FieldChannel), opts.Channel))
 		}
-		if opts.ExcludeType != "" {
-			conds = append(conds, entsql.NEQ(newer.C(message.FieldType), opts.ExcludeType))
+		if len(opts.ExcludeTypes) > 0 {
+			vals := make([]any, len(opts.ExcludeTypes))
+			for i, t := range opts.ExcludeTypes {
+				vals[i] = t
+			}
+			conds = append(conds, entsql.NotIn(newer.C(message.FieldType), vals...))
 		}
 		sel.Where(entsql.NotExists(
 			entsql.Select(newer.C(message.FieldID)).From(newer).Where(entsql.And(conds...)),

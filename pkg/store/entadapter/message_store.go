@@ -301,6 +301,11 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		return create
 	}
 
+	bumpActivityAt := activityAt
+	if msg.SkipConversationActivity {
+		bumpActivityAt = time.Time{}
+	}
+
 	var created *ent.Message
 	if hasConvID && !s.inTx {
 		// Allocate conversation_seq and insert the message in one transaction
@@ -312,7 +317,7 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		defer func() { _ = tx.Rollback() }()
 
-		seq, hasSeq, bumpErr := bumpConversationSeq(ctx, tx.Client().Driver(), convUUID, activityAt)
+		seq, hasSeq, bumpErr := bumpConversationSeq(ctx, tx.Client().Driver(), convUUID, bumpActivityAt)
 		if bumpErr != nil {
 			return markTransient(mapError(bumpErr))
 		}
@@ -330,7 +335,7 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		)
 		if hasConvID {
 			var bumpErr error
-			seq, hasSeq, bumpErr = bumpConversationSeq(ctx, s.client.Driver(), convUUID, activityAt)
+			seq, hasSeq, bumpErr = bumpConversationSeq(ctx, s.client.Driver(), convUUID, bumpActivityAt)
 			if bumpErr != nil {
 				return markTransient(mapError(bumpErr))
 			}
@@ -633,8 +638,8 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 	if filter.Type != "" {
 		query.Where(message.TypeEQ(filter.Type))
 	}
-	if filter.ExcludeType != "" {
-		query.Where(message.TypeNEQ(filter.ExcludeType))
+	if len(filter.ExcludeTypes) > 0 {
+		query.Where(message.TypeNotIn(filter.ExcludeTypes...))
 	}
 	if filter.Channel != "" {
 		query.Where(message.ChannelEQ(filter.Channel))
