@@ -272,7 +272,7 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 	if skipConduit && m.usesConduitTransport(target) {
 		return
 	}
-	if skipConduit && m.probeDeliverSubcommand(ctx, target.ContainerID) {
+	if skipConduit && m.probeDeliverSubcommand(ctx, target.ContainerID) == deliverProbeSupported {
 		return
 	}
 
