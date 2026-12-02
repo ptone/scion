@@ -2793,9 +2793,11 @@ func entTriggerFireToStore(e *ent.TriggerFire) *store.TriggerFire {
 		LeaseUntil:     e.LeaseUntil,
 		NotBefore:      e.NotBefore,
 		DeferredAt:     e.DeferredAt,
-		StartedAt:      e.StartedAt,
-		FinishedAt:     e.FinishedAt,
-		CreatedAt:      e.Created,
+		StartedAt:         e.StartedAt,
+		DeliveryStartedAt: e.DeliveryStartedAt,
+		ClaimProtocol:     e.ClaimProtocol,
+		FinishedAt:        e.FinishedAt,
+		CreatedAt:         e.Created,
 	}
 	if e.TargetAgentID != nil {
 		tf.TargetAgentID = e.TargetAgentID.String()
@@ -2917,6 +2919,12 @@ func buildTriggerFireCreate(client *ent.Client, uid, pid, tid, eid uuid.UUID, fi
 	}
 	if fire.Attempts > 0 {
 		create.SetAttempts(fire.Attempts)
+	}
+	if fire.DeliveryStartedAt != nil {
+		create.SetDeliveryStartedAt(fire.DeliveryStartedAt.UTC().Truncate(time.Microsecond))
+	}
+	if fire.ClaimProtocol != nil {
+		create.SetClaimProtocol(*fire.ClaimProtocol)
 	}
 	if fire.FinishedAt != nil {
 		create.SetFinishedAt(fire.FinishedAt.UTC())
@@ -3127,12 +3135,16 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					s.beforeCoalescePromoteHook(ctx, client, ex.ID)
 				}
 				// Coalesce/defer window elapsed: CAS promote coalescing|deferred -> firing.
-				affected, uErr := client.TriggerFire.Update().
+				promoteUpd := client.TriggerFire.Update().
 					Where(triggerfire.IDEQ(ex.ID), triggerfire.StatusEQ(ex.Status)).
 					SetStatus(store.TriggerFireStatusFiring).
 					ClearError().
-					SetLeaseUntil(now.Add(leaseHorizon)).
-					Save(ctx)
+					ClearDeliveryStartedAt().
+					SetLeaseUntil(now.Add(leaseHorizon))
+				if fire.ClaimProtocol != nil {
+					promoteUpd.SetClaimProtocol(*fire.ClaimProtocol)
+				}
+				affected, uErr := promoteUpd.Save(ctx)
 				if uErr != nil {
 					return mapError(uErr)
 				}
@@ -3155,7 +3167,7 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 			if isReapedPendingFire(ex) {
 				// Stage 3 §6.3/§6.4: reaped coalescing/deferred row is re-fired in place
 				// by the queue item's retry, never re-created/duplicated.
-				affected, uErr := client.TriggerFire.Update().
+				reviveUpd := client.TriggerFire.Update().
 					Where(
 						triggerfire.IDEQ(ex.ID),
 						triggerfire.StatusEQ(store.TriggerFireStatusFailed),
@@ -3164,8 +3176,12 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					SetStatus(store.TriggerFireStatusFiring).
 					ClearError().
 					ClearFinishedAt().
-					SetLeaseUntil(now.Add(leaseHorizon)).
-					Save(ctx)
+					ClearDeliveryStartedAt().
+					SetLeaseUntil(now.Add(leaseHorizon))
+				if fire.ClaimProtocol != nil {
+					reviveUpd.SetClaimProtocol(*fire.ClaimProtocol)
+				}
+				affected, uErr := reviveUpd.Save(ctx)
 				if uErr != nil {
 					return mapError(uErr)
 				}
@@ -3345,13 +3361,20 @@ func (s *TriggerStore) FinishPendingTriggerFire(ctx context.Context, id, status,
 	return affected > 0, nil
 }
 
-func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
 	}
+	preds := []predicate.TriggerFire{
+		triggerfire.IDEQ(uid),
+		triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+	}
+	if len(expectedAttempts) > 0 {
+		preds = append(preds, triggerfire.AttemptsEQ(expectedAttempts[0]))
+	}
 	u := s.client.TriggerFire.Update().
-		Where(triggerfire.IDEQ(uid), triggerfire.StatusEQ(store.TriggerFireStatusFiring)).
+		Where(preds...).
 		SetStatus(status).
 		SetFinishedAt(finishedAt.UTC())
 	if resultRef != "" {
@@ -3522,6 +3545,9 @@ func (s *TriggerStore) ClaimWaitingTriggerFire(ctx context.Context, id string, a
 	u := s.client.TriggerFire.Update().
 		Where(triggerfire.IDEQ(uid), triggerfire.StatusEQ(store.TriggerFireStatusWaiting)).
 		SetStatus(store.TriggerFireStatusFiring).
+		SetExecutorKind(store.TriggerFireExecutorKindTriggerRetryDrainer).
+		SetClaimProtocol(store.TriggerFireClaimProtocolMarkerAware).
+		ClearDeliveryStartedAt().
 		SetLeaseUntil(leaseUntil.UTC()).
 		ClearFinishedAt()
 	if attempts > 0 {
@@ -3534,14 +3560,48 @@ func (s *TriggerStore) ClaimWaitingTriggerFire(ctx context.Context, id string, a
 	return affected > 0, nil
 }
 
-func (s *TriggerStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, errMsg string) (bool, error) {
+func (s *TriggerStore) StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
 	}
+	if now.IsZero() || expectedAttempts < 0 {
+		return false, store.ErrInvalidInput
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	affected, err := s.client.TriggerFire.Update().
+		Where(
+			triggerfire.IDEQ(uid),
+			triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+			triggerfire.LeaseUntilGT(now),
+			triggerfire.AttemptsEQ(expectedAttempts),
+			triggerfire.DeliveryStartedAtIsNil(),
+			triggerfire.ClaimProtocolEQ(store.TriggerFireClaimProtocolMarkerAware),
+		).
+		SetDeliveryStartedAt(now).
+		Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return affected > 0, nil
+}
+
+func (s *TriggerStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, err
+	}
+	if expectedAttempts < 0 {
+		return false, store.ErrInvalidInput
+	}
 	u := s.client.TriggerFire.Update().
-		Where(triggerfire.IDEQ(uid), triggerfire.StatusEQ(store.TriggerFireStatusFiring)).
+		Where(
+			triggerfire.IDEQ(uid),
+			triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+			triggerfire.AttemptsEQ(expectedAttempts),
+		).
 		SetStatus(store.TriggerFireStatusWaiting).
+		ClearDeliveryStartedAt().
 		ClearFinishedAt()
 	if errMsg != "" {
 		u.SetError(errMsg)
@@ -3960,18 +4020,26 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 		triggerfire.FieldEventID,
 		triggerfire.FieldStatus,
 		triggerfire.FieldActionType,
+		triggerfire.FieldExecutorKind,
+		triggerfire.FieldClaimProtocol,
+		triggerfire.FieldDeliveryStartedAt,
+		triggerfire.FieldWaitUntil,
 	).All(ctx)
 	if err != nil {
 		return 0, err
 	}
 	reaped := 0
 	reconciled := 0
+	reclaimed := 0
+	expiredCount := 0
 	failed := 0
 	defer func() {
 		if reaped > 0 {
 			slog.Info("trigger: reaped expired trigger fires",
 				"fires_reaped", reaped,
 				"reconciled", reconciled,
+				"reclaimed", reclaimed,
+				"expired", expiredCount,
 				"failed", failed)
 		}
 	}()
@@ -4000,6 +4068,80 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 			} else if bcErr != nil && !ent.IsNotFound(bcErr) {
 				return reaped, mapError(bcErr)
 			}
+		}
+		// Pre-delivery marker reclaim (ptone/scion#10607): an expired-lease
+		// retry-drainer row claimed under claim_protocol=2 whose delivery
+		// marker is unset and has no bound subject claim provably never
+		// reached delivery. Reclaim to waiting while its offline-queue TTL is
+		// live, or transition to expired once wait_until has elapsed.
+		if boundAgentID == nil &&
+			f.Status == store.TriggerFireStatusFiring &&
+			f.ExecutorKind == store.TriggerFireExecutorKindTriggerRetryDrainer &&
+			f.ClaimProtocol != nil && *f.ClaimProtocol == store.TriggerFireClaimProtocolMarkerAware &&
+			f.DeliveryStartedAt == nil {
+			if f.WaitUntil != nil && !f.WaitUntil.UTC().After(now) {
+				affected, uErr := s.client.TriggerFire.Update().
+					Where(
+						triggerfire.IDEQ(f.ID),
+						triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+						triggerfire.LeaseUntilLTE(now),
+						triggerfire.ExecutorKindEQ(store.TriggerFireExecutorKindTriggerRetryDrainer),
+						triggerfire.ClaimProtocolEQ(store.TriggerFireClaimProtocolMarkerAware),
+						triggerfire.DeliveryStartedAtIsNil(),
+						triggerfire.Not(triggerfire.HasExecRun()),
+						triggerfire.WaitUntilLTE(now),
+					).
+					SetStatus(store.TriggerFireStatusExpired).
+					SetError("offline queue expired").
+					SetFinishedAt(now).
+					Save(ctx)
+				if uErr != nil {
+					return reaped, mapError(uErr)
+				}
+				if affected > 0 {
+					reaped++
+					expiredCount++
+					_, _ = s.client.TriggerSubjectClaim.Update().
+						Where(
+							triggersubjectclaim.FireIDEQ(f.ID),
+							triggersubjectclaim.StateEQ(store.TriggerSubjectClaimStateActive),
+							triggersubjectclaim.AgentIDIsNil(),
+						).
+						SetState(store.TriggerSubjectClaimStateReleased).
+						SetReleasedAt(now.Truncate(time.Microsecond)).
+						Save(ctx)
+					if f.ActionType != store.TriggerActionNotify {
+						_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusExpired, "offline queue expired")
+					}
+				}
+				continue
+			}
+			affected, uErr := s.client.TriggerFire.Update().
+				Where(
+					triggerfire.IDEQ(f.ID),
+					triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+					triggerfire.LeaseUntilLTE(now),
+					triggerfire.ExecutorKindEQ(store.TriggerFireExecutorKindTriggerRetryDrainer),
+					triggerfire.ClaimProtocolEQ(store.TriggerFireClaimProtocolMarkerAware),
+					triggerfire.DeliveryStartedAtIsNil(),
+					triggerfire.Not(triggerfire.HasExecRun()),
+					triggerfire.Or(
+						triggerfire.WaitUntilIsNil(),
+						triggerfire.WaitUntilGT(now),
+					),
+				).
+				SetStatus(store.TriggerFireStatusWaiting).
+				SetError("reclaimed: delivery never started").
+				ClearFinishedAt().
+				Save(ctx)
+			if uErr != nil {
+				return reaped, mapError(uErr)
+			}
+			if affected > 0 {
+				reaped++
+				reclaimed++
+			}
+			continue
 		}
 		if boundAgentID != nil {
 			affected, uErr := s.client.TriggerFire.Update().

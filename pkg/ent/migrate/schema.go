@@ -4778,6 +4778,8 @@ var (
 		{Name: "not_before", Type: field.TypeTime, Nullable: true},
 		{Name: "deferred_at", Type: field.TypeTime, Nullable: true},
 		{Name: "started_at", Type: field.TypeTime},
+		{Name: "delivery_started_at", Type: field.TypeTime, Nullable: true},
+		{Name: "claim_protocol", Type: field.TypeInt16, Nullable: true},
 		{Name: "finished_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 	}
@@ -4790,7 +4792,7 @@ var (
 			{
 				Name:    "triggerfire_trigger_id_created",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[32]},
+				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[34]},
 			},
 			{
 				Name:    "triggerfire_event_id_trigger_id_action_index",

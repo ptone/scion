@@ -70,6 +70,14 @@ type FireRefusal struct {
 	Cause  error
 }
 
+// FireDeliveryGateOwner is implemented by actions that may return a
+// non-delivering outcome (such as FireStatusWaiting for an offline target)
+// inside Fire and therefore invoke req.BeforeDelivery themselves immediately
+// before their first irreversible delivery effect.
+type FireDeliveryGateOwner interface {
+	OwnsBeforeDelivery() bool
+}
+
 // FireAction defines one deferred action type handled by the fire core. Name
 // avoids colliding with package hub's authz Action vocabulary type.
 type FireAction interface {
@@ -363,6 +371,19 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 				Status: hubfire.FireStatusSkipped,
 				Error:  skipReason,
 			}, nil
+		}
+	}
+	if req.BeforeDelivery != nil {
+		ownsGate := false
+		if g, ok := action.(FireDeliveryGateOwner); ok && g.OwnsBeforeDelivery() {
+			ownsGate = true
+		}
+		if !ownsGate {
+			if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusLeaseLost,
+				}, nil
+			}
 		}
 	}
 	out, err := action.Fire(ctx, req, authorized)

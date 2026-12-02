@@ -206,6 +206,16 @@ func StartedAt(v time.Time) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldStartedAt, v))
 }
 
+// DeliveryStartedAt applies equality check predicate on the "delivery_started_at" field. It's identical to DeliveryStartedAtEQ.
+func DeliveryStartedAt(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldDeliveryStartedAt, v))
+}
+
+// ClaimProtocol applies equality check predicate on the "claim_protocol" field. It's identical to ClaimProtocolEQ.
+func ClaimProtocol(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldClaimProtocol, v))
+}
+
 // FinishedAt applies equality check predicate on the "finished_at" field. It's identical to FinishedAtEQ.
 func FinishedAt(v time.Time) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldFinishedAt, v))
@@ -1944,6 +1954,106 @@ func StartedAtLT(v time.Time) predicate.TriggerFire {
 // StartedAtLTE applies the LTE predicate on the "started_at" field.
 func StartedAtLTE(v time.Time) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldLTE(FieldStartedAt, v))
+}
+
+// DeliveryStartedAtEQ applies the EQ predicate on the "delivery_started_at" field.
+func DeliveryStartedAtEQ(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtNEQ applies the NEQ predicate on the "delivery_started_at" field.
+func DeliveryStartedAtNEQ(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtIn applies the In predicate on the "delivery_started_at" field.
+func DeliveryStartedAtIn(vs ...time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIn(FieldDeliveryStartedAt, vs...))
+}
+
+// DeliveryStartedAtNotIn applies the NotIn predicate on the "delivery_started_at" field.
+func DeliveryStartedAtNotIn(vs ...time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotIn(FieldDeliveryStartedAt, vs...))
+}
+
+// DeliveryStartedAtGT applies the GT predicate on the "delivery_started_at" field.
+func DeliveryStartedAtGT(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGT(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtGTE applies the GTE predicate on the "delivery_started_at" field.
+func DeliveryStartedAtGTE(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGTE(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtLT applies the LT predicate on the "delivery_started_at" field.
+func DeliveryStartedAtLT(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLT(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtLTE applies the LTE predicate on the "delivery_started_at" field.
+func DeliveryStartedAtLTE(v time.Time) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLTE(FieldDeliveryStartedAt, v))
+}
+
+// DeliveryStartedAtIsNil applies the IsNil predicate on the "delivery_started_at" field.
+func DeliveryStartedAtIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldDeliveryStartedAt))
+}
+
+// DeliveryStartedAtNotNil applies the NotNil predicate on the "delivery_started_at" field.
+func DeliveryStartedAtNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldDeliveryStartedAt))
+}
+
+// ClaimProtocolEQ applies the EQ predicate on the "claim_protocol" field.
+func ClaimProtocolEQ(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolNEQ applies the NEQ predicate on the "claim_protocol" field.
+func ClaimProtocolNEQ(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolIn applies the In predicate on the "claim_protocol" field.
+func ClaimProtocolIn(vs ...int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIn(FieldClaimProtocol, vs...))
+}
+
+// ClaimProtocolNotIn applies the NotIn predicate on the "claim_protocol" field.
+func ClaimProtocolNotIn(vs ...int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotIn(FieldClaimProtocol, vs...))
+}
+
+// ClaimProtocolGT applies the GT predicate on the "claim_protocol" field.
+func ClaimProtocolGT(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGT(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolGTE applies the GTE predicate on the "claim_protocol" field.
+func ClaimProtocolGTE(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGTE(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolLT applies the LT predicate on the "claim_protocol" field.
+func ClaimProtocolLT(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLT(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolLTE applies the LTE predicate on the "claim_protocol" field.
+func ClaimProtocolLTE(v int16) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLTE(FieldClaimProtocol, v))
+}
+
+// ClaimProtocolIsNil applies the IsNil predicate on the "claim_protocol" field.
+func ClaimProtocolIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldClaimProtocol))
+}
+
+// ClaimProtocolNotNil applies the NotNil predicate on the "claim_protocol" field.
+func ClaimProtocolNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldClaimProtocol))
 }
 
 // FinishedAtEQ applies the EQ predicate on the "finished_at" field.

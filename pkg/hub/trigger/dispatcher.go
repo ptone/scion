@@ -963,6 +963,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				}
 			}
 			claimNow := d.now().UTC()
+			claimProto := store.TriggerFireClaimProtocolMarkerAware
 			fire := store.TriggerFire{
 				ID:                   uuid.NewString(),
 				ProjectID:            tr.ProjectID,
@@ -979,6 +980,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				ExecutorID:           ExecutorIDPrefixTriggerEvent + ev.ID,
 				LeaseUntil:           claimNow.Add(FireLeaseHorizon),
 				StartedAt:            claimNow,
+				ClaimProtocol:        &claimProto,
 				CreatedAt:            claimNow,
 				InitiatorAttribution: tr.InitiatorAttribution,
 			}
@@ -1185,9 +1187,10 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					Kind: ExecutorKindTriggerDrainer,
 					ID:   ExecutorIDPrefixTriggerEvent + ev.ID,
 				},
-				FireAt:   ev.ReceivedAt,
-				Attempts: item.Attempts,
-				Tracked:  tracker,
+				FireAt:         ev.ReceivedAt,
+				Attempts:       item.Attempts,
+				Tracked:        tracker,
+				BeforeDelivery: d.beforeDeliveryGate(fire.ID, fire.Attempts),
 			}
 
 			fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
@@ -1294,6 +1297,12 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			}
 			cancelFire()
 
+			if out.Status == hubfire.FireStatusLeaseLost {
+				// Pre-delivery marker CAS affected 0 rows (lease lost or row
+				// moved): do nothing further to the row or counters.
+				continue
+			}
+
 			statusStr := normalizeFireStatus(out.Status, out.Error)
 			finishedAt := d.now().UTC()
 
@@ -1344,7 +1353,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				finishErr error
 			)
 			tracker.record(func() {
-				finished, finishErr = d.store.FinishTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt)
+				finished, finishErr = d.store.FinishTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
 			})
 			if finishErr != nil {
 				cancelWrite()

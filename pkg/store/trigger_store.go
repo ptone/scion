@@ -166,6 +166,16 @@ const (
 // or maintenance release (Stage 2 §5.6, §18 S16).
 const TriggerSubjectAbandonedClaimTTL = 5 * time.Minute
 
+// TriggerFireClaimProtocolMarkerAware is the claim_protocol version written by
+// binaries that commit delivery_started_at before irreversible delivery
+// (ptone/scion#10607). Rows with NULL or <2 were claimed by pre-marker
+// binaries and are never reclaimed to waiting by ReapExpiredTriggerFires.
+const TriggerFireClaimProtocolMarkerAware int16 = 2
+
+// TriggerFireExecutorKindTriggerRetryDrainer identifies the offline retry
+// drainer executor on trigger_fires.executor_kind.
+const TriggerFireExecutorKindTriggerRetryDrainer = "trigger_retry_drainer"
+
 // WebhookEndpointSecretKeyPrefix returns the hub-scoped internal secret key
 // prefix for an endpoint's versioned HMAC secrets (§4.1, R1).
 func WebhookEndpointSecretKeyPrefix(projectID, endpointID string) string {
@@ -439,8 +449,10 @@ type TriggerFire struct {
 	LeaseUntil     time.Time  `json:"leaseUntil"`
 	NotBefore      *time.Time `json:"notBefore,omitempty"`
 	DeferredAt     *time.Time `json:"deferredAt,omitempty"`
-	StartedAt      time.Time  `json:"startedAt"`
-	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
+	StartedAt         time.Time  `json:"startedAt"`
+	DeliveryStartedAt *time.Time `json:"-"`
+	ClaimProtocol     *int16     `json:"-"`
+	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
 
 	InitiatorAttribution `json:"-"`
@@ -576,10 +588,11 @@ type TriggerStore interface {
 	ClaimTriggerFireCoalescing(ctx context.Context, fire *TriggerFire, coalesceError string, now, notBefore time.Time) (claimed bool, promoted bool, superseded []TriggerFire, existing *TriggerFire, err error)
 	DeferTriggerFire(ctx context.Context, id string, deferredAt, notBefore, leaseUntil time.Time, errMsg string) (bool, error)
 	FinishPendingTriggerFire(ctx context.Context, id, status, errMsg, matchedThrough, decidedDialect, ruleTrace string, finishedAt time.Time) (bool, error)
-	FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error)
+	FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error)
 	ParkTriggerFireWaiting(ctx context.Context, id, projectID, targetAgentID, errMsg string, waitUntil time.Time, maxPerTarget, maxPerProject int) (parked bool, capExceeded bool, err error)
 	ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error)
-	ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, errMsg string) (bool, error)
+	StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error)
+	ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error)
 	FinishWaitingTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int) (bool, error)
 	ListWaitingFiresForTarget(ctx context.Context, targetAgentID string, limit int) ([]string, error)
 	GetTriggerFire(ctx context.Context, id string) (*TriggerFire, error)

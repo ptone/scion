@@ -451,11 +451,11 @@ type failingFinishTriggerStore struct {
 	failures atomic.Int32
 }
 
-func (s *failingFinishTriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+func (s *failingFinishTriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
 	if s.failures.Add(1) == 1 {
 		return false, errors.New("injected: connection reset")
 	}
-	return s.memTriggerStore.FinishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt)
+	return s.memTriggerStore.FinishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts...)
 }
 
 type captureFireAuditSink struct {

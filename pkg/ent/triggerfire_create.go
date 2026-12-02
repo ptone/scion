@@ -389,6 +389,34 @@ func (_c *TriggerFireCreate) SetStartedAt(v time.Time) *TriggerFireCreate {
 	return _c
 }
 
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (_c *TriggerFireCreate) SetDeliveryStartedAt(v time.Time) *TriggerFireCreate {
+	_c.mutation.SetDeliveryStartedAt(v)
+	return _c
+}
+
+// SetNillableDeliveryStartedAt sets the "delivery_started_at" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableDeliveryStartedAt(v *time.Time) *TriggerFireCreate {
+	if v != nil {
+		_c.SetDeliveryStartedAt(*v)
+	}
+	return _c
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (_c *TriggerFireCreate) SetClaimProtocol(v int16) *TriggerFireCreate {
+	_c.mutation.SetClaimProtocol(v)
+	return _c
+}
+
+// SetNillableClaimProtocol sets the "claim_protocol" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableClaimProtocol(v *int16) *TriggerFireCreate {
+	if v != nil {
+		_c.SetClaimProtocol(*v)
+	}
+	return _c
+}
+
 // SetFinishedAt sets the "finished_at" field.
 func (_c *TriggerFireCreate) SetFinishedAt(v time.Time) *TriggerFireCreate {
 	_c.mutation.SetFinishedAt(v)
@@ -755,6 +783,14 @@ func (_c *TriggerFireCreate) createSpec() (*TriggerFire, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.StartedAt(); ok {
 		_spec.SetField(triggerfire.FieldStartedAt, field.TypeTime, value)
 		_node.StartedAt = value
+	}
+	if value, ok := _c.mutation.DeliveryStartedAt(); ok {
+		_spec.SetField(triggerfire.FieldDeliveryStartedAt, field.TypeTime, value)
+		_node.DeliveryStartedAt = &value
+	}
+	if value, ok := _c.mutation.ClaimProtocol(); ok {
+		_spec.SetField(triggerfire.FieldClaimProtocol, field.TypeInt16, value)
+		_node.ClaimProtocol = &value
 	}
 	if value, ok := _c.mutation.FinishedAt(); ok {
 		_spec.SetField(triggerfire.FieldFinishedAt, field.TypeTime, value)
@@ -1219,6 +1255,48 @@ func (u *TriggerFireUpsert) UpdateDeferredAt() *TriggerFireUpsert {
 // ClearDeferredAt clears the value of the "deferred_at" field.
 func (u *TriggerFireUpsert) ClearDeferredAt() *TriggerFireUpsert {
 	u.SetNull(triggerfire.FieldDeferredAt)
+	return u
+}
+
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (u *TriggerFireUpsert) SetDeliveryStartedAt(v time.Time) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldDeliveryStartedAt, v)
+	return u
+}
+
+// UpdateDeliveryStartedAt sets the "delivery_started_at" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateDeliveryStartedAt() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldDeliveryStartedAt)
+	return u
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (u *TriggerFireUpsert) ClearDeliveryStartedAt() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldDeliveryStartedAt)
+	return u
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (u *TriggerFireUpsert) SetClaimProtocol(v int16) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldClaimProtocol, v)
+	return u
+}
+
+// UpdateClaimProtocol sets the "claim_protocol" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateClaimProtocol() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldClaimProtocol)
+	return u
+}
+
+// AddClaimProtocol adds v to the "claim_protocol" field.
+func (u *TriggerFireUpsert) AddClaimProtocol(v int16) *TriggerFireUpsert {
+	u.Add(triggerfire.FieldClaimProtocol, v)
+	return u
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (u *TriggerFireUpsert) ClearClaimProtocol() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldClaimProtocol)
 	return u
 }
 
@@ -1764,6 +1842,55 @@ func (u *TriggerFireUpsertOne) UpdateDeferredAt() *TriggerFireUpsertOne {
 func (u *TriggerFireUpsertOne) ClearDeferredAt() *TriggerFireUpsertOne {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearDeferredAt()
+	})
+}
+
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (u *TriggerFireUpsertOne) SetDeliveryStartedAt(v time.Time) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetDeliveryStartedAt(v)
+	})
+}
+
+// UpdateDeliveryStartedAt sets the "delivery_started_at" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateDeliveryStartedAt() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateDeliveryStartedAt()
+	})
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (u *TriggerFireUpsertOne) ClearDeliveryStartedAt() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearDeliveryStartedAt()
+	})
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (u *TriggerFireUpsertOne) SetClaimProtocol(v int16) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetClaimProtocol(v)
+	})
+}
+
+// AddClaimProtocol adds v to the "claim_protocol" field.
+func (u *TriggerFireUpsertOne) AddClaimProtocol(v int16) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddClaimProtocol(v)
+	})
+}
+
+// UpdateClaimProtocol sets the "claim_protocol" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateClaimProtocol() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateClaimProtocol()
+	})
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (u *TriggerFireUpsertOne) ClearClaimProtocol() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearClaimProtocol()
 	})
 }
 
@@ -2479,6 +2606,55 @@ func (u *TriggerFireUpsertBulk) UpdateDeferredAt() *TriggerFireUpsertBulk {
 func (u *TriggerFireUpsertBulk) ClearDeferredAt() *TriggerFireUpsertBulk {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearDeferredAt()
+	})
+}
+
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (u *TriggerFireUpsertBulk) SetDeliveryStartedAt(v time.Time) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetDeliveryStartedAt(v)
+	})
+}
+
+// UpdateDeliveryStartedAt sets the "delivery_started_at" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateDeliveryStartedAt() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateDeliveryStartedAt()
+	})
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (u *TriggerFireUpsertBulk) ClearDeliveryStartedAt() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearDeliveryStartedAt()
+	})
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (u *TriggerFireUpsertBulk) SetClaimProtocol(v int16) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetClaimProtocol(v)
+	})
+}
+
+// AddClaimProtocol adds v to the "claim_protocol" field.
+func (u *TriggerFireUpsertBulk) AddClaimProtocol(v int16) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddClaimProtocol(v)
+	})
+}
+
+// UpdateClaimProtocol sets the "claim_protocol" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateClaimProtocol() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateClaimProtocol()
+	})
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (u *TriggerFireUpsertBulk) ClearClaimProtocol() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearClaimProtocol()
 	})
 }
 

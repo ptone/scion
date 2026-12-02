@@ -366,6 +366,8 @@ func (s *Server) revalidateHeldScheduledMessageAuthority(
 	return true, nil
 }
 
+func (a *messageAction) OwnsBeforeDelivery() bool { return true }
+
 func (a *messageAction) Fire(ctx context.Context, req hubfire.FireRequest, authorized FireAuthorized) (hubfire.FireOutcome, error) {
 	if a == nil || a.srv == nil {
 		return hubfire.FireOutcome{}, errors.New("message action: server not configured")
@@ -553,6 +555,18 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	structuredMsg, err := buildMessageActionMessage(agent, payload, req, templatedVars...)
 	if err != nil {
 		return hubfire.FireOutcome{}, err
+	}
+
+	// Commit the pre-delivery marker strictly after template rendering, wake,
+	// and offline/FireStatusWaiting checks, and strictly before the first
+	// irreversible delivery effect (store.Message persistence or dispatch).
+	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
+	if req.BeforeDelivery != nil {
+		if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
 	}
 
 	// A wake fire may have spent the handler's deadline on the resume

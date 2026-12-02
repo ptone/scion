@@ -142051,6 +142051,9 @@ type TriggerFireMutation struct {
 	not_before                    *time.Time
 	deferred_at                   *time.Time
 	started_at                    *time.Time
+	delivery_started_at           *time.Time
+	claim_protocol                *int16
+	addclaim_protocol             *int16
 	finished_at                   *time.Time
 	created                       *time.Time
 	clearedFields                 map[string]struct{}
@@ -143535,6 +143538,125 @@ func (m *TriggerFireMutation) ResetStartedAt() {
 	m.started_at = nil
 }
 
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (m *TriggerFireMutation) SetDeliveryStartedAt(t time.Time) {
+	m.delivery_started_at = &t
+}
+
+// DeliveryStartedAt returns the value of the "delivery_started_at" field in the mutation.
+func (m *TriggerFireMutation) DeliveryStartedAt() (r time.Time, exists bool) {
+	v := m.delivery_started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeliveryStartedAt returns the old "delivery_started_at" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldDeliveryStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeliveryStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeliveryStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeliveryStartedAt: %w", err)
+	}
+	return oldValue.DeliveryStartedAt, nil
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (m *TriggerFireMutation) ClearDeliveryStartedAt() {
+	m.delivery_started_at = nil
+	m.clearedFields[triggerfire.FieldDeliveryStartedAt] = struct{}{}
+}
+
+// DeliveryStartedAtCleared returns if the "delivery_started_at" field was cleared in this mutation.
+func (m *TriggerFireMutation) DeliveryStartedAtCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldDeliveryStartedAt]
+	return ok
+}
+
+// ResetDeliveryStartedAt resets all changes to the "delivery_started_at" field.
+func (m *TriggerFireMutation) ResetDeliveryStartedAt() {
+	m.delivery_started_at = nil
+	delete(m.clearedFields, triggerfire.FieldDeliveryStartedAt)
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (m *TriggerFireMutation) SetClaimProtocol(i int16) {
+	m.claim_protocol = &i
+	m.addclaim_protocol = nil
+}
+
+// ClaimProtocol returns the value of the "claim_protocol" field in the mutation.
+func (m *TriggerFireMutation) ClaimProtocol() (r int16, exists bool) {
+	v := m.claim_protocol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaimProtocol returns the old "claim_protocol" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldClaimProtocol(ctx context.Context) (v *int16, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaimProtocol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaimProtocol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaimProtocol: %w", err)
+	}
+	return oldValue.ClaimProtocol, nil
+}
+
+// AddClaimProtocol adds i to the "claim_protocol" field.
+func (m *TriggerFireMutation) AddClaimProtocol(i int16) {
+	if m.addclaim_protocol != nil {
+		*m.addclaim_protocol += i
+	} else {
+		m.addclaim_protocol = &i
+	}
+}
+
+// AddedClaimProtocol returns the value that was added to the "claim_protocol" field in this mutation.
+func (m *TriggerFireMutation) AddedClaimProtocol() (r int16, exists bool) {
+	v := m.addclaim_protocol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (m *TriggerFireMutation) ClearClaimProtocol() {
+	m.claim_protocol = nil
+	m.addclaim_protocol = nil
+	m.clearedFields[triggerfire.FieldClaimProtocol] = struct{}{}
+}
+
+// ClaimProtocolCleared returns if the "claim_protocol" field was cleared in this mutation.
+func (m *TriggerFireMutation) ClaimProtocolCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldClaimProtocol]
+	return ok
+}
+
+// ResetClaimProtocol resets all changes to the "claim_protocol" field.
+func (m *TriggerFireMutation) ResetClaimProtocol() {
+	m.claim_protocol = nil
+	m.addclaim_protocol = nil
+	delete(m.clearedFields, triggerfire.FieldClaimProtocol)
+}
+
 // SetFinishedAt sets the "finished_at" field.
 func (m *TriggerFireMutation) SetFinishedAt(t time.Time) {
 	m.finished_at = &t
@@ -143693,7 +143815,7 @@ func (m *TriggerFireMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerFireMutation) Fields() []string {
-	fields := make([]string, 0, 32)
+	fields := make([]string, 0, 34)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, triggerfire.FieldInitiatorPrincipalKind)
 	}
@@ -143784,6 +143906,12 @@ func (m *TriggerFireMutation) Fields() []string {
 	if m.started_at != nil {
 		fields = append(fields, triggerfire.FieldStartedAt)
 	}
+	if m.delivery_started_at != nil {
+		fields = append(fields, triggerfire.FieldDeliveryStartedAt)
+	}
+	if m.claim_protocol != nil {
+		fields = append(fields, triggerfire.FieldClaimProtocol)
+	}
 	if m.finished_at != nil {
 		fields = append(fields, triggerfire.FieldFinishedAt)
 	}
@@ -143858,6 +143986,10 @@ func (m *TriggerFireMutation) Field(name string) (ent.Value, bool) {
 		return m.DeferredAt()
 	case triggerfire.FieldStartedAt:
 		return m.StartedAt()
+	case triggerfire.FieldDeliveryStartedAt:
+		return m.DeliveryStartedAt()
+	case triggerfire.FieldClaimProtocol:
+		return m.ClaimProtocol()
 	case triggerfire.FieldFinishedAt:
 		return m.FinishedAt()
 	case triggerfire.FieldCreated:
@@ -143931,6 +144063,10 @@ func (m *TriggerFireMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldDeferredAt(ctx)
 	case triggerfire.FieldStartedAt:
 		return m.OldStartedAt(ctx)
+	case triggerfire.FieldDeliveryStartedAt:
+		return m.OldDeliveryStartedAt(ctx)
+	case triggerfire.FieldClaimProtocol:
+		return m.OldClaimProtocol(ctx)
 	case triggerfire.FieldFinishedAt:
 		return m.OldFinishedAt(ctx)
 	case triggerfire.FieldCreated:
@@ -144154,6 +144290,20 @@ func (m *TriggerFireMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetStartedAt(v)
 		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeliveryStartedAt(v)
+		return nil
+	case triggerfire.FieldClaimProtocol:
+		v, ok := value.(int16)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaimProtocol(v)
+		return nil
 	case triggerfire.FieldFinishedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -144188,6 +144338,9 @@ func (m *TriggerFireMutation) AddedFields() []string {
 	if m.addattempts != nil {
 		fields = append(fields, triggerfire.FieldAttempts)
 	}
+	if m.addclaim_protocol != nil {
+		fields = append(fields, triggerfire.FieldClaimProtocol)
+	}
 	return fields
 }
 
@@ -144204,6 +144357,8 @@ func (m *TriggerFireMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedActionIndex()
 	case triggerfire.FieldAttempts:
 		return m.AddedAttempts()
+	case triggerfire.FieldClaimProtocol:
+		return m.AddedClaimProtocol()
 	}
 	return nil, false
 }
@@ -144240,6 +144395,13 @@ func (m *TriggerFireMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddAttempts(v)
+		return nil
+	case triggerfire.FieldClaimProtocol:
+		v, ok := value.(int16)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddClaimProtocol(v)
 		return nil
 	}
 	return fmt.Errorf("unknown TriggerFire numeric field %s", name)
@@ -144296,6 +144458,12 @@ func (m *TriggerFireMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(triggerfire.FieldDeferredAt) {
 		fields = append(fields, triggerfire.FieldDeferredAt)
+	}
+	if m.FieldCleared(triggerfire.FieldDeliveryStartedAt) {
+		fields = append(fields, triggerfire.FieldDeliveryStartedAt)
+	}
+	if m.FieldCleared(triggerfire.FieldClaimProtocol) {
+		fields = append(fields, triggerfire.FieldClaimProtocol)
 	}
 	if m.FieldCleared(triggerfire.FieldFinishedAt) {
 		fields = append(fields, triggerfire.FieldFinishedAt)
@@ -144361,6 +144529,12 @@ func (m *TriggerFireMutation) ClearField(name string) error {
 		return nil
 	case triggerfire.FieldDeferredAt:
 		m.ClearDeferredAt()
+		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		m.ClearDeliveryStartedAt()
+		return nil
+	case triggerfire.FieldClaimProtocol:
+		m.ClearClaimProtocol()
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ClearFinishedAt()
@@ -144462,6 +144636,12 @@ func (m *TriggerFireMutation) ResetField(name string) error {
 		return nil
 	case triggerfire.FieldStartedAt:
 		m.ResetStartedAt()
+		return nil
+	case triggerfire.FieldDeliveryStartedAt:
+		m.ResetDeliveryStartedAt()
+		return nil
+	case triggerfire.FieldClaimProtocol:
+		m.ResetClaimProtocol()
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ResetFinishedAt()

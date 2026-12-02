@@ -469,6 +469,53 @@ func (_u *TriggerFireUpdate) ClearDeferredAt() *TriggerFireUpdate {
 	return _u
 }
 
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (_u *TriggerFireUpdate) SetDeliveryStartedAt(v time.Time) *TriggerFireUpdate {
+	_u.mutation.SetDeliveryStartedAt(v)
+	return _u
+}
+
+// SetNillableDeliveryStartedAt sets the "delivery_started_at" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableDeliveryStartedAt(v *time.Time) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetDeliveryStartedAt(*v)
+	}
+	return _u
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (_u *TriggerFireUpdate) ClearDeliveryStartedAt() *TriggerFireUpdate {
+	_u.mutation.ClearDeliveryStartedAt()
+	return _u
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (_u *TriggerFireUpdate) SetClaimProtocol(v int16) *TriggerFireUpdate {
+	_u.mutation.ResetClaimProtocol()
+	_u.mutation.SetClaimProtocol(v)
+	return _u
+}
+
+// SetNillableClaimProtocol sets the "claim_protocol" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableClaimProtocol(v *int16) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetClaimProtocol(*v)
+	}
+	return _u
+}
+
+// AddClaimProtocol adds value to the "claim_protocol" field.
+func (_u *TriggerFireUpdate) AddClaimProtocol(v int16) *TriggerFireUpdate {
+	_u.mutation.AddClaimProtocol(v)
+	return _u
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (_u *TriggerFireUpdate) ClearClaimProtocol() *TriggerFireUpdate {
+	_u.mutation.ClearClaimProtocol()
+	return _u
+}
+
 // SetFinishedAt sets the "finished_at" field.
 func (_u *TriggerFireUpdate) SetFinishedAt(v time.Time) *TriggerFireUpdate {
 	_u.mutation.SetFinishedAt(v)
@@ -708,6 +755,21 @@ func (_u *TriggerFireUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if _u.mutation.DeferredAtCleared() {
 		_spec.ClearField(triggerfire.FieldDeferredAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.DeliveryStartedAt(); ok {
+		_spec.SetField(triggerfire.FieldDeliveryStartedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeliveryStartedAtCleared() {
+		_spec.ClearField(triggerfire.FieldDeliveryStartedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.ClaimProtocol(); ok {
+		_spec.SetField(triggerfire.FieldClaimProtocol, field.TypeInt16, value)
+	}
+	if value, ok := _u.mutation.AddedClaimProtocol(); ok {
+		_spec.AddField(triggerfire.FieldClaimProtocol, field.TypeInt16, value)
+	}
+	if _u.mutation.ClaimProtocolCleared() {
+		_spec.ClearField(triggerfire.FieldClaimProtocol, field.TypeInt16)
 	}
 	if value, ok := _u.mutation.FinishedAt(); ok {
 		_spec.SetField(triggerfire.FieldFinishedAt, field.TypeTime, value)
@@ -1203,6 +1265,53 @@ func (_u *TriggerFireUpdateOne) ClearDeferredAt() *TriggerFireUpdateOne {
 	return _u
 }
 
+// SetDeliveryStartedAt sets the "delivery_started_at" field.
+func (_u *TriggerFireUpdateOne) SetDeliveryStartedAt(v time.Time) *TriggerFireUpdateOne {
+	_u.mutation.SetDeliveryStartedAt(v)
+	return _u
+}
+
+// SetNillableDeliveryStartedAt sets the "delivery_started_at" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableDeliveryStartedAt(v *time.Time) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetDeliveryStartedAt(*v)
+	}
+	return _u
+}
+
+// ClearDeliveryStartedAt clears the value of the "delivery_started_at" field.
+func (_u *TriggerFireUpdateOne) ClearDeliveryStartedAt() *TriggerFireUpdateOne {
+	_u.mutation.ClearDeliveryStartedAt()
+	return _u
+}
+
+// SetClaimProtocol sets the "claim_protocol" field.
+func (_u *TriggerFireUpdateOne) SetClaimProtocol(v int16) *TriggerFireUpdateOne {
+	_u.mutation.ResetClaimProtocol()
+	_u.mutation.SetClaimProtocol(v)
+	return _u
+}
+
+// SetNillableClaimProtocol sets the "claim_protocol" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableClaimProtocol(v *int16) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetClaimProtocol(*v)
+	}
+	return _u
+}
+
+// AddClaimProtocol adds value to the "claim_protocol" field.
+func (_u *TriggerFireUpdateOne) AddClaimProtocol(v int16) *TriggerFireUpdateOne {
+	_u.mutation.AddClaimProtocol(v)
+	return _u
+}
+
+// ClearClaimProtocol clears the value of the "claim_protocol" field.
+func (_u *TriggerFireUpdateOne) ClearClaimProtocol() *TriggerFireUpdateOne {
+	_u.mutation.ClearClaimProtocol()
+	return _u
+}
+
 // SetFinishedAt sets the "finished_at" field.
 func (_u *TriggerFireUpdateOne) SetFinishedAt(v time.Time) *TriggerFireUpdateOne {
 	_u.mutation.SetFinishedAt(v)
@@ -1472,6 +1581,21 @@ func (_u *TriggerFireUpdateOne) sqlSave(ctx context.Context) (_node *TriggerFire
 	}
 	if _u.mutation.DeferredAtCleared() {
 		_spec.ClearField(triggerfire.FieldDeferredAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.DeliveryStartedAt(); ok {
+		_spec.SetField(triggerfire.FieldDeliveryStartedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DeliveryStartedAtCleared() {
+		_spec.ClearField(triggerfire.FieldDeliveryStartedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.ClaimProtocol(); ok {
+		_spec.SetField(triggerfire.FieldClaimProtocol, field.TypeInt16, value)
+	}
+	if value, ok := _u.mutation.AddedClaimProtocol(); ok {
+		_spec.AddField(triggerfire.FieldClaimProtocol, field.TypeInt16, value)
+	}
+	if _u.mutation.ClaimProtocolCleared() {
+		_spec.ClearField(triggerfire.FieldClaimProtocol, field.TypeInt16)
 	}
 	if value, ok := _u.mutation.FinishedAt(); ok {
 		_spec.SetField(triggerfire.FieldFinishedAt, field.TypeTime, value)

@@ -19,11 +19,17 @@ package hubfire
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// ErrFireLeaseLost is returned by FireRequest.BeforeDelivery when the
+// pre-delivery marker CAS affected 0 rows (lease expired, status moved,
+// attempt superseded, or marker already set).
+var ErrFireLeaseLost = errors.New("fire lease lost")
 
 // DefinitionKind values identify the deferred-execution definition that
 // authorized a fire, for audit and AuthorityProvenance records.
@@ -127,6 +133,12 @@ type FireRequest struct {
 	// and project live-agent caps in Stage 2 §7.4). Returning a non-empty
 	// skipReason with err == nil skips the fire without counting an error.
 	BeforeFire func(ctx context.Context) (skipReason string, err error)
+	// BeforeDelivery, when set by an adapter, commits the pre-delivery marker
+	// under the fire's lease immediately before the first irreversible delivery
+	// effect (for message actions, strictly after the offline/FireStatusWaiting
+	// check). Returning a non-nil error aborts delivery with FireStatusLeaseLost
+	// (content-free, no side effects).
+	BeforeDelivery func(ctx context.Context) error
 	// NoWake suppresses all wake paths (both explicit payload wake and
 	// auto-wake of hub-suspended agents), used by hub-authored failure
 	// notifications (Stage 2 §10).
@@ -137,12 +149,13 @@ type FireRequest struct {
 type FireStatus string
 
 const (
-	FireStatusFired   FireStatus = "fired"
-	FireStatusWaiting FireStatus = "waiting"
-	FireStatusFailed  FireStatus = "failed"
-	FireStatusRefused FireStatus = "refused"
-	FireStatusSkipped FireStatus = "skipped"
-	FireStatusExpired FireStatus = "expired"
+	FireStatusFired     FireStatus = "fired"
+	FireStatusWaiting   FireStatus = "waiting"
+	FireStatusLeaseLost FireStatus = "lease_lost"
+	FireStatusFailed    FireStatus = "failed"
+	FireStatusRefused   FireStatus = "refused"
+	FireStatusSkipped   FireStatus = "skipped"
+	FireStatusExpired   FireStatus = "expired"
 )
 
 // String returns the string form of s.

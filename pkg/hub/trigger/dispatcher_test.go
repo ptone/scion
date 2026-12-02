@@ -591,11 +591,14 @@ func (m *memTriggerStore) FinishPendingTriggerFire(_ context.Context, id, status
 	f.FinishedAt = &t
 	return true, nil
 }
-func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
 	if !ok || f.Status != store.TriggerFireStatusFiring {
+		return false, nil
+	}
+	if len(expectedAttempts) > 0 && f.Attempts != expectedAttempts[0] {
 		return false, nil
 	}
 	f.Status = status
@@ -668,7 +671,11 @@ func (m *memTriggerStore) ClaimWaitingTriggerFire(_ context.Context, id string, 
 	if !ok || f.Status != store.TriggerFireStatusWaiting {
 		return false, nil
 	}
+	proto := store.TriggerFireClaimProtocolMarkerAware
 	f.Status = store.TriggerFireStatusFiring
+	f.ExecutorKind = store.TriggerFireExecutorKindTriggerRetryDrainer
+	f.ClaimProtocol = &proto
+	f.DeliveryStartedAt = nil
 	f.LeaseUntil = leaseUntil.UTC()
 	f.FinishedAt = nil
 	if attempts > 0 {
@@ -676,14 +683,29 @@ func (m *memTriggerStore) ClaimWaitingTriggerFire(_ context.Context, id string, 
 	}
 	return true, nil
 }
-func (m *memTriggerStore) ReturnFiringTriggerFireToWaiting(_ context.Context, id string, errMsg string) (bool, error) {
+func (m *memTriggerStore) StartTriggerFireDelivery(_ context.Context, id string, expectedAttempts int, now time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
 	if !ok || f.Status != store.TriggerFireStatusFiring {
 		return false, nil
 	}
+	now = now.UTC().Truncate(time.Microsecond)
+	if !f.LeaseUntil.After(now) || f.Attempts != expectedAttempts || f.DeliveryStartedAt != nil || f.ClaimProtocol == nil || *f.ClaimProtocol != store.TriggerFireClaimProtocolMarkerAware {
+		return false, nil
+	}
+	f.DeliveryStartedAt = &now
+	return true, nil
+}
+func (m *memTriggerStore) ReturnFiringTriggerFireToWaiting(_ context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.byFireID[id]
+	if !ok || f.Status != store.TriggerFireStatusFiring || f.Attempts != expectedAttempts {
+		return false, nil
+	}
 	f.Status = store.TriggerFireStatusWaiting
+	f.DeliveryStartedAt = nil
 	f.FinishedAt = nil
 	f.Error = errMsg
 	return true, nil
