@@ -127,6 +127,11 @@ func MapLegacyType(oldType, systemCategory string, hasAddressee bool) (MessageKi
 		intent := IntentInform
 		return KindText, &intent, nil
 
+	case messages.TypeReaction, messages.TypeReactionNotice:
+		// Hub-minted emoji reaction history or per-recipient push notice.
+		intent := IntentInform
+		return KindText, &intent, nil
+
 	default:
 		// Unknown type — treat as text/inform and log a warning.
 		slog.Warn("unknown legacy message type, defaulting to text/inform",
