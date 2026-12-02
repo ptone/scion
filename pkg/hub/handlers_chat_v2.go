@@ -3395,6 +3395,7 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 		Channel:        "web",
 		ConversationID: conversationID,
 		After:          after,
+		ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	const pageSize = 50
 	cursor := ""
@@ -3409,6 +3410,9 @@ func hasAgentReplyAfter(ctx context.Context, s store.Store, conversationID strin
 			return true // fail-closed: deny edit/delete when we can't verify
 		}
 		for _, msg := range result.Items {
+			if isReactionRowType(msg.Type) {
+				continue
+			}
 			if strings.HasPrefix(msg.Sender, "agent:") {
 				return true
 			}
@@ -3543,7 +3547,7 @@ func (s *Server) handleConversationHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	filter := target.Filter
-	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction)
+	filter.ExcludeTypes = append(filter.ExcludeTypes, messages.TypeReaction, messages.TypeReactionNotice)
 	// historyConvID is the conversation the page is listed by; reply
 	// previews are matched against it.
 	historyConvID := target.ConversationID
@@ -4344,7 +4348,7 @@ func (s *Server) conversationRecentMessages(
 		filter = store.MessageFilter{
 			Channel:        "web",
 			ConversationID: convResult.ConversationID,
-			ExcludeTypes:   []string{messages.TypeReaction},
+			ExcludeTypes:   []string{messages.TypeReaction, messages.TypeReactionNotice},
 		}
 	}
 
@@ -5043,7 +5047,7 @@ func (s *Server) handleSpaceEmoji(w http.ResponseWriter, r *http.Request, projec
 // of them and let a mention row mask mark-unread's effect.
 var nativeDMMessageScope = store.LatestMessageOptions{
 	Channel:      "web",
-	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction},
+	ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction, messages.TypeReactionNotice},
 }
 
 // resolveDMConversations normalizes a slice of DM conversation keys to their
