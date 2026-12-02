@@ -426,34 +426,34 @@ type TriggerEventFilter struct {
 
 // TriggerFire represents one per-(event, trigger) claim and history row (§4.4).
 type TriggerFire struct {
-	ID             string     `json:"id"`
-	ProjectID      string     `json:"projectId"`
-	TriggerID      string     `json:"triggerId"`
-	EventID        string     `json:"eventId"`
-	Subject        string     `json:"subject"`
-	ActionType     string     `json:"actionType"`
-	ActionIndex    int        `json:"actionIndex"`
-	Status         string     `json:"status"`
-	RateDecision   string     `json:"-"`
-	CounterFlushed bool       `json:"-"`
-	Error          string     `json:"error,omitempty"`
-	ResultRef      string     `json:"resultRef,omitempty"`
-	TargetAgentID  string     `json:"targetAgentId,omitempty"`
-	WaitUntil      *time.Time `json:"waitUntil,omitempty"`
-	Attempts       int        `json:"attempts,omitempty"`
-	MatchedThrough string     `json:"matchedThrough,omitempty"`
-	DecidedDialect string     `json:"decidedDialect,omitempty"`
-	RuleTrace      string     `json:"ruleTrace,omitempty"`
-	ExecutorKind   string     `json:"executorKind,omitempty"`
-	ExecutorID     string     `json:"executorId,omitempty"`
-	LeaseUntil     time.Time  `json:"leaseUntil"`
-	NotBefore      *time.Time `json:"notBefore,omitempty"`
-	DeferredAt     *time.Time `json:"deferredAt,omitempty"`
+	ID                string     `json:"id"`
+	ProjectID         string     `json:"projectId"`
+	TriggerID         string     `json:"triggerId"`
+	EventID           string     `json:"eventId"`
+	Subject           string     `json:"subject"`
+	ActionType        string     `json:"actionType"`
+	ActionIndex       int        `json:"actionIndex"`
+	Status            string     `json:"status"`
+	RateDecision      string     `json:"-"`
+	CounterFlushed    bool       `json:"-"`
+	Error             string     `json:"error,omitempty"`
+	ResultRef         string     `json:"resultRef,omitempty"`
+	TargetAgentID     string     `json:"targetAgentId,omitempty"`
+	WaitUntil         *time.Time `json:"waitUntil,omitempty"`
+	Attempts          int        `json:"attempts,omitempty"`
+	MatchedThrough    string     `json:"matchedThrough,omitempty"`
+	DecidedDialect    string     `json:"decidedDialect,omitempty"`
+	RuleTrace         string     `json:"ruleTrace,omitempty"`
+	ExecutorKind      string     `json:"executorKind,omitempty"`
+	ExecutorID        string     `json:"executorId,omitempty"`
+	LeaseUntil        time.Time  `json:"leaseUntil"`
+	NotBefore         *time.Time `json:"notBefore,omitempty"`
+	DeferredAt        *time.Time `json:"deferredAt,omitempty"`
 	StartedAt         time.Time  `json:"startedAt"`
 	DeliveryStartedAt *time.Time `json:"-"`
 	ClaimProtocol     *int16     `json:"-"`
 	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
+	CreatedAt         time.Time  `json:"createdAt"`
 
 	InitiatorAttribution `json:"-"`
 }
