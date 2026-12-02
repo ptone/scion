@@ -199,6 +199,7 @@ func TestFireCore_BeforeDelivery_NonMessageActionLeaseLostHasNoSideEffect(t *tes
 	ms := newMockStore()
 	srv := newEventHandlerTestServer(ms)
 	userID := seedEventHandlerMessageUser(ms, projectID)
+	evt := withSessionRevision(store.ScheduledEvent{ID: "fire-3", ProjectID: projectID}, userID)
 
 	act := &countingNonMessageFireAction{}
 	var beforeDeliveryCalls atomic.Int32
@@ -207,10 +208,8 @@ func TestFireCore_BeforeDelivery_NonMessageActionLeaseLostHasNoSideEffect(t *tes
 		ActionType: act.Type(),
 		Payload:    `{}`,
 		Authority: hubfire.RecordedAuthority{
-			Attribution: store.InitiatorAttribution{
-				InitiatorPrincipalKind: "user",
-				InitiatorPrincipalID:   userID,
-			},
+			Attribution:    evt.InitiatorAttribution,
+			Ceiling:        evt.AuthorityCeiling,
 			DefinitionKind: hubfire.DefinitionKindTrigger,
 			DefinitionID:   "trig-1",
 			FireID:         "fire-3",
