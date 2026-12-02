@@ -270,12 +270,12 @@ func TestFinishTriggerFire_AttemptsFence(t *testing.T) {
 	require.True(t, claimed)
 
 	// Stale attempt 1 -> 0 rows.
-	finished, err := cs.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-stale", targetID, "", base.Add(time.Minute), 1)
+	finished, err := cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-stale", targetID, "", base.Add(time.Minute), 1)
 	require.NoError(t, err)
-	assert.False(t, finished, "stale attempts must fail FinishTriggerFire")
+	assert.False(t, finished, "stale attempts must fail FinishClaimedTriggerFire")
 
 	// Matching attempt 2 -> 1 row.
-	finished, err = cs.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-ok", targetID, "", base.Add(2*time.Minute), 2)
+	finished, err = cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-ok", targetID, "", base.Add(2*time.Minute), 2)
 	require.NoError(t, err)
 	assert.True(t, finished)
 
@@ -335,7 +335,7 @@ func TestReapExpiredTriggerFires_TTLElapsedRetryFireGoesExpired(t *testing.T) {
 	cs := newTestCompositeStore(t)
 	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 
-	_, _, _, _, fire := seedD5ReclaimFixture(t, cs, base, base.Add(12*time.Minute))
+	_, trID, _, _, fire := seedD5ReclaimFixture(t, cs, base, base.Add(12*time.Minute))
 
 	claimed, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, 2, base.Add(10*time.Minute))
 	require.NoError(t, err)
@@ -349,6 +349,21 @@ func TestReapExpiredTriggerFires_TTLElapsedRetryFireGoesExpired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerFireStatusExpired, got.Status, "TTL-elapsed undelivered retry fire must transition to expired")
 	assert.NotNil(t, got.FinishedAt)
+
+	tr, err := cs.GetTrigger(ctx, trID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tr.FireCount, "expired reap must flush trigger fire_count once")
+	assert.Equal(t, store.TriggerFireStatusExpired, tr.LastFireStatus)
+	assert.Equal(t, "offline queue expired", tr.LastFireError)
+
+	// Second reap must not double-flush counters.
+	reaped2, err := cs.ReapExpiredTriggerFires(ctx, base.Add(20*time.Minute), 100)
+	require.NoError(t, err)
+	assert.Equal(t, 0, reaped2)
+	tr2, err := cs.GetTrigger(ctx, trID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tr2.FireCount, "second reap must not flush fire_count again")
+	assert.Equal(t, tr.ErrorCount, tr2.ErrorCount, "second reap must not flush error_count again")
 }
 
 // TestReapExpiredTriggerFires_ReclaimGuardrails verifies that

@@ -1353,7 +1353,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				finishErr error
 			)
 			tracker.record(func() {
-				finished, finishErr = d.store.FinishTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
+				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
 			})
 			if finishErr != nil {
 				cancelWrite()

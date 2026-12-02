@@ -321,7 +321,7 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 			require.NoError(t, sErr)
 			if started {
 				delivered++
-				_, _ = cs.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-2", targetID, "", base.Add(26*time.Minute), 4)
+				_, _ = cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-2", targetID, "", base.Add(26*time.Minute), 4)
 			}
 		}
 		require.LessOrEqual(t, delivered, 1, "AtMostOnceDelivery violated: delivered=%d", delivered)
@@ -453,7 +453,7 @@ func TestTriggerFireD5Reclaim_InterleavingPropertyOracle(t *testing.T) {
 						w.phase = workerPhaseDone
 						assertInvariants(fmt.Sprintf("step=%d old_finish(w=%d,att=%d,ok=%v)", step, w.id, w.attempt, ok))
 					} else {
-						ok, err := cs.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-new", targetID, "", now, w.attempt)
+						ok, err := cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-new", targetID, "", now, w.attempt)
 						require.NoError(t, err)
 						w.phase = workerPhaseDone
 						assertInvariants(fmt.Sprintf("step=%d new_finish(w=%d,att=%d,ok=%v)", step, w.id, w.attempt, ok))

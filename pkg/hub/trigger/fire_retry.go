@@ -484,6 +484,8 @@ func (d *Dispatcher) beforeDeliveryGate(fireID string, expectedAttempts int) fun
 		defer cancelWrite()
 		started, err := d.store.StartTriggerFireDelivery(writeCtx, fireID, expectedAttempts, d.now().UTC())
 		if err != nil {
+			d.logger.Warn("trigger: pre-delivery marker CAS failed",
+				"fireID", fireID, "attempts", expectedAttempts, "error", err)
 			return err
 		}
 		if !started {
@@ -596,7 +598,7 @@ func (d *Dispatcher) finishFiringRetryFire(
 	writeCtx, cancelWrite := storeWriteContext(ctx)
 	defer cancelWrite()
 
-	finished, err := d.store.FinishTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
+	finished, err := d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
 	if err != nil {
 		d.logger.Warn("trigger: failed to finish claimed retry fire",
 			"fireID", fire.ID, "triggerID", fire.TriggerID, "status", status, "error", err)
@@ -685,7 +687,7 @@ func (d *Dispatcher) parkWaitingFire(
 			finishErr error
 		)
 		tracker.record(func() {
-			finished, finishErr = d.store.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireTargetNotRunning, finishedAt, fire.Attempts)
+			finished, finishErr = d.store.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireTargetNotRunning, finishedAt, fire.Attempts)
 		})
 		if finishErr != nil {
 			return finishErr
@@ -775,7 +777,7 @@ func (d *Dispatcher) parkWaitingFire(
 	}
 
 	if capExceeded {
-		finished, fErr := d.store.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireOfflineQueueFull, finishedAt, fire.Attempts)
+		finished, fErr := d.store.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireOfflineQueueFull, finishedAt, fire.Attempts)
 		if fErr != nil {
 			return fErr
 		}

@@ -382,7 +382,7 @@ func TestHandleFireRetryItem_StaleStartDeliveryHijackNoDoubleDelivery(t *testing
 	require.NoError(t, err)
 	require.True(t, started2)
 	delivered.Add(1)
-	fin2, err := cs.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-once", targetID, "", clock().Add(2*time.Second), 3)
+	fin2, err := cs.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusFired, "msg-once", targetID, "", clock().Add(2*time.Second), 3)
 	require.NoError(t, err)
 	require.True(t, fin2)
 
@@ -455,9 +455,146 @@ func TestHandleFireRetryItem_LeaseLostHasNoSideEffect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerFireStatusFiring, got.Status, "LeaseLost must not mutate row status")
 	assert.Nil(t, got.FinishedAt)
+	assert.Equal(t, got.LeaseUntil, res.RetryAt, "fenced firing retry must wait until lease_until rather than hot-spinning at now")
 
 	gotTr, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 0, gotTr.FireCount, "LeaseLost must not flush fire_count")
 	assert.Equal(t, 0, gotTr.ErrorCount, "LeaseLost must not flush error_count")
+}
+
+// TestDispatcher_FirstPassBeforeDeliverySetsMarkerAndLeaseLostLeavesRowUntouched
+// pins first-pass BeforeDelivery gate wiring (O4):
+//  1. When Core.Fire invokes req.BeforeDelivery and delivers, delivery_started_at
+//     is persisted on the finished trigger_fires row.
+//  2. When Core.Fire returns FireStatusLeaseLost, the first-pass dispatcher does
+//     not call FinishClaimedTriggerFire and leaves the row firing with 0 counters.
+func TestDispatcher_FirstPassBeforeDeliverySetsMarkerAndLeaseLostLeavesRowUntouched(t *testing.T) {
+	ctx := context.Background()
+
+	seedFirstPassEvent := func(t *testing.T, cs *entadapter.CompositeStore, projID, epID string, now time.Time) (*store.Trigger, *store.TriggerEvent, string) {
+		t.Helper()
+		targetID := uuid.NewString()
+		trID := uuid.NewString()
+		tr := &store.Trigger{
+			ID:             trID,
+			ProjectID:      projID,
+			Name:           "first-pass-gate-" + trID[:8],
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       epID,
+			MatchTypes:     []string{"webhook.received"},
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + targetID + `","message":"hello","offline":"wait"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		require.NoError(t, cs.CreateTrigger(ctx, tr))
+
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  projID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   epID,
+			Type:       "webhook.received",
+			Subject:    "s-first-pass",
+			DedupKey:   "fp-dedup-" + uuid.NewString()[:8],
+			Status:     store.TriggerEventStatusPending,
+			OccurredAt: now,
+			ReceivedAt: now,
+			CreatedAt:  now,
+		}
+		require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+		return tr, ev, targetID
+	}
+
+	t.Run("delivered first-pass fire sets delivery_started_at", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		_, ev, targetID := seedFirstPassEvent(t, cs, projID, epID, t0)
+
+		var sawBeforeDelivery atomic.Bool
+		core := &fakeRetryCore{
+			fireFn: func(fctx context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				if req.BeforeDelivery != nil {
+					sawBeforeDelivery.Store(true)
+					if err := req.BeforeDelivery(fctx); err != nil {
+						return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost}
+					}
+				}
+				return hubfire.FireOutcome{Status: hubfire.FireStatusFired, TargetAgentID: targetID, ResultRef: "msg-fp-1"}
+			},
+		}
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: cs,
+			Now:   func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		raw, err := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+		require.NoError(t, err)
+		res := disp.HandleItem(ctx, durablequeue.Item{
+			Seq:       1,
+			Kind:      trigger.EventQueueKind,
+			DedupKey:  ev.ID,
+			ProjectID: projID,
+			Payload:   raw,
+		}, nil)
+		assert.True(t, res.Done)
+		assert.NoError(t, res.Err)
+		assert.True(t, sawBeforeDelivery.Load(), "first-pass FireRequest must wire BeforeDelivery")
+
+		fires, err := cs.ListTriggerFires(ctx, store.TriggerFireFilter{EventID: ev.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		require.Len(t, fires.Items, 1)
+		assert.Equal(t, store.TriggerFireStatusFired, fires.Items[0].Status)
+		assert.NotNil(t, fires.Items[0].DeliveryStartedAt, "first-pass delivered row must persist delivery_started_at")
+	})
+
+	t.Run("first-pass FireStatusLeaseLost leaves row firing and untouched", func(t *testing.T) {
+		cs, projID, epID := setupRealFireRetryStore(t)
+		t0 := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		tr, ev, _ := seedFirstPassEvent(t, cs, projID, epID, t0)
+
+		core := &fakeRetryCore{
+			fireFn: func(_ context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+				require.NotNil(t, req.BeforeDelivery, "first-pass FireRequest must wire BeforeDelivery")
+				return hubfire.FireOutcome{Status: hubfire.FireStatusLeaseLost}
+			},
+		}
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: cs,
+			Now:   func() time.Time { return t0 },
+		})
+		require.NoError(t, err)
+
+		raw, err := json.Marshal(trigger.EventQueuePayload{Version: 1, EventID: ev.ID})
+		require.NoError(t, err)
+		res := disp.HandleItem(ctx, durablequeue.Item{
+			Seq:       2,
+			Kind:      trigger.EventQueueKind,
+			DedupKey:  ev.ID,
+			ProjectID: projID,
+			Payload:   raw,
+		}, nil)
+		assert.True(t, res.Done)
+		assert.NoError(t, res.Err)
+
+		fires, err := cs.ListTriggerFires(ctx, store.TriggerFireFilter{EventID: ev.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		require.Len(t, fires.Items, 1)
+		assert.Equal(t, store.TriggerFireStatusFiring, fires.Items[0].Status, "first-pass LeaseLost must not finish the firing row")
+		assert.Nil(t, fires.Items[0].FinishedAt)
+
+		gotTr, err := cs.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, gotTr.FireCount, "first-pass LeaseLost must not flush fire_count")
+		assert.Equal(t, 0, gotTr.ErrorCount, "first-pass LeaseLost must not flush error_count")
+	})
 }

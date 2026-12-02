@@ -168,8 +168,18 @@ type orderingTriggerStore struct {
 	events *[]string
 }
 
-func (s *orderingTriggerStore) FinishTriggerFire(ctx context.Context, fireID, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
-	finished, err := s.memTriggerStore.FinishTriggerFire(ctx, fireID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts...)
+func (s *orderingTriggerStore) FinishTriggerFire(ctx context.Context, fireID, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+	finished, err := s.memTriggerStore.FinishTriggerFire(ctx, fireID, status, resultRef, targetAgentID, errMsg, finishedAt)
+	if err == nil && finished {
+		s.mu.Lock()
+		*s.events = append(*s.events, "FinishTriggerFire")
+		s.mu.Unlock()
+	}
+	return finished, err
+}
+
+func (s *orderingTriggerStore) FinishClaimedTriggerFire(ctx context.Context, fireID, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	finished, err := s.memTriggerStore.FinishClaimedTriggerFire(ctx, fireID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
 	if err == nil && finished {
 		s.mu.Lock()
 		*s.events = append(*s.events, "FinishTriggerFire")

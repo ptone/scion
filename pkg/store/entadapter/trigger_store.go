@@ -3371,7 +3371,18 @@ func (s *TriggerStore) FinishPendingTriggerFire(ctx context.Context, id, status,
 	return affected > 0, nil
 }
 
-func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
+func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, nil)
+}
+
+func (s *TriggerStore) FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	if expectedAttempts < 0 {
+		return false, store.ErrInvalidInput
+	}
+	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts)
+}
+
+func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
@@ -3380,8 +3391,8 @@ func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, result
 		triggerfire.IDEQ(uid),
 		triggerfire.StatusEQ(store.TriggerFireStatusFiring),
 	}
-	if len(expectedAttempts) > 0 {
-		preds = append(preds, triggerfire.AttemptsEQ(expectedAttempts[0]))
+	if expectedAttempts != nil {
+		preds = append(preds, triggerfire.AttemptsEQ(*expectedAttempts))
 	}
 	u := s.client.TriggerFire.Update().
 		Where(preds...).

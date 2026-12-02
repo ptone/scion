@@ -591,14 +591,20 @@ func (m *memTriggerStore) FinishPendingTriggerFire(_ context.Context, id, status
 	f.FinishedAt = &t
 	return true, nil
 }
-func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts ...int) (bool, error) {
+func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, nil)
+}
+func (m *memTriggerStore) FinishClaimedTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts)
+}
+func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
 	if !ok || f.Status != store.TriggerFireStatusFiring {
 		return false, nil
 	}
-	if len(expectedAttempts) > 0 && f.Attempts != expectedAttempts[0] {
+	if expectedAttempts != nil && f.Attempts != *expectedAttempts {
 		return false, nil
 	}
 	f.Status = status
