@@ -199,12 +199,16 @@ func TestTriggerOfflineQueueStore_ParkFinishAttemptListAndCaps(t *testing.T) {
 	_, err = cs.GetTriggerFire(ctx, f4.ID)
 	require.NoError(t, err, "firing fire must not be purged")
 
-	// A retry-claimed waiting row (f3) whose replica crashes before finishing is
-	// reaped by ReapExpiredTriggerFires once lease_until elapses, without re-delivery.
+	// A retry-claimed waiting row (f3) whose replica crashes after committing
+	// the pre-delivery marker and before finishing is reaped by
+	// ReapExpiredTriggerFires once lease_until elapses, without re-delivery.
 	crashLease := base.Add(15 * time.Minute)
 	claimed, err = cs.ClaimWaitingTriggerFire(ctx, f3.ID, 2, crashLease)
 	require.NoError(t, err)
 	assert.True(t, claimed)
+	started, err := cs.StartTriggerFireDelivery(ctx, f3.ID, 2, base.Add(14*time.Minute))
+	require.NoError(t, err)
+	assert.True(t, started)
 	reaped, err := cs.ReapExpiredTriggerFires(ctx, crashLease.Add(time.Second), 10)
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, reaped, 1)
