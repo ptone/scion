@@ -2923,7 +2923,7 @@ func buildTriggerFireCreate(client *ent.Client, uid, pid, tid, eid uuid.UUID, fi
 	if fire.DeliveryStartedAt != nil {
 		create.SetDeliveryStartedAt(fire.DeliveryStartedAt.UTC().Truncate(time.Microsecond))
 	}
-	if fire.ClaimProtocol != nil {
+	if status == store.TriggerFireStatusFiring && fire.ClaimProtocol != nil {
 		create.SetClaimProtocol(*fire.ClaimProtocol)
 	}
 	if fire.FinishedAt != nil {
@@ -3141,6 +3141,9 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					ClearError().
 					ClearDeliveryStartedAt().
 					SetLeaseUntil(now.Add(leaseHorizon))
+				if fire.ExecutorKind != "" {
+					promoteUpd.SetExecutorKind(fire.ExecutorKind)
+				}
 				if fire.ClaimProtocol != nil {
 					promoteUpd.SetClaimProtocol(*fire.ClaimProtocol)
 				}
@@ -3178,6 +3181,9 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 					ClearFinishedAt().
 					ClearDeliveryStartedAt().
 					SetLeaseUntil(now.Add(leaseHorizon))
+				if fire.ExecutorKind != "" {
+					reviveUpd.SetExecutorKind(fire.ExecutorKind)
+				}
 				if fire.ClaimProtocol != nil {
 					reviveUpd.SetClaimProtocol(*fire.ClaimProtocol)
 				}
@@ -3251,6 +3257,7 @@ func (s *TriggerStore) ClaimTriggerFireCoalescing(
 
 		row := *fire
 		row.Status = store.TriggerFireStatusCoalescing
+		row.ClaimProtocol = nil
 		nb := notBefore
 		row.NotBefore = &nb
 		row.LeaseUntil = notBefore.Add(leaseHorizon)
@@ -3306,6 +3313,9 @@ func (s *TriggerStore) DeferTriggerFire(ctx context.Context, id string, deferred
 		u := client.TriggerFire.Update().
 			Where(triggerfire.IDEQ(uid), triggerfire.StatusEQ(store.TriggerFireStatusFiring)).
 			SetStatus(store.TriggerFireStatusDeferred).
+			ClearClaimProtocol().
+			ClearDeliveryStartedAt().
+			SetExecutorKind("").
 			SetNotBefore(notBefore.UTC()).
 			SetLeaseUntil(leaseUntil.UTC())
 		if errMsg != "" {
@@ -3471,6 +3481,9 @@ func (s *TriggerStore) ParkTriggerFireWaiting(
 		u := client.TriggerFire.Update().
 			Where(triggerfire.IDEQ(uid), triggerfire.StatusEQ(store.TriggerFireStatusFiring)).
 			SetStatus(store.TriggerFireStatusWaiting).
+			ClearClaimProtocol().
+			SetExecutorKind("").
+			ClearDeliveryStartedAt().
 			SetTargetAgentID(taid).
 			SetWaitUntil(waitUntil).
 			SetAttempts(1).
@@ -3601,6 +3614,8 @@ func (s *TriggerStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id 
 			triggerfire.AttemptsEQ(expectedAttempts),
 		).
 		SetStatus(store.TriggerFireStatusWaiting).
+		ClearClaimProtocol().
+		SetExecutorKind("").
 		ClearDeliveryStartedAt().
 		ClearFinishedAt()
 	if errMsg != "" {
@@ -4131,6 +4146,8 @@ func (s *TriggerStore) ReapExpiredTriggerFires(ctx context.Context, now time.Tim
 					),
 				).
 				SetStatus(store.TriggerFireStatusWaiting).
+				ClearClaimProtocol().
+				SetExecutorKind("").
 				SetError("reclaimed: delivery never started").
 				ClearFinishedAt().
 				Save(ctx)

@@ -636,6 +636,9 @@ func (m *memTriggerStore) ParkTriggerFireWaiting(_ context.Context, id, projectI
 		return false, false, nil
 	}
 	f.Status = store.TriggerFireStatusWaiting
+	f.ClaimProtocol = nil
+	f.ExecutorKind = ""
+	f.DeliveryStartedAt = nil
 	f.TargetAgentID = targetAgentID
 	wu := waitUntil.UTC()
 	f.WaitUntil = &wu
@@ -705,6 +708,8 @@ func (m *memTriggerStore) ReturnFiringTriggerFireToWaiting(_ context.Context, id
 		return false, nil
 	}
 	f.Status = store.TriggerFireStatusWaiting
+	f.ClaimProtocol = nil
+	f.ExecutorKind = ""
 	f.DeliveryStartedAt = nil
 	f.FinishedAt = nil
 	f.Error = errMsg
