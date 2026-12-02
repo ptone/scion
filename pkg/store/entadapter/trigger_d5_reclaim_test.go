@@ -335,7 +335,13 @@ func TestReapExpiredTriggerFires_TTLElapsedRetryFireGoesExpired(t *testing.T) {
 	cs := newTestCompositeStore(t)
 	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 
-	_, trID, _, _, fire := seedD5ReclaimFixture(t, cs, base, base.Add(12*time.Minute))
+	_, trID, evID, _, fire := seedD5ReclaimFixture(t, cs, base, base.Add(12*time.Minute))
+
+	// Attach an active unbound subject claim to verify the expired reap branch releases it (O9).
+	sc, existing, err := cs.ClaimTriggerSubject(ctx, trID, 0, "s1", evID, fire.ID, base, base.Add(-5*time.Minute))
+	require.NoError(t, err)
+	require.Nil(t, existing)
+	require.NotNil(t, sc)
 
 	claimed, err := cs.ClaimWaitingTriggerFire(ctx, fire.ID, 2, base.Add(10*time.Minute))
 	require.NoError(t, err)
@@ -349,6 +355,11 @@ func TestReapExpiredTriggerFires_TTLElapsedRetryFireGoesExpired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerFireStatusExpired, got.Status, "TTL-elapsed undelivered retry fire must transition to expired")
 	assert.NotNil(t, got.FinishedAt)
+
+	gotClaim, err := cs.TriggerStore.client.TriggerSubjectClaim.Get(ctx, uuid.MustParse(sc.ID))
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerSubjectClaimStateReleased, gotClaim.State, "expired reap branch must release active unbound subject claim")
+	assert.NotNil(t, gotClaim.ReleasedAt)
 
 	tr, err := cs.GetTrigger(ctx, trID)
 	require.NoError(t, err)
