@@ -18,10 +18,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -52,8 +57,50 @@ func (s *Server) checkWorkspaceMigrationClaim(ctx context.Context, projectID str
 	return checkWorkspaceMigrationClaimInStore(ctx, s.store, projectID)
 }
 
+// serverWorkspaceMover delegates to s.workspaceMigrateTestMover when set in
+// tests, otherwise workspacemigrate.OSMover{}.
+type serverWorkspaceMover struct {
+	s *Server
+}
+
+func (m serverWorkspaceMover) inner() workspacemigrate.Mover {
+	if m.s.workspaceMigrateTestMover != nil {
+		return m.s.workspaceMigrateTestMover
+	}
+	return workspacemigrate.OSMover{}
+}
+
+func (m serverWorkspaceMover) DirExists(path string) (bool, error) {
+	return m.inner().DirExists(path)
+}
+
+func (m serverWorkspaceMover) SameFilesystem(src, dstParent string) (bool, error) {
+	return m.inner().SameFilesystem(src, dstParent)
+}
+
+func (m serverWorkspaceMover) CountIrregularPermissions(src string, gid int) (int, error) {
+	return m.inner().CountIrregularPermissions(src, gid)
+}
+
+func (m serverWorkspaceMover) InspectMoveState(ctx context.Context, paths workspacemigrate.Paths) (workspacemigrate.MoveState, error) {
+	return m.inner().InspectMoveState(ctx, paths)
+}
+
+func (m serverWorkspaceMover) Move(ctx context.Context, paths workspacemigrate.Paths) (bool, error) {
+	return m.inner().Move(ctx, paths)
+}
+
+func (m serverWorkspaceMover) Rollback(ctx context.Context, paths workspacemigrate.Paths) error {
+	return m.inner().Rollback(ctx, paths)
+}
+
 func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
-	return workspacemigrate.NewService(workspacemigrate.Deps{
+	s.workspaceMigrateSvcMu.Lock()
+	defer s.workspaceMigrateSvcMu.Unlock()
+	if s.workspaceMigrateSvc != nil {
+		return s.workspaceMigrateSvc
+	}
+	s.workspaceMigrateSvc = workspacemigrate.NewService(workspacemigrate.Deps{
 		Projects:   s.store,
 		Agents:     s.store,
 		Migrations: s.store,
@@ -75,9 +122,86 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 				s.events.PublishProjectUpdated(ctx, p)
 			}
 		},
-		Mover:         s.workspaceMigrateTestMover,
-		SyncExecution: s.workspaceMigrateSync,
+		Mover:           serverWorkspaceMover{s: s},
+		LeaseOwner:      s.instanceID,
+		SyncExecutionFn: func() bool { return s.workspaceMigrateSync },
 	})
+	return s.workspaceMigrateSvc
+}
+
+// shouldReconcileWorkspaceMigrations enforces design §6: the reconciler runs
+// only when the hub.workspace_migration experiment is enabled, or when active
+// resumable rows exist in the DB.
+func (s *Server) shouldReconcileWorkspaceMigrations(ctx context.Context) bool {
+	if s.experimentEnabled(experiments.WorkspaceMigration) {
+		return true
+	}
+	hasActive, err := s.store.HasActiveProjectWorkspaceMigrations(ctx)
+	if err != nil {
+		slog.Warn("workspace migration reconciler: check active rows failed", "error", err)
+		return false
+	}
+	return hasActive
+}
+
+func (s *Server) reconcileWorkspaceMigrations(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	if !s.shouldReconcileWorkspaceMigrations(ctx) {
+		return
+	}
+	n, err := s.workspaceMigrationService().Reconcile(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("workspace migration reconciler: sweep failed", "error", err)
+		return
+	}
+	if n > 0 {
+		slog.Info("workspace migration reconciler: processed expired migrations", "count", n, "instance_id", s.instanceID)
+	}
+}
+
+func (s *Server) workspaceMigrationReconcileHandler() func(context.Context) {
+	return func(ctx context.Context) {
+		s.reconcileWorkspaceMigrations(ctx)
+	}
+}
+
+func (s *Server) startWorkspaceMigrationStartupReconcile(ctx context.Context) {
+	s.workspaceMigrateSvcMu.Lock()
+	if s.workspaceMigrateStartupDone != nil {
+		s.workspaceMigrateSvcMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	s.workspaceMigrateStartupDone = done
+	s.workspaceMigrateSvcMu.Unlock()
+
+	go func() {
+		defer close(done)
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		s.reconcileWorkspaceMigrations(rctx)
+	}()
+}
+
+func (s *Server) stopWorkspaceMigrationWork(ctx context.Context) {
+	s.workspaceMigrateSvcMu.Lock()
+	svc := s.workspaceMigrateSvc
+	startupDone := s.workspaceMigrateStartupDone
+	s.workspaceMigrateSvcMu.Unlock()
+
+	if svc != nil {
+		if err := svc.Shutdown(ctx); err != nil {
+			slog.Warn("workspace migration workers did not finish before shutdown deadline", "error", err)
+		}
+	}
+	if startupDone != nil {
+		select {
+		case <-startupDone:
+		case <-ctx.Done():
+		}
+	}
 }
 
 func deriveWorkspaceMigrationGitConfig(rawRemote, defaultBranch string) (string, map[string]string, *api.GitCloneConfig) {
@@ -155,10 +279,22 @@ func (s *Server) resolveWorkspaceMigrationPaths(project *store.Project, preserve
 // handleProjectWorkspaceMigrations dispatches:
 //   - POST /api/v1/projects/{id}/workspace-migrations
 //   - GET  /api/v1/projects/{id}/workspace-migrations/latest
+//   - POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve (admin only)
 //
-// Gated behind hub.workspace_migration; requires user identity with
-// project.update on the project.
+// Gated behind hub.workspace_migration. Start/latest require user identity
+// with project.update; resolve requires an interactive admin session with
+// hub.maintenance.execute.
 func (s *Server) handleProjectWorkspaceMigrations(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	// Dispatch admin-only /{mid}/resolve before project.update (authz-before-read).
+	if parts := strings.Split(subPath, "/"); len(parts) == 2 && parts[0] != "" && parts[1] == "resolve" {
+		if r.Method != http.MethodPost {
+			MethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleResolveProjectWorkspaceMigration(w, r, projectID, parts[0])
+		return
+	}
+
 	ctx := r.Context()
 
 	identity := GetIdentityFromContext(ctx)
@@ -264,6 +400,54 @@ func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"migration": mig,
+	})
+}
+
+func (s *Server) handleResolveProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, projectID, migrationID string) {
+	ctx := r.Context()
+	if _, ok := s.requireSessionCredentialFor(w, ctx, authzop.ReasonHostOperations); !ok {
+		return
+	}
+	if _, ok := s.requireWritePermission(w, r, "hub.maintenance.execute"); !ok {
+		return
+	}
+
+	project, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Project")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	var req workspacemigrate.ResolveRequest
+	if err := readJSON(r, &req); err != nil {
+		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+
+	mig, err := s.workspaceMigrationService().Resolve(ctx, project, migrationID, req)
+	if err != nil {
+		if errors.Is(err, workspacemigrate.ErrInvalidRequest) {
+			BadRequest(w, err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Workspace migration")
+			return
+		}
+		if errors.Is(err, workspacemigrate.ErrInvalidState) {
+			Conflict(w, err.Error())
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"migration": mig,
 	})
