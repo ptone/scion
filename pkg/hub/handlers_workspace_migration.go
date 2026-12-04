@@ -53,6 +53,10 @@ func (s *Server) checkWorkspaceMigrationClaim(ctx context.Context, projectID str
 }
 
 func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
+	gitProbe := s.workspaceMigrateTestProbe
+	if gitProbe == nil {
+		gitProbe = &hubWorkspaceMigrationGitProbe{srv: s}
+	}
 	return workspacemigrate.NewService(workspacemigrate.Deps{
 		Projects:   s.store,
 		Agents:     s.store,
@@ -76,6 +80,7 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 			}
 		},
 		Mover:         s.workspaceMigrateTestMover,
+		GitProbe:      gitProbe,
 		SyncExecution: s.workspaceMigrateSync,
 	})
 }
@@ -83,7 +88,10 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 func deriveWorkspaceMigrationGitConfig(rawRemote, defaultBranch string) (string, map[string]string, *api.GitCloneConfig) {
 	normRemote := util.NormalizeGitRemote(rawRemote)
 	cloneURL := util.ToHTTPSCloneURL(normRemote)
-	sourceURL := util.SanitizeGitSourceURL(rawRemote)
+	if isSSHCloneURL(rawRemote) {
+		cloneURL = rawRemote
+	}
+	sourceURL := util.SanitizeGitSourceURL(normRemote)
 	if defaultBranch == "" {
 		defaultBranch = workspacemigrate.DefaultBranch
 	}
