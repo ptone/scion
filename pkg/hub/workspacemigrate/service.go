@@ -157,7 +157,10 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
 			mig = fresh
 		}
-		_ = s.PopulateStaleAgents(ctx, mig)
+		if pErr := s.PopulateStaleAgents(ctx, mig); pErr != nil {
+			slog.Warn("workspace migration: failed to populate stale agents",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+		}
 	} else {
 		bgCtx := context.WithoutCancel(ctx)
 		migCopy := *mig
