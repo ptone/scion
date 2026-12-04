@@ -191,6 +191,7 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `project github repos add` | Y | - (mutating GitHub integration settings, ptone/scion#9336) |
 | `project github repos remove` | Y | - (mutating GitHub integration settings, ptone/scion#9336) |
 | `project leave` | Y | - (an agent must not drop its user's membership; the hub also refuses agent credentials, ptone/scion#7494) |
+| `project migrate-workspace` | Y | - (operator-managed workspace migration, destructive to sibling agents' environment; the hub also refuses agent credentials, ptone/scion#10857) |
 | `harness-config` (all) | Y | - |
 | `hub status` | Y | Y (runtime: only with a target-hub profile for another hub, ptone/scion#4240) |
 | `hub profile` (`add`, `list`, `show`, `remove`) | Y | Y (`add`/`show`/`remove` refuse a profile for the agent's own hub) |

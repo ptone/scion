@@ -73,6 +73,10 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "project.export" and "project.import" (ptone/scion#1174,
 // decision OQ-10). Human-mode only: export carries non-sensitive env values and
 // hook scripts; import creates projects and accepts executable content.
+//
+// Deliberately absent: "project.migrate-workspace" (ptone/scion#10857).
+// Human-mode only: operator-managed workspace migration that changes sibling
+// agents' workspace layout; the Hub route also refuses agent identities.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
