@@ -91,6 +91,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -680,6 +681,12 @@ var EntityTables = []EntityTable{
 		Table:   projectvisitorrule.Table,
 		PK:      projectvisitorrule.FieldID,
 		Columns: projectvisitorrule.Columns,
+	},
+	{
+		Client:  "ProjectWorkspaceMigration",
+		Table:   projectworkspacemigration.Table,
+		PK:      projectworkspacemigration.FieldID,
+		Columns: projectworkspacemigration.Columns,
 	},
 	{
 		Client:  "RelayInstance",

@@ -527,6 +527,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ProjectSSHKey:          testAdminPolicyDeny,
 	experiments.ProjectTemplateBundles: testAdminPolicyDeny,
 	experiments.ChatReactions:          testAdminPolicyDeny,
+	experiments.WorkspaceMigration:     testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.
