@@ -3753,6 +3753,7 @@ type Server struct {
 
 	// Test seams for workspace migration execution (nil/false in production).
 	workspaceMigrateTestMover workspacemigrate.Mover
+	workspaceMigrateTestProbe workspacemigrate.GitProbe
 	workspaceMigrateSync      bool
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
