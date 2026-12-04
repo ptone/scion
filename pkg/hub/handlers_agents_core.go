@@ -5615,6 +5615,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		deleteInProgressRefusal(agent.ID).write(w)
 		return
 	}
+	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
 
 	var updates struct {
 		Name         string                 `json:"name,omitempty"`
@@ -6170,6 +6174,19 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 
 	labelsChanged := updates.Labels != nil && !maps.Equal(before.labels, agent.Labels)
 
+	// Re-check for an active workspace migration claim inside the write
+	// transaction after updating/locking the agent row, preserving the
+	// Agent -> Project lock order used by CommitProjectWorkspaceMigration.
+	checkMigrationClaimTx := func(tx store.Store) error {
+		if agent.ProjectID == "" {
+			return nil
+		}
+		if _, err := tx.GetProjectForUpdate(ctx, agent.ProjectID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return checkWorkspaceMigrationClaimInStore(ctx, tx, agent.ProjectID)
+	}
+
 	if updates.SuspendPolicy != nil {
 		runPatchTx := func(effectiveLimit int64) error {
 			return s.store.WithTx(ctx, func(tx store.Store) error {
@@ -6194,7 +6211,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 						}
 					}
 				}
-				return writeSuspendPolicyTx(tx, effectiveLimit)
+				if err := writeSuspendPolicyTx(tx, effectiveLimit); err != nil {
+					return err
+				}
+				return checkMigrationClaimTx(tx)
 			})
 		}
 		var err error
@@ -6251,7 +6271,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 					return err
 				}
 			}
-			return nil
+			return checkMigrationClaimTx(tx)
 		})
 		if err != nil {
 			writeErrorFromErr(w, err, "")
@@ -6272,7 +6292,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 					return err
 				}
 			}
-			return nil
+			return checkMigrationClaimTx(tx)
 		})
 		if err != nil {
 			writeErrorFromErr(w, err, "")
@@ -6283,13 +6303,21 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 			if err := tx.UpdateAgent(ctx, agent); err != nil {
 				return err
 			}
-			return writeAgentLabelsAuditTx(ctx, tx, agent.ID, before.labels, agent.Labels)
+			if err := writeAgentLabelsAuditTx(ctx, tx, agent.ID, before.labels, agent.Labels); err != nil {
+				return err
+			}
+			return checkMigrationClaimTx(tx)
 		})
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
 		}
-	} else if err := s.store.UpdateAgent(ctx, agent); err != nil {
+	} else if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.UpdateAgent(ctx, agent); err != nil {
+			return err
+		}
+		return checkMigrationClaimTx(tx)
+	}); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
