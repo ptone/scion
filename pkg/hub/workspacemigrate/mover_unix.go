@@ -184,6 +184,9 @@ func dirContainsAtMostScion(dir string) (bool, error) {
 // when the move was already complete). Pre-rename errors return moved=false so
 // callers do not roll back a foreign destination directory.
 func (OSMover) Move(ctx context.Context, paths Paths) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	// Ensure parent shared-dirs/ directory exists.
 	parentMode := os.FileMode(0o755)
 	if !paths.LocalBackend {
@@ -261,7 +264,10 @@ func finalizeMovedDest(paths Paths) error {
 
 // Rollback moves paths.Dest back to paths.Source (restoring .scion on local
 // backends) and removes paths.SharedDirsParent only if empty (§1 Rollback).
-func (OSMover) Rollback(_ context.Context, paths Paths) error {
+func (OSMover) Rollback(ctx context.Context, paths Paths) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dstExists, err := (OSMover{}).DirExists(paths.Dest)
 	if err != nil {
 		return fmt.Errorf("stat dest for rollback: %w", err)
