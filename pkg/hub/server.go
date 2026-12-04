@@ -3683,8 +3683,10 @@ type Server struct {
 	tokenBudgetEvaluator *TokenBudgetEvaluator
 
 	// Test seams for workspace migration execution (nil/false in production).
-	workspaceMigrateTestMover workspacemigrate.Mover
-	workspaceMigrateSync      bool
+	workspaceMigrateTestMover               workspacemigrate.Mover
+	workspaceMigrateSupportedRuntimes       map[string]bool
+	workspaceMigrateReincarnatePollInterval time.Duration
+	workspaceMigrateSync                    bool
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
 	// suspend_and_pause sweep, usage.budget analytics) asynchronously outside

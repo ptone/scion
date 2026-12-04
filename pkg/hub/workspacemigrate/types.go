@@ -26,11 +26,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Default values for migration requests.
+// Default values and scope constants for migration requests.
 const (
-	DefaultPreserveAs  = "orig-workspace"
-	DefaultBranch      = "main"
-	DefaultReincarnate = "none"
+	DefaultPreserveAs = "orig-workspace"
+	DefaultBranch     = "main"
+
+	ReincarnateScopeNone    = "none"
+	ReincarnateScopeRunning = "running"
+	ReincarnateScopeAll     = "all"
+	DefaultReincarnate      = ReincarnateScopeNone
+
+	// DefaultReincarnateConcurrency caps concurrent post-commit agent
+	// reincarnations (design §1 step 5).
+	DefaultReincarnateConcurrency = 4
 )
 
 // Preflight check status values.
@@ -63,9 +71,32 @@ const (
 
 // Sentinel errors returned by Service methods.
 var (
-	ErrInvalidRequest   = errors.New("invalid workspace migration request")
-	ErrPreflightBlocked = errors.New("workspace migration preflight blocked")
+	ErrInvalidRequest          = errors.New("invalid workspace migration request")
+	ErrPreflightBlocked        = errors.New("workspace migration preflight blocked")
+	ErrMigrationNotCommitted   = errors.New("workspace migration has not committed")
+	ErrReincarnationInProgress = errors.New("batch reincarnation is already in progress for this migration")
 )
+
+// ReincarnateRequest is the input to
+// POST /api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate.
+type ReincarnateRequest struct {
+	Scope string `json:"scope,omitempty"`
+}
+
+// ReincarnateResult is the terminal outcome of reincarnating one agent during
+// a workspace migration batch step.
+type ReincarnateResult struct {
+	ReincarnationID string
+	Outcome         string
+	Detail          string
+}
+
+// AgentReincarnator invokes the hub's agent reincarnation service for one
+// agent with the migration handoff note and returns its terminal outcome from
+// the reincarnation record.
+type AgentReincarnator interface {
+	ReincarnateAgent(ctx context.Context, agent store.Agent, handoff string) ReincarnateResult
+}
 
 // Request is the input to POST /api/v1/projects/{id}/workspace-migrations.
 type Request struct {
@@ -151,6 +182,12 @@ type Deps struct {
 	IsStorageMigrationRunning func(ctx context.Context) (bool, error)
 	PublishProjectUpdated     func(ctx context.Context, p *store.Project)
 	Mover                     Mover
+	// Reincarnator invokes the hub's agent reincarnation service during the
+	// post-commit reincarnating step and POST .../{mid}/reincarnate.
+	Reincarnator AgentReincarnator
+	// ReincarnateConcurrency caps concurrent agent reincarnations; defaults to
+	// DefaultReincarnateConcurrency (4) when <= 0.
+	ReincarnateConcurrency int
 	// SupportedRunningRuntimes is the allowlist of agent runtimes verified to
 	// survive an in-place directory rename while running (§3). If nil,
 	// DefaultSupportedRunningRuntimes() is used.
