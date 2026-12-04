@@ -214,6 +214,7 @@ export function buildFixture() {
           'hub.user_delete_force_cascade': true,
           'hub.view_as_member': false,
           'hub.welcome_project': false,
+          'hub.workspace_migration': false,
           'lifecycle.idle_suspend': false,
           'lifecycle.never_suspend': false,
           'scm.multi_provider': false,
