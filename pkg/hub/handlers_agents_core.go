@@ -3334,14 +3334,20 @@ func (s *Server) createAgentInProject(
 	// If step 2 fails we must roll back step 1's reservation ourselves: we
 	// have not reached store.CreateAgent yet, so its failure-path Release
 	// below never runs for this response.
-	if runtimeBrokerID != "" {
-		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+	// ProvisionOnly creates commit Phase=created with RunIntent=stopped and
+	// launch no container; skip broker/project quota reservation here
+	// (ptone/scion#2028). Subsequent start or finalize paths reserve capacity
+	// before dispatching.
+	if !req.ProvisionOnly {
+		if runtimeBrokerID != "" {
+			if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+				return
+			}
+		}
+		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
+			s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
 			return
 		}
-	}
-	if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
-		s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
-		return
 	}
 
 	// The agent row, identity keys, delegation edge (with the frozen
@@ -4235,6 +4241,7 @@ func (s *Server) persistDispatchedStatus(ctx context.Context, agent *store.Agent
 		Message:            agent.Message,
 		StartWrite:         true,
 		IfNotTerminalPhase: preserveTerminal,
+		Restore:            agent.ContainerStatus == "created",
 	}
 	if agent.Phase == string(state.PhaseRunning) {
 		su.ClearExit = true
@@ -4708,15 +4715,24 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 	ctx, dispatchWarns := withDispatchWarnings(ctx)
 	// The finalize starts the agent: it runs under a start claim, its
 	// dispatch bounded by syncDispatch, derived from the claim's context.
-	// An unknown outcome keeps the agent (keepUnknownOutcomeStart), so the
-	// dispatch keeps the credential it mints on one.
-	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
-		err = syncDispatch(ctx, func(dctx context.Context) error {
-			out, err = dispatcher.DispatchFinalizeEnv(dctx, agent, req.Env)
-			return err
+	// Broker and project capacity are re-reserved inside the start claim
+	// (withFinalizeQuota) so a concurrent finalize or start that hits
+	// ErrStartClaimHeld cannot delete reservations held by the winning
+	// launch (ptone/scion#2028). An unknown outcome keeps the agent
+	// (keepUnknownOutcomeStart), so the dispatch keeps the credential it
+	// mints on one.
+	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (*CreateDispatchResult, error) {
+		return s.withFinalizeQuota(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+			err = syncDispatch(ctx, func(dctx context.Context) error {
+				out, err = dispatcher.DispatchFinalizeEnv(dctx, agent, req.Env)
+				return err
+			})
+			return out, err
 		})
-		return out, err
 	})
+	if writeStartQuotaError(w, err) {
+		return
+	}
 	if errors.Is(err, ErrLaunchInvalidPhase) {
 		writeLaunchInvalidPhase(w, err, agent.ID)
 		return
@@ -4804,8 +4820,11 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
 		}
-		// Update agent phase from broker response
-		if agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated) {
+		// Update agent phase from broker response; do not coerce to running
+		// when the broker explicitly reported an unstarted ("created")
+		// container (ptone/scion#2028).
+		if (agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated)) &&
+			agent.ContainerStatus != "created" {
 			agent.Phase = string(state.PhaseRunning)
 		}
 		if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {

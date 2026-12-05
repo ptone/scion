@@ -45,6 +45,16 @@ import (
 // regardless of age.
 const reconcileMinReservationAge = 15 * time.Minute
 
+// stalePreDispatchGrace is the grace window after agent creation during which
+// an unclaimed, non-launching pre-dispatch row (created/provisioning) or a
+// legacy never-started running row (ContainerStatus="created", LastSeen=0)
+// continues to hold broker/project quota capacity (ptone/scion#2028). It
+// strictly exceeds SignedURLExpiry (15m), reconcileMinReservationAge (15m),
+// and CreateUnconfirmedHold (16m), so live workspace-bootstrap uploads,
+// interactive env-gather prompts, and slow dispatches keep their slot while
+// abandoned rows are reclaimed on the next reconcile pass.
+const stalePreDispatchGrace = 30 * time.Minute
+
 // isBrokerQuotaCountedPhase reports whether phase currently counts toward an
 // agent's runtime broker's max_agents_per_broker ceiling (ptone/scion#1963).
 // Only stopped, suspended, error and halted are excluded: a container in any
@@ -64,6 +74,24 @@ func isBrokerQuotaCountedPhase(phase string) bool {
 // is confirmed gone). See store.AgentHoldsBrokerCapacity.
 func agentHoldsBrokerCapacity(agent *store.Agent) bool {
 	return store.AgentHoldsBrokerCapacity(agent)
+}
+
+// agentHoldsBrokerCapacityAt reports whether agent holds broker/project
+// capacity at store time now using stalePreDispatchGrace (ptone/scion#2028).
+func agentHoldsBrokerCapacityAt(agent *store.Agent, now time.Time) bool {
+	return store.AgentHoldsBrokerCapacityAt(agent, now, stalePreDispatchGrace)
+}
+
+// quotaStoreNow returns the authoritative store clock for quota staleness
+// checks (eliminating multi-hub replica clock skew), falling back to UTC
+// wall-clock time if StoreClock fails.
+func (s *Server) quotaStoreNow(ctx context.Context) time.Time {
+	now, err := s.store.StoreClock(ctx)
+	if err != nil {
+		s.agentLifecycleLog.Warn("quota reconcile: StoreClock failed; falling back to local UTC clock", "error", err)
+		return time.Now().UTC()
+	}
+	return now.UTC()
 }
 
 // Sites of scion.hub.quota.backstop_reassert: a backstop re-assert that
@@ -308,6 +336,8 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 		ExpectedRunID:    row.RunID,
 		NoStartKindClaim: true,
 		NotCounted:       true,
+		PreDispatchGrace: stalePreDispatchGrace,
+		Now:              s.quotaStoreNow(ctx),
 		ReservationID:    res.ID,
 	})
 	if err != nil {
@@ -658,6 +688,8 @@ func (s *Server) ReconcileStaleBrokerQuotaReservations(ctx context.Context) {
 		heldBroker[res.ResourceID] = res.ScopeID
 	}
 
+	now := s.quotaStoreNow(ctx)
+
 	var checked, released, backfilled, conflicts int
 	for _, broker := range brokers.Items {
 		reservations := reservationsByBroker[broker.ID]
@@ -691,11 +723,11 @@ func (s *Server) ReconcileStaleBrokerQuotaReservations(ctx context.Context) {
 				}
 				continue
 			}
-			if !agentHoldsBrokerCapacity(agent) && (agent.IsUnderCaptureHold() || time.Since(res.CreatedAt) >= reconcileMinReservationAge) {
+			if !agentHoldsBrokerCapacityAt(agent, now) && (agent.IsUnderCaptureHold() || now.Sub(res.CreatedAt.UTC()) >= reconcileMinReservationAge) {
 				// No container to protect, wherever the row is: release.
 				// For a pinned agent's row on another broker this is not a
 				// move; its next start reserves on its own broker.
-				if s.releaseObservedIdleReservation(ctx, limitDef.ID, agent, res) {
+				if s.releaseObservedIdleReservation(ctx, limitDef.ID, agent, res, now) {
 					released++
 				}
 				continue
@@ -754,11 +786,13 @@ func (s *Server) releaseObservedReservation(ctx context.Context, res *store.Usag
 // read, holds no start-kind claim and holds no capacity, in one conditional
 // store write (store.ReleaseReservationIfAgent). Reports whether it released
 // res. Best-effort: a failure is logged.
-func (s *Server) releaseObservedIdleReservation(ctx context.Context, limitDefID string, agent *store.Agent, res *store.UsageReservation) bool {
+func (s *Server) releaseObservedIdleReservation(ctx context.Context, limitDefID string, agent *store.Agent, res *store.UsageReservation, now time.Time) bool {
 	released, err := s.store.ReleaseReservationIfAgent(ctx, limitDefID, agent.ID, store.AgentReleaseCond{
 		ExpectedRunID:    agent.RunID,
 		NoStartKindClaim: true,
 		NotCounted:       true,
+		PreDispatchGrace: stalePreDispatchGrace,
+		Now:              now,
 		ReservationID:    res.ID,
 	})
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -874,10 +908,29 @@ func (s *Server) releaseDeletedBrokerReservations(ctx context.Context, brokerID 
 // alone is not enough). Agents under a trajectory capture custody hold are
 // logically being deleted and never backfilled (ptone/scion#10610).
 func brokerBackfillHolds(agent *store.Agent) bool {
+	return brokerBackfillHoldsAt(agent, time.Now().UTC())
+}
+
+// brokerBackfillHoldsAt reports whether the backfill records a reservation for
+// agent at store time now when it holds none (ptone/scion#2028): it holds
+// capacity (excluding stale never-dispatched created/provisioning and
+// ProvisionOnly rows), or its stop is queued and still intended. Agents under
+// a trajectory capture custody hold are never backfilled (ptone/scion#10610).
+func brokerBackfillHoldsAt(agent *store.Agent, now time.Time) bool {
 	if agent == nil || agent.IsUnderCaptureHold() {
 		return false
 	}
-	return isBrokerQuotaCountedPhase(agent.Phase) || (agentHoldsBrokerCapacity(agent) && queuedStopStillIntended(agent))
+	if agent.ContainerStatus == store.ContainerStatusStopQueued {
+		if queuedStopStillIntended(agent) {
+			return true
+		}
+		// Stale stop_queued alone does not justify backfill; check the
+		// underlying phase/dispatch state without the stop_queued override.
+		cp := *agent
+		cp.ContainerStatus = ""
+		return agentHoldsBrokerCapacityAt(&cp, now)
+	}
+	return agentHoldsBrokerCapacityAt(agent, now)
 }
 
 // backfillBrokerAgents records, without the cap check, the reservation of
@@ -901,9 +954,10 @@ func (s *Server) backfillBrokerAgents(ctx context.Context, limitDefID, brokerID 
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	now := s.quotaStoreNow(ctx)
 	for i := range agents.Items {
 		agent := &agents.Items[i]
-		if !brokerBackfillHolds(agent) {
+		if !brokerBackfillHoldsAt(agent, now) {
 			continue
 		}
 		held, hasHeld, herr := heldBroker(agent.ID)

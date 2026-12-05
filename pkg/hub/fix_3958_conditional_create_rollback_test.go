@@ -178,7 +178,12 @@ func assertRolledBack(t *testing.T, s store.Store, agentID, stage string, quotas
 func TestFix3958_HTTPCreateRollback_DeferToHeldRow(t *testing.T) {
 	for _, site := range httpRollbackSites() {
 		t.Run(site.name, func(t *testing.T) {
-			stage := site.rollbackSite(t).wantStage
+			rs := site.rollbackSite(t)
+			stage := rs.wantStage
+			// ProvisionOnly creates skip create-time broker/project quota
+			// reservation (ptone/scion#2028); capacity is reserved when the
+			// provisioned agent is later started or finalized.
+			expectQuotas := !rs.req.ProvisionOnly
 			plain := runHTTPRollbackSite(t, site, rollbackFaults{})
 			require.GreaterOrEqual(t, plain.status, 400, plain.body)
 			require.NotContains(t, plain.body, "correlation_id", "the plain rollback completed")
@@ -197,7 +202,10 @@ func TestFix3958_HTTPCreateRollback_DeferToHeldRow(t *testing.T) {
 					assert.Zero(t, run.deleteCalls, "no unconditional row delete")
 					if del.held {
 						requireHeldRowAnswer(t, site, run)
-						assertRowLeftToDelete(t, run.s, run.agentID, del, true)
+						assertRowLeftToDelete(t, run.s, run.agentID, del, expectQuotas)
+						if !expectQuotas {
+							assertQuotasReleased(t, run.s, run.agentID)
+						}
 						assert.Equal(t, 1, run.finalizeCalls, "the refused compensation, and no fallback")
 						return
 					}
@@ -218,6 +226,10 @@ func TestFix3958_HTTPCreateRollback_DeferToHeldRow(t *testing.T) {
 func TestFix3958_HTTPCreateRollback_FallbackDefersToHeldRow(t *testing.T) {
 	for _, site := range httpRollbackSites() {
 		t.Run(site.name, func(t *testing.T) {
+			// ProvisionOnly creates skip create-time broker/project quota
+			// reservation (ptone/scion#2028); capacity is reserved when the
+			// provisioned agent is later started or finalized.
+			expectQuotas := !site.rollbackSite(t).req.ProvisionOnly
 			plain := runHTTPRollbackSite(t, site, rollbackFaults{compensation: true})
 			requireRollbackIncomplete500(t, plain)
 			assert.True(t, agentGone(t, plain.s, plain.agentID), "the fallback removes the row")
@@ -235,7 +247,10 @@ func TestFix3958_HTTPCreateRollback_FallbackDefersToHeldRow(t *testing.T) {
 					assert.Zero(t, run.deleteCalls, "no unconditional row delete")
 					if del.held {
 						requireHeldRowAnswer(t, site, run)
-						assertRowLeftToDelete(t, run.s, run.agentID, del, true)
+						assertRowLeftToDelete(t, run.s, run.agentID, del, expectQuotas)
+						if !expectQuotas {
+							assertQuotasReleased(t, run.s, run.agentID)
+						}
 						assert.Equal(t, 2, run.finalizeCalls, "the failed compensation, then one refused fallback delete")
 						return
 					}

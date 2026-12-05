@@ -188,50 +188,27 @@ func TestLifecycle_DeleteClaimAroundStartedWrite(t *testing.T) {
 	}
 }
 
-// A start or restart of an agent with no runtime broker records its run
-// intent and writes its status in the handler. A delete that claims, soft-
-// or hard-deletes the row before that write answers 409 delete_in_progress
-// with no agent body, as a brokered start does (ptone/scion#3546,
-// ptone/scion#3697); a failed delete, or a deleting row whose lease
-// expired, still answers 200.
+// A start or restart of a non-managed agent with no runtime broker is refused
+// with 400 validation_error rather than writing Phase=running without a
+// confirmed container launch (ptone/scion#2028). When a delete already holds
+// the row, the earlier delete guard answers 409 delete_in_progress first.
 func TestLifecycle_NoBrokerDeleteClaimBeforeFinalWrite(t *testing.T) {
 	for _, action := range []string{api.AgentActionStart, api.AgentActionRestart} {
-		for _, del := range landingDeletes {
-			t.Run(action+"/"+del.name, func(t *testing.T) {
-				srv, s, agent, client := newLandedDeleteServer(t)
-				ctx := context.Background()
-				a, err := s.GetAgent(ctx, agent.ID)
-				require.NoError(t, err)
-				a.RuntimeBrokerID = ""
-				require.NoError(t, s.UpdateAgent(ctx, a))
-				// The first start write is the handler's own final write.
-				p := &startWriteDeleteStore{Store: s, window: windowBeforeStartedWrite, apply: func() { del.apply(t, s, agent.ID) }}
-				srv.store = p
+		t.Run(action, func(t *testing.T) {
+			srv, s, agent, client := newLandedDeleteServer(t)
+			ctx := context.Background()
+			a, err := s.GetAgent(ctx, agent.ID)
+			require.NoError(t, err)
+			a.RuntimeBrokerID = ""
+			require.NoError(t, s.UpdateAgent(ctx, a))
 
-				rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+action, nil)
-				assert.Empty(t, client.lastStartExtras.RunID, "nothing reached a broker")
-				if del.name != "none" {
-					require.True(t, p.applied.Load(), "the delete was applied before the final write")
-				}
-				if !del.compensate {
-					require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-					var resp agentLifecycleResponse
-					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-					require.NotNil(t, resp.Agent)
-					assert.Equal(t, agent.ID, resp.ID)
-					assert.Equal(t, string(state.PhaseRunning), resp.Phase)
-					return
-				}
-				requireIntentDeleteInProgress(t, rec, agent.ID)
-				var body ErrorResponse
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-				assert.Equal(t, deletedWhileStartingMessage, body.Error.Message)
-				var raw map[string]json.RawMessage
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
-				assert.NotContains(t, raw, "id", "no agent body")
-				assert.NotContains(t, raw, "agent", "no agent body")
-			})
-		}
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+action, nil)
+			assert.Empty(t, client.lastStartExtras.RunID, "nothing reached a broker")
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			got, err := s.GetAgent(ctx, agent.ID)
+			require.NoError(t, err)
+			assert.NotEqual(t, string(state.PhaseRunning), got.Phase, "must not write Phase=running without a runtime broker")
+		})
 	}
 }
 
@@ -250,8 +227,8 @@ func (p *failStartWriteStore) UpdateAgentStatus(ctx context.Context, id string, 
 	return p.Store.UpdateAgentStatus(ctx, id, u)
 }
 
-// A no-broker start or restart whose final status write fails with an error
-// that is not a delete answers a server error, not delete_in_progress.
+// A no-broker start or restart is refused before any status write runs
+// (ptone/scion#2028), so the final status write never executes.
 func TestLifecycle_NoBrokerFinalWriteError_NotDeleteWon(t *testing.T) {
 	for _, action := range []string{api.AgentActionStart, api.AgentActionRestart} {
 		t.Run(action, func(t *testing.T) {
@@ -265,11 +242,11 @@ func TestLifecycle_NoBrokerFinalWriteError_NotDeleteWon(t *testing.T) {
 			srv.store = p
 
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+action, nil)
-			require.True(t, p.failed.Load(), "the final write ran and failed")
-			require.GreaterOrEqual(t, rec.Code, http.StatusInternalServerError, rec.Body.String())
+			assert.False(t, p.failed.Load(), "no start status write should run without a broker")
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			var body ErrorResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-			assert.NotEqual(t, ErrCodeDeleteInProgress, body.Error.Code)
+			assert.Equal(t, ErrCodeValidationError, body.Error.Code)
 		})
 	}
 }

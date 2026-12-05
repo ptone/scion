@@ -68,6 +68,8 @@ type HookStore struct {
 	OnCreateUserAccessToken                            func(ctx context.Context, token *store.UserAccessToken) error
 	OnCreateVisitorRoleBinding                         func(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error)
 	OnDBNow                                            func(ctx context.Context) (time.Time, error)
+	OnStoreClock                                       func(ctx context.Context) (time.Time, error)
+	OnReleaseReservationIfAgent                        func(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error)
 	OnDeactivateAgentServiceAccountAssigns             func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate             func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
@@ -1197,4 +1199,18 @@ func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID strin
 		return h.OnListJiraProjectBindings(ctx, projectID)
 	}
 	return h.Store.ListJiraProjectBindings(ctx, projectID)
+}
+
+func (h *HookStore) StoreClock(ctx context.Context) (time.Time, error) {
+	if h.OnStoreClock != nil && h.Fault.Active() {
+		return h.OnStoreClock(ctx)
+	}
+	return h.Store.StoreClock(ctx)
+}
+
+func (h *HookStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error) {
+	if h.OnReleaseReservationIfAgent != nil && h.Fault.Active() {
+		return h.OnReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+	}
+	return h.Store.ReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
 }
