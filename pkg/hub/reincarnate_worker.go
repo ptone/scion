@@ -1268,6 +1268,10 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		s.agentLifecycleLog.Warn("reincarnation worker: token budget re-check failed with non-refusal error; proceeding to start",
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
 	}
+	if err := s.refreshAgentWorkspaceForDispatch(startCtx, agent); err != nil {
+		failAfterProvision(store.AgentReincarnationStateStarting, "start workspace refresh failed: "+err.Error())
+		return
+	}
 	if err := dispatcher.DispatchAgentStart(startCtx, agent, preamble, false); err != nil {
 		errMsg := "start failed: " + dispatchFailureText(err)
 		// A move follows the same rule: on an ambiguous outcome the agent
