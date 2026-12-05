@@ -44,6 +44,7 @@ leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 
 area        analyticsexport
+area        appbinding projecttransfer
 area        authz/accessconstraint
 area        internal/authz authz/accessconstraint
 area        maintenance
