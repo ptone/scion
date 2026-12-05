@@ -280,6 +280,31 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			})
 			require.NoError(t, err)
 			assert.False(t, releasedAgain, "double release must be a no-op")
+
+			// Zero Now falls back to the store clock (entTxStoreNow) on both
+			// SQLite and Postgres: a huge grace keeps the row, and a 1ns grace
+			// past creation releases it.
+			fallback := newReleaseFixture(t, ctx, s, "provisioning", "", "run-1")
+			released, err = s.ReleaseReservationIfAgent(ctx, fallback.def, fallback.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: 24 * time.Hour,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "zero Now with 24h grace must keep fresh provisioning row")
+			assert.True(t, fallback.active(t, ctx))
+
+			time.Sleep(2 * time.Millisecond)
+			released, err = s.ReleaseReservationIfAgent(ctx, fallback.def, fallback.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: time.Nanosecond,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "zero Now past 1ns grace must release stale provisioning row")
+			assert.False(t, fallback.active(t, ctx))
 		})
 
 		t.Run("reservation ID limits the release to that row", func(t *testing.T) {

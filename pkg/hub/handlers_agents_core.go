@@ -4728,6 +4728,7 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 	// launch (ptone/scion#2028). An unknown outcome keeps the agent
 	// (keepUnknownOutcomeStart), so the dispatch keeps the credential it
 	// mints on one.
+	var deleteWon bool
 	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (*CreateDispatchResult, error) {
 		return s.withFinalizeQuota(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 			err = syncDispatch(ctx, func(dctx context.Context) error {
@@ -4735,8 +4736,26 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 				return err
 			})
 			return out, err
+		}, func(ctx context.Context) error {
+			if s.deleteWonAfterLanding(ctx, agent.ID) {
+				deleteWon = true
+				return nil
+			}
+			// Update agent phase from broker response before the start claim
+			// clears and releaseSlotIfIdle evaluates the row; do not coerce to
+			// running when the broker explicitly reported an unstarted
+			// ("created") container (ptone/scion#2028).
+			if (agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated)) &&
+				agent.ContainerStatus != "created" {
+				agent.Phase = string(state.PhaseRunning)
+			}
+			return s.updateAgentAfterDispatch(ctx, agent)
 		})
 	})
+	if errors.Is(err, errFinalizeStatusWrite) {
+		s.agentLifecycleLog.Warn("Failed to update agent phase after env submit", "agent_id", agent.ID, "error", err)
+		err = nil
+	}
 	if writeStartQuotaError(w, err) {
 		return
 	}
@@ -4815,28 +4834,16 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		// Accepted for asynchronous launch: the launch reports move the
 		// phase on; do not write running here.
 		warnings = s.adoptAcceptedLaunch(ctx, agent)
-	} else {
+	} else if deleteWon || s.deleteWonAfterLanding(ctx, agent.ID) {
 		// A delete that won after the broker run landed answers 409, as
 		// the synchronous create does (ptone/scion#3099,
 		// ptone/scion#3518). The dispatch has already run the compensating
 		// delete of the landed run; its outcome is in the dispatch
 		// warnings. An accepted launch is settled by its launch report.
-		if s.deleteWonAfterLanding(ctx, agent.ID) {
-			s.agentLifecycleLog.Info("Hub: agent was deleted while its env submit launched it; answering 409",
-				"agent_id", agent.ID, "agent", agent.Name)
-			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
-			return
-		}
-		// Update agent phase from broker response; do not coerce to running
-		// when the broker explicitly reported an unstarted ("created")
-		// container (ptone/scion#2028).
-		if (agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated)) &&
-			agent.ContainerStatus != "created" {
-			agent.Phase = string(state.PhaseRunning)
-		}
-		if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-			s.agentLifecycleLog.Warn("Failed to update agent phase after env submit", "agent_id", agent.ID, "error", err)
-		}
+		s.agentLifecycleLog.Info("Hub: agent was deleted while its env submit launched it; answering 409",
+			"agent_id", agent.ID, "agent", agent.Name)
+		writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
+		return
 	}
 
 	// Enrich and return

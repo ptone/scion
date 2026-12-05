@@ -131,12 +131,24 @@ func TestCrossMemberAttach_HTTPRoutes(t *testing.T) {
 	srv, s, alice, _, project := setupDemoPolicyTest(t)
 	ctx := context.Background()
 
+	// Provide a Runtime Broker and stub dispatcher so lifecycle restart
+	// exercises the full authorized path rather than hitting the no-broker
+	// validation refusal (ptone/scion#2028).
+	broker := &store.RuntimeBroker{
+		ID:     tid("broker-xattach"),
+		Name:   "Cross-Member Attach Broker",
+		Slug:   "broker-xattach",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+	srv.SetDispatcher(&quotaLifecycleDispatcher{})
+
 	bob := makeProjectMemberUser(t, s, project, tid("user-bob-xattach"), "Bob", store.GroupMemberRoleOwner)
 	createTestUserWithProjectRole(t, s, bob.ID, bob.Email, project.ID, store.ProjectRoleOwner)
 
 	agent := &store.Agent{
 		ID: tid("alice-agent-xattach"), Slug: "alice-agent-xattach", Name: "Alice Agent",
-		ProjectID: project.ID, OwnerID: alice.ID, Phase: string(state.PhaseStopped),
+		ProjectID: project.ID, OwnerID: alice.ID, RuntimeBrokerID: broker.ID, Phase: string(state.PhaseStopped),
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 

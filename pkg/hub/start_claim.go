@@ -82,6 +82,15 @@ func startOutcomeOf(err error) startOutcome {
 	if errors.Is(err, errStartedStatusWrite) {
 		return startReleased // the start succeeded
 	}
+	if errors.Is(err, errFinalizeStatusWrite) {
+		// The synchronous finalize launched a container, but persisting its
+		// launched phase failed transiently while the DB row still reads a
+		// pre-dispatch phase (created/provisioning). Keeping the claim
+		// unconfirmed preserves StartClaimID != "" so releaseSlotIfIdle does
+		// not treat a >= 30m row as stale and drop the live container's
+		// reservations before heartbeat/reaper settles it (ptone/scion#2028).
+		return startUnconfirmed
+	}
 	switch {
 	case errors.As(err, &quotaErr):
 		return startReleased
@@ -382,7 +391,7 @@ func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind st
 		outcome = startHandedOff
 	}
 	run.finish(outcome)
-	if err == nil || errors.Is(err, errStartedStatusWrite) {
+	if err == nil || errors.Is(err, errStartedStatusWrite) || errors.Is(err, errFinalizeStatusWrite) {
 		s.compensatingStop(ctx, agent, run.claim)
 	}
 	if run.isLost() {
@@ -1089,6 +1098,11 @@ var errStartClaimWrite = errors.New("record the start claim")
 // failed: the agent is starting, so for the claim the start succeeded.
 var errStartedStatusWrite = errors.New("agent started but its status could not be recorded")
 
+// errFinalizeStatusWrite marks a synchronous finalize (submitAgentEnv or
+// handleWorkspaceSyncToFinalize) whose broker dispatch succeeded but whose
+// in-claim post-dispatch status write failed transiently.
+var errFinalizeStatusWrite = errors.New("agent finalized but its status could not be recorded")
+
 // errStartRunNotBegun marks a start dispatch whose run could not be begun
 // (beginRun: no token generator, the agent token could not be signed or its
 // credential recorded, or the run ID could not be recorded), or whose
@@ -1324,16 +1338,28 @@ func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, dispa
 
 // withFinalizeQuota reserves broker and project capacity for a late finalize
 // (submitAgentEnv or handleWorkspaceSyncToFinalize) while the caller holds
-// the agent's start claim (inside createUnderClaim), runs dispatch, and rolls
-// back any newly created reservations on a definite failure. Running inside
-// the start claim ensures a racing finalize or start that hits
-// ErrStartClaimHeld cannot delete reservations held by the winning launch
-// (ptone/scion#2028). Reservations are kept on success, unknown dispatch
-// outcomes, ErrStartClaimHeld, and ErrLaunchInvalidPhase.
+// the agent's start claim (inside createUnderClaim), runs dispatch, and
+// enforces the launch-reservation invariant before createUnderClaim releases
+// the claim (ptone/scion#2028):
+//   - Running inside the start claim ensures a racing finalize or start that
+//     hits ErrStartClaimHeld cannot delete reservations held by the winning
+//     launch.
+//   - On definite pre-launch/dispatch failure, newly created reservations are
+//     rolled back while still holding the claim; reservations are kept on
+//     success, unknown dispatch outcomes, ErrStartClaimHeld, and
+//     ErrLaunchInvalidPhase.
+//   - On synchronous launch success (AcceptedLaunch() == nil), persistSync
+//     persists the launched status (updateAgentAfterDispatch) BEFORE
+//     withStartClaim calls run.finish -> releaseSlotIfIdle, so a >= 30m
+//     pre-dispatch row already reflects PhaseRunning when the claim clears.
+//     If persistSync fails transiently, errFinalizeStatusWrite keeps both
+//     reservations and marks the claim unconfirmed (StartClaimID != "") so
+//     releaseSlotIfIdle does not drop a live container's slots.
 func (s *Server) withFinalizeQuota(
 	ctx context.Context,
 	agent *store.Agent,
 	dispatch func(context.Context) (*CreateDispatchResult, error),
+	persistSync func(context.Context) error,
 ) (*CreateDispatchResult, error) {
 	brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
 	if err != nil {
@@ -1348,16 +1374,23 @@ func (s *Server) withFinalizeQuota(
 	}
 	out, err := dispatch(ctx)
 	var claimHeld *store.ClaimHeldError
-	if err != nil &&
-		(!isUnknownDispatchOutcome(err) || errors.Is(err, store.ErrDeleteInProgress)) &&
-		!errors.As(err, &claimHeld) &&
-		!errors.Is(err, ErrLaunchInvalidPhase) {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
-		s.rollbackProjectQuota(rctx, agent, projectReserved)
-		cancel()
+	if err != nil {
+		if (!isUnknownDispatchOutcome(err) || errors.Is(err, store.ErrDeleteInProgress)) &&
+			!errors.As(err, &claimHeld) &&
+			!errors.Is(err, ErrLaunchInvalidPhase) {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+			s.rollbackProjectQuota(rctx, agent, projectReserved)
+			cancel()
+		}
+		return out, err
 	}
-	return out, err
+	if out.AcceptedLaunch() == nil && persistSync != nil {
+		if perr := persistSync(ctx); perr != nil {
+			return out, fmt.Errorf("%w: %w", errFinalizeStatusWrite, perr)
+		}
+	}
+	return out, nil
 }
 
 // releaseSupersededClaim releases claimID, the start claim an agent held

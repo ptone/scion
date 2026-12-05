@@ -872,3 +872,269 @@ func TestStalePreDispatchQuota_LifecycleFallback_GuardsCreatedContainerOnErrStar
 	assert.Equal(t, string(state.PhaseCreated), got.Phase, "errStartedStatusWrite fallback must preserve PhaseCreated with Restore=true")
 	assert.Equal(t, "created", got.ContainerStatus)
 }
+
+// TestStalePreDispatchQuota_Stale35mFinalizeEnvKeepsReservationsAndEnforcesCap
+// reproduces the Round 2 HIGH quota bypass on POST .../env for an agent >= 30m
+// old: StoreClock is advanced to Created+35m, cap=1 on both broker and project.
+// After synchronous finalize-env succeeds, both broker and project reservations
+// MUST remain held (not deleted by startClaimRun.finish -> releaseSlotIfIdle)
+// and a second 35m-old stale agent MUST be rejected with 429.
+//
+// Also verifies that a transient UpdateAgentStatus failure during finalize-env
+// on a 35m-old agent keeps the claim unconfirmed and preserves both reservations
+// instead of dropping a live container's slots.
+func TestStalePreDispatchQuota_Stale35mFinalizeEnvKeepsReservationsAndEnforcesCap(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("normal_sync_launch", func(t *testing.T) {
+		disp := &stalePreDispatchDispatcher{
+			returnStatus: "running",
+			returnPhase:  string(state.PhaseRunning),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetDispatcher(disp)
+		setBrokerAgentCeiling(t, s, 1)
+		setProjectAgentCeiling(t, s, 1)
+		broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+
+		ag1 := newQuotaTestAgent(t, s, broker, project, "stale35-env-1", state.PhaseProvisioning)
+		ag2 := newQuotaTestAgent(t, s, broker, project, "stale35-env-2", state.PhaseProvisioning)
+		stored1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		clockNow := stored1.Created.Add(35 * time.Minute)
+
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnStoreClock: func(context.Context) (time.Time, error) {
+					return clockNow, nil
+				},
+			}
+		})
+		fault.Arm()
+
+		envPath1 := "/api/v1/projects/" + project.ID + "/agents/" + ag1.ID + "/env"
+		rec := doRequest(t, srv, http.MethodPost, envPath1, map[string]any{"env": map[string]string{"FOO": "bar"}})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got1.Phase, "stale finalize-env must persist PhaseRunning")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag1.ID), "35m-old finalize-env must retain broker reservation after claim finish")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag1.ID), "35m-old finalize-env must retain project reservation after claim finish")
+
+		// A second 35m-old stale agent MUST NOT exceed cap=1.
+		envPath2 := "/api/v1/projects/" + project.ID + "/agents/" + ag2.ID + "/env"
+		rec2 := doRequest(t, srv, http.MethodPost, envPath2, map[string]any{"env": map[string]string{"FOO": "bar"}})
+		assertBrokerQuotaExceeded(t, rec2)
+		assert.Equal(t, int32(1), disp.finalizeEnvCalls.Load(), "second stale agent at cap=1 must not be dispatched")
+	})
+
+	t.Run("transient_status_write_failure_keeps_reservations", func(t *testing.T) {
+		disp := &stalePreDispatchDispatcher{
+			returnStatus: "running",
+			returnPhase:  string(state.PhaseRunning),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetDispatcher(disp)
+		setBrokerAgentCeiling(t, s, 1)
+		setProjectAgentCeiling(t, s, 1)
+		broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+
+		ag1 := newQuotaTestAgent(t, s, broker, project, "stale35-env-err", state.PhaseProvisioning)
+		ag2 := newQuotaTestAgent(t, s, broker, project, "stale35-env-err-2", state.PhaseProvisioning)
+		stored1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		clockNow := stored1.Created.Add(35 * time.Minute)
+
+		var failedOnce atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnStoreClock: func(context.Context) (time.Time, error) {
+					return clockNow, nil
+				},
+				OnUpdateAgentStatus: func(c context.Context, id string, upd store.AgentStatusUpdate) error {
+					if id == ag1.ID && upd.StartWrite && failedOnce.CompareAndSwap(false, true) {
+						return errors.New("transient status write error")
+					}
+					return inner.UpdateAgentStatus(c, id, upd)
+				},
+			}
+		})
+		fault.Arm()
+
+		envPath1 := "/api/v1/projects/" + project.ID + "/agents/" + ag1.ID + "/env"
+		rec := doRequest(t, srv, http.MethodPost, envPath1, map[string]any{"env": map[string]string{"FOO": "bar"}})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, failedOnce.Load(), "fault must have intercepted post-dispatch status write")
+
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag1.ID), "broker reservation must survive transient status write failure")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag1.ID), "project reservation must survive transient status write failure")
+
+		// Second stale agent MUST still be refused at cap=1.
+		envPath2 := "/api/v1/projects/" + project.ID + "/agents/" + ag2.ID + "/env"
+		rec2 := doRequest(t, srv, http.MethodPost, envPath2, map[string]any{"env": map[string]string{"FOO": "bar"}})
+		assertBrokerQuotaExceeded(t, rec2)
+	})
+}
+
+// TestStalePreDispatchQuota_Stale35mWorkspaceFinalizeKeepsReservationsAndEnforcesCap
+// reproduces the Round 2 HIGH quota bypass on POST .../workspace/sync-to/finalize
+// for an agent >= 30m old (StoreClock = Created+35m, cap=1 on both broker and
+// project), plus transient post-dispatch status write failure protection.
+func TestStalePreDispatchQuota_Stale35mWorkspaceFinalizeKeepsReservationsAndEnforcesCap(t *testing.T) {
+	ctx := context.Background()
+	body := map[string]any{"manifest": map[string]any{"files": []any{}}}
+
+	t.Run("normal_sync_launch", func(t *testing.T) {
+		disp := &stalePreDispatchDispatcher{
+			returnStatus: "running",
+			returnPhase:  string(state.PhaseRunning),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetDispatcher(disp)
+		srv.SetStorage(newMockStorage("local"))
+		setBrokerAgentCeiling(t, s, 1)
+		setProjectAgentCeiling(t, s, 1)
+		broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+
+		ag1 := newQuotaTestAgent(t, s, broker, project, "stale35-ws-1", state.PhaseProvisioning)
+		ag2 := newQuotaTestAgent(t, s, broker, project, "stale35-ws-2", state.PhaseProvisioning)
+		stored1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		clockNow := stored1.Created.Add(35 * time.Minute)
+
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnStoreClock: func(context.Context) (time.Time, error) {
+					return clockNow, nil
+				},
+			}
+		})
+		fault.Arm()
+
+		wsPath1 := "/api/v1/agents/" + ag1.ID + "/workspace/sync-to/finalize"
+		rec := doRequest(t, srv, http.MethodPost, wsPath1, body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got1.Phase, "stale workspace finalize must persist PhaseRunning")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag1.ID), "35m-old workspace finalize must retain broker reservation after claim finish")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag1.ID), "35m-old workspace finalize must retain project reservation after claim finish")
+
+		wsPath2 := "/api/v1/agents/" + ag2.ID + "/workspace/sync-to/finalize"
+		rec2 := doRequest(t, srv, http.MethodPost, wsPath2, body)
+		assertBrokerQuotaExceeded(t, rec2)
+		assert.Equal(t, int32(1), disp.createCalls.Load(), "second stale agent at cap=1 must not be dispatched")
+	})
+
+	t.Run("transient_status_write_failure_keeps_reservations", func(t *testing.T) {
+		disp := &stalePreDispatchDispatcher{
+			returnStatus: "running",
+			returnPhase:  string(state.PhaseRunning),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetDispatcher(disp)
+		srv.SetStorage(newMockStorage("local"))
+		setBrokerAgentCeiling(t, s, 1)
+		setProjectAgentCeiling(t, s, 1)
+		broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+
+		ag1 := newQuotaTestAgent(t, s, broker, project, "stale35-ws-err", state.PhaseProvisioning)
+		ag2 := newQuotaTestAgent(t, s, broker, project, "stale35-ws-err-2", state.PhaseProvisioning)
+		stored1, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		clockNow := stored1.Created.Add(35 * time.Minute)
+
+		var failedOnce atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnStoreClock: func(context.Context) (time.Time, error) {
+					return clockNow, nil
+				},
+				OnUpdateAgentStatus: func(c context.Context, id string, upd store.AgentStatusUpdate) error {
+					if id == ag1.ID && upd.StartWrite && failedOnce.CompareAndSwap(false, true) {
+						return errors.New("transient status write error")
+					}
+					return inner.UpdateAgentStatus(c, id, upd)
+				},
+			}
+		})
+		fault.Arm()
+
+		wsPath1 := "/api/v1/agents/" + ag1.ID + "/workspace/sync-to/finalize"
+		rec := doRequest(t, srv, http.MethodPost, wsPath1, body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, failedOnce.Load(), "fault must have intercepted post-dispatch status write")
+
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag1.ID), "broker reservation must survive transient status write failure")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag1.ID), "project reservation must survive transient status write failure")
+
+		wsPath2 := "/api/v1/agents/" + ag2.ID + "/workspace/sync-to/finalize"
+		rec2 := doRequest(t, srv, http.MethodPost, wsPath2, body)
+		assertBrokerQuotaExceeded(t, rec2)
+	})
+}
+
+// TestStalePreDispatchQuota_Stale35mStartAndRestartKeepReservationsAndEnforceCap
+// verifies that starting or restarting a stale (>= 30m old) created/provisioning
+// agent at StoreClock = Created+35m retains both broker and project reservations
+// and blocks a second stale agent at cap=1.
+func TestStalePreDispatchQuota_Stale35mStartAndRestartKeepReservationsAndEnforceCap(t *testing.T) {
+	ctx := context.Background()
+	for _, action := range []string{api.AgentActionStart, api.AgentActionRestart} {
+		t.Run(action, func(t *testing.T) {
+			disp := &stalePreDispatchDispatcher{
+				returnStatus: "running",
+				returnPhase:  string(state.PhaseRunning),
+			}
+			srv, s := testServer(t)
+			srv.SetDispatcher(disp)
+			setBrokerAgentCeiling(t, s, 1)
+			setProjectAgentCeiling(t, s, 1)
+			broker, project := newQuotaTestBrokerAndProject(t, s, "stale35-"+action)
+
+			ag1 := newQuotaTestAgent(t, s, broker, project, "stale35-"+action+"-1", state.PhaseCreated)
+			ag2 := newQuotaTestAgent(t, s, broker, project, "stale35-"+action+"-2", state.PhaseProvisioning)
+			stored1, err := s.GetAgent(ctx, ag1.ID)
+			require.NoError(t, err)
+			clockNow := stored1.Created.Add(35 * time.Minute)
+
+			_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnStoreClock: func(context.Context) (time.Time, error) {
+						return clockNow, nil
+					},
+				}
+			})
+			fault.Arm()
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag1.ID+"/"+action, nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			got1, err := s.GetAgent(ctx, ag1.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseRunning), got1.Phase, "stale %s must persist PhaseRunning", action)
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag1.ID), "35m-old %s must retain broker reservation", action)
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag1.ID), "35m-old %s must retain project reservation", action)
+
+			rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag2.ID+"/"+action, nil)
+			assertBrokerQuotaExceeded(t, rec2)
+			assert.Equal(t, int32(1), disp.startCalls.Load(), "second stale agent at cap=1 must not be dispatched for %s", action)
+		})
+	}
+}
