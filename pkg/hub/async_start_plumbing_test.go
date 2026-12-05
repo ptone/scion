@@ -423,12 +423,12 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	// refined report writes only while the row is still in the phase it read.
 	"start_claim.go:reapplyStartLaunchFailureMessage: err := s.store.UpdateAgentStatus(wctx, a.ID, store.AgentStatusUpdate{Message: msg, IfPhase: a.Phase})": 1,
 	"start_claim.go:startAgentCore: createsContainer := agent.Phase != string(state.PhaseRunning) || opts.Kind == store.StartClaimRestart":                   1,
-	"start_claim.go:writeStartedStatus: phase := agent.Phase":                            1,
-	"start_dispatch.go:beginStartDispatch: IfPhase: agent.Phase,":                           1,
-	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseCreated) ||":    1,
+	"start_claim.go:writeStartedStatus: phase := agent.Phase":                                1,
+	"start_dispatch.go:beginStartDispatch: IfPhase: agent.Phase,":                            1,
+	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseCreated) ||":     1,
 	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseProvisioning) {": 1,
-	"start_dispatch.go:beginStartDispatch: if !isBrokerQuotaCountedPhase(agent.Phase) ||":   1,
-	"start_dispatch.go:beginStartDispatch: priorPhase: agent.Phase,":                        1,
+	"start_dispatch.go:beginStartDispatch: if !isBrokerQuotaCountedPhase(agent.Phase) ||":    1,
+	"start_dispatch.go:beginStartDispatch: priorPhase: agent.Phase,":                         1,
 }
 
 var (
