@@ -223,6 +223,90 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			}
 		})
 
+		t.Run("pre-dispatch grace on the stored row", func(t *testing.T) {
+			s := factory(t)
+			const grace = 30 * time.Minute
+
+			// Fresh provisioning row: kept when Now is within grace.
+			prov := newReleaseFixture(t, ctx, s, "provisioning", "", "run-1")
+			stored, err := s.GetAgent(ctx, prov.agent.ID)
+			require.NoError(t, err)
+			released, err := s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              stored.Created.Add(grace - time.Second),
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "fresh provisioning within grace must keep its reservation")
+			assert.True(t, prov.active(t, ctx))
+
+			// Claimed provisioning row past grace: kept because start claim is active.
+			claimed := newReleaseFixture(t, ctx, s, "provisioning", "", "run-1")
+			_, err = s.ClaimAgentStart(ctx, claimed.agent.ID, "owner", store.StartClaimCreate, "", time.Minute)
+			require.NoError(t, err)
+			storedClaimed, err := s.GetAgent(ctx, claimed.agent.ID)
+			require.NoError(t, err)
+			released, err = s.ReleaseReservationIfAgent(ctx, claimed.def, claimed.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              storedClaimed.Created.Add(2 * grace),
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "claimed provisioning past grace must keep its reservation")
+			assert.True(t, claimed.active(t, ctx))
+
+			// Stale provisioning row at exact grace boundary: released, and second release is a no-op.
+			released, err = s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              stored.Created.Add(grace),
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "stale provisioning at grace boundary must be released")
+			assert.False(t, prov.active(t, ctx))
+
+			releasedAgain, err := s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              stored.Created.Add(grace),
+			})
+			require.NoError(t, err)
+			assert.False(t, releasedAgain, "double release must be a no-op")
+
+			// Zero Now falls back to the store clock (entTxStoreNow) on both
+			// SQLite and Postgres: a huge grace keeps the row, and a 1ns grace
+			// past creation releases it.
+			fallback := newReleaseFixture(t, ctx, s, "provisioning", "", "run-1")
+			released, err = s.ReleaseReservationIfAgent(ctx, fallback.def, fallback.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: 24 * time.Hour,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "zero Now with 24h grace must keep fresh provisioning row")
+			assert.True(t, fallback.active(t, ctx))
+
+			time.Sleep(2 * time.Millisecond)
+			released, err = s.ReleaseReservationIfAgent(ctx, fallback.def, fallback.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: time.Nanosecond,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "zero Now past 1ns grace must release stale provisioning row")
+			assert.False(t, fallback.active(t, ctx))
+		})
+
 		t.Run("reservation ID limits the release to that row", func(t *testing.T) {
 			s := factory(t)
 			f := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")

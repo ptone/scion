@@ -1836,7 +1836,11 @@ func (s *Server) handleExistingAgent(
 				answered = true
 				return nil
 			}
-			if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {
+			if existingAgent.ContainerStatus == "created" {
+				if existingAgent.Phase != string(state.PhaseProvisioning) {
+					existingAgent.Phase = string(state.PhaseCreated)
+				}
+			} else if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)
 			}
 			if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
@@ -2002,7 +2006,13 @@ func (s *Server) handleExistingAgent(
 					answered = true
 					return nil
 				}
-				existingAgent.Phase = string(state.PhaseRunning)
+				if existingAgent.ContainerStatus == "created" {
+					if existingAgent.Phase != string(state.PhaseProvisioning) {
+						existingAgent.Phase = string(state.PhaseCreated)
+					}
+				} else {
+					existingAgent.Phase = string(state.PhaseRunning)
+				}
 				if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
 					afterErr = err
 				}
@@ -2313,12 +2323,10 @@ func (s *Server) handleExistingAgent(
 			existingAgent.AppliedConfig.Attach = req.Attach
 		}
 
-		// No quota re-reserve here (ptone/scion#1963): created/provisioning is
-		// a counted phase (isBrokerQuotaCountedPhase), so this agent already
-		// holds the reservation createAgentInProject took at CreateAgent time
-		// — it was never released. Re-reserving would be a no-op anyway
-		// (CheckAndReserve is idempotent per resource) but the point is this
-		// path never lost its slot to begin with.
+		// Capacity reservation happens inside startAgentCore -> beginStartDispatch
+		// (idempotent if a create-time reservation is still active, or re-reserves
+		// when a ProvisionOnly or stale pre-dispatch row has no active
+		// reservation; ptone/scion#2028).
 		//
 		// Dispatch start action — DispatchAgentStart applies the broker's
 		// response (status, container info) onto existingAgent in-place.
@@ -2342,8 +2350,14 @@ func (s *Server) handleExistingAgent(
 				answered = true
 				return nil
 			}
-			// If the broker didn't set a running phase, default to running.
-			if existingAgent.Phase == string(state.PhaseCreated) ||
+			// If the broker didn't set a running phase, default to running
+			// unless the broker explicitly reported an unstarted ("created")
+			// container (ptone/scion#2028).
+			if existingAgent.ContainerStatus == "created" {
+				if existingAgent.Phase != string(state.PhaseProvisioning) {
+					existingAgent.Phase = string(state.PhaseCreated)
+				}
+			} else if existingAgent.Phase == string(state.PhaseCreated) ||
 				existingAgent.Phase == string(state.PhaseProvisioning) ||
 				existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)

@@ -17,7 +17,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -152,6 +151,8 @@ func (s *Server) releaseProjectSlotIfIdle(ctx context.Context, agentID string) {
 		ExpectedRunID:    row.RunID,
 		NoStartKindClaim: true,
 		NotCounted:       true,
+		PreDispatchGrace: stalePreDispatchGrace,
+		Now:              s.quotaStoreNow(ctx),
 		ReservationID:    res.ID,
 	})
 	if err != nil {
@@ -353,6 +354,7 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 		s.agentLifecycleLog.Warn("project quota reconcile: loading reserved agents failed", "error", err)
 		return
 	}
+	now := s.quotaStoreNow(ctx)
 	held := make(map[string]bool, len(reservations))
 	var released, backfilled int
 	for _, res := range reservations {
@@ -363,8 +365,8 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 			}
 			continue
 		}
-		if !agentHoldsBrokerCapacity(agent) && (agent.IsUnderCaptureHold() || time.Since(res.CreatedAt) >= reconcileMinReservationAge) {
-			if s.releaseObservedIdleReservation(ctx, def.ID, agent, res) {
+		if !agentHoldsBrokerCapacityAt(agent, now) && (agent.IsUnderCaptureHold() || now.Sub(res.CreatedAt.UTC()) >= reconcileMinReservationAge) {
+			if s.releaseObservedIdleReservation(ctx, def.ID, agent, res, now) {
 				released++
 				continue
 			}
@@ -389,7 +391,7 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 		}
 		for i := range page.Items {
 			agent := &page.Items[i]
-			if held[agent.ID] || agent.ProjectID == "" || !brokerBackfillHolds(agent) {
+			if held[agent.ID] || agent.ProjectID == "" || !brokerBackfillHoldsAt(agent, now) {
 				continue
 			}
 			created, err := s.recordProjectReservationUnchecked(ctx, def.ID, agent)

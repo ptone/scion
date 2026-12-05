@@ -684,7 +684,15 @@ func (q *QuotaStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinit
 	if err != nil {
 		return false, mapError(err)
 	}
-	if !cond.Holds(entAgentToStore(row)) {
+	evalNow := cond.Now
+	if cond.NotCounted && cond.PreDispatchGrace > 0 && evalNow.IsZero() {
+		now, err := entTxStoreNow(ctx, tx, q.client.Driver().Dialect() == dialect.Postgres)
+		if err != nil {
+			return false, mapError(err)
+		}
+		evalNow = now.UTC()
+	}
+	if !cond.HoldsAt(entAgentToStore(row), evalNow) {
 		return false, nil
 	}
 	upd := tx.UsageReservation.Update().

@@ -561,7 +561,11 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 		// From here the launch no longer follows the client
 		// (ptone/scion#1961). The create-and-start runs under a start claim,
 		// which records run intent running; its dispatch is bounded by
-		// syncDispatch, derived from the claim's context.
+		// syncDispatch, derived from the claim's context. Broker and project
+		// capacity are re-reserved inside the start claim (withFinalizeQuota)
+		// so a concurrent finalize or start that hits ErrStartClaimHeld
+		// cannot delete reservations held by the winning launch
+		// (ptone/scion#2028).
 		ctx = detachLaunchFromClient(ctx)
 		// The response waits on that dispatch for up to
 		// syncDispatchTimeout: extend this request's write deadline to
@@ -570,13 +574,37 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 		// The collector carries the outcome of the compensating delete of
 		// a run that landed after a delete won (compensateLandedRun).
 		ctx, dispatchWarns := withDispatchWarnings(ctx)
-		created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
-			err = syncDispatch(ctx, func(dctx context.Context) error {
-				out, err = dispatcher.DispatchAgentCreate(dctx, agent)
-				return err
+		var deleteWon bool
+		created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (*CreateDispatchResult, error) {
+			return s.withFinalizeQuota(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+				err = syncDispatch(ctx, func(dctx context.Context) error {
+					out, err = dispatcher.DispatchAgentCreate(dctx, agent)
+					return err
+				})
+				return out, err
+			}, func(ctx context.Context) error {
+				if s.deleteWonAfterLanding(ctx, agent.ID) {
+					deleteWon = true
+					return nil
+				}
+				// Persist the launched status before the start claim clears
+				// and releaseSlotIfIdle evaluates the row; do not coerce to
+				// running when the broker explicitly reported an unstarted
+				// ("created") container (ptone/scion#2028).
+				if (agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated)) &&
+					agent.ContainerStatus != "created" {
+					agent.Phase = string(state.PhaseRunning)
+				}
+				return s.updateAgentAfterDispatch(ctx, agent)
 			})
-			return out, err
 		})
+		if errors.Is(err, errFinalizeStatusWrite) {
+			s.workspaceLog.Warn("Failed to update agent status after dispatch", "error", err)
+			err = nil
+		}
+		if writeStartQuotaError(w, err) {
+			return
+		}
 		if errors.Is(err, ErrLaunchInvalidPhase) {
 			writeLaunchInvalidPhase(w, err, agent.ID)
 			return
@@ -629,7 +657,7 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			if _, err := s.persistAcceptedLaunch(ctx, agent); err != nil {
 				s.workspaceLog.Warn("Failed to update agent after accepted launch", "error", err)
 			}
-		} else if s.deleteWonAfterLanding(ctx, agent.ID) {
+		} else if deleteWon || s.deleteWonAfterLanding(ctx, agent.ID) {
 			// A delete that won after the broker run landed answers 409,
 			// as the synchronous create does (ptone/scion#3099,
 			// ptone/scion#3518), with the outcome of the compensating
@@ -639,9 +667,6 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 				"agent_id", agent.ID)
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
-		} else if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-			// Update agent config and status from broker response
-			s.workspaceLog.Warn("Failed to update agent status after dispatch", "error", err)
 		}
 
 		// The dispatch's warnings (for example a failed delete-won check
