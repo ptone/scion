@@ -558,37 +558,14 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			RuntimeError(w, "No dispatcher available")
 			return
 		}
-		// Re-reserve broker and project capacity before dispatching
-		// (ptone/scion#2028): if finalize arrives after stalePreDispatchGrace
-		// expired (or for a ProvisionOnly agent), the create-time reservation
-		// may have been released or skipped.
-		brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
-		if err != nil {
-			writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
-			return
-		}
-		projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
-		if err != nil {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-			s.rollbackBrokerQuota(rctx, agent, brokerReserved)
-			cancel()
-			writeQuotaReserveError(w, store.LimitMaxAgentsPerProject, err)
-			return
-		}
-		keepFinalizeQuotas := false
-		defer func() {
-			if keepFinalizeQuotas {
-				return
-			}
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-			defer cancel()
-			s.rollbackBrokerQuota(rctx, agent, brokerReserved)
-			s.rollbackProjectQuota(rctx, agent, projectReserved)
-		}()
 		// From here the launch no longer follows the client
 		// (ptone/scion#1961). The create-and-start runs under a start claim,
 		// which records run intent running; its dispatch is bounded by
-		// syncDispatch, derived from the claim's context.
+		// syncDispatch, derived from the claim's context. Broker and project
+		// capacity are re-reserved inside the start claim (withFinalizeQuota)
+		// so a concurrent finalize or start that hits ErrStartClaimHeld
+		// cannot delete reservations held by the winning launch
+		// (ptone/scion#2028).
 		ctx = detachLaunchFromClient(ctx)
 		// The response waits on that dispatch for up to
 		// syncDispatchTimeout: extend this request's write deadline to
@@ -597,13 +574,18 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 		// The collector carries the outcome of the compensating delete of
 		// a run that landed after a delete won (compensateLandedRun).
 		ctx, dispatchWarns := withDispatchWarnings(ctx)
-		created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
-			err = syncDispatch(ctx, func(dctx context.Context) error {
-				out, err = dispatcher.DispatchAgentCreate(dctx, agent)
-				return err
+		created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (*CreateDispatchResult, error) {
+			return s.withFinalizeQuota(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+				err = syncDispatch(ctx, func(dctx context.Context) error {
+					out, err = dispatcher.DispatchAgentCreate(dctx, agent)
+					return err
+				})
+				return out, err
 			})
-			return out, err
 		})
+		if writeStartQuotaError(w, err) {
+			return
+		}
 		if errors.Is(err, ErrLaunchInvalidPhase) {
 			writeLaunchInvalidPhase(w, err, agent.ID)
 			return
@@ -615,9 +597,6 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if err != nil {
-			if isUnknownDispatchOutcome(err) && !errors.Is(err, store.ErrDeleteInProgress) {
-				keepFinalizeQuotas = true
-			}
 			if ref := deleteClaimedDuringDispatch(err, agent.ID); ref != nil {
 				ref.write(w)
 				return
@@ -653,7 +632,6 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			return
 		}
 
-		keepFinalizeQuotas = true
 		if created.AcceptedLaunch() != nil {
 			// Accepted for asynchronous launch: the row is already
 			// provisioning; merge only the non-status fields.
