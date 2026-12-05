@@ -406,6 +406,7 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	// container reported stopping.
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseRunning) && !idleSuspending {":                              1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseSuspended) {":                                               1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: if state.Phase(agent.Phase) == state.PhaseProvisioning {":                                       2,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: isBrokerQuotaCountedPhase(agent.Phase) && agent.DeletedAt.IsZero() && !deletionActive(agent) {": 1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: agent.Phase == string(state.PhaseCreated) ||":                                                   1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: agent.Phase == string(state.PhaseProvisioning)":                                                 1,
