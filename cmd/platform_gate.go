@@ -164,6 +164,11 @@ var windowsAllowed = map[string]bool{
 	"trigger.github.primary.list":  true,
 	"trigger.github.primary.set":   true,
 	"trigger.github.primary.unset": true,
+	// Jira trigger source status and settings (ptone/scion#10055): pure Hub API
+	// calls, no local writes.
+	"trigger.jira":          true,
+	"trigger.jira.status":   true,
+	"trigger.jira.settings": true,
 
 	// Project message policies (ptone/scion#8047): pure Hub API calls and
 	// read-only user input files (--file, --rule-file, --body-file); no local
