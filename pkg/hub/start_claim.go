@@ -1042,13 +1042,30 @@ func (s *Server) publishAgentRow(ctx context.Context, agentID string) {
 // row reads starting.
 func (s *Server) writeStartedStatus(ctx context.Context, agent *store.Agent, clearRemnants bool) error {
 	phase := agent.Phase
-	switch state.Phase(phase) {
-	case "", state.PhaseCreated, state.PhaseProvisioning, state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted, state.PhaseStarting:
-		phase = string(state.PhaseRunning)
+	if agent.ContainerStatus == "created" {
+		// Do not coerce to running when the broker explicitly reported an
+		// unstarted ("created") container (ptone/scion#2028).
+		if state.Phase(phase) != state.PhaseProvisioning {
+			phase = string(state.PhaseCreated)
+		}
+	} else {
+		switch state.Phase(phase) {
+		case "", state.PhaseCreated, state.PhaseProvisioning, state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted, state.PhaseStarting:
+			phase = string(state.PhaseRunning)
+		}
 	}
 	// StartWrite: a finalizing delete holds the row even with its lease
 	// expired, so a start that landed after it does not paint it running.
-	upd := store.AgentStatusUpdate{Phase: phase, ClearExit: true, ClearTerminalRemnants: clearRemnants, StartWrite: true}
+	// When the broker explicitly reported ContainerStatus="created", set
+	// Restore=true so the pre-running monotonicity guard allows rewinding
+	// beginStartDispatch's PhaseStarting back to created/provisioning.
+	upd := store.AgentStatusUpdate{
+		Phase:                 phase,
+		ClearExit:             true,
+		ClearTerminalRemnants: clearRemnants,
+		StartWrite:            true,
+		Restore:               agent.ContainerStatus == "created",
+	}
 	if agent.ContainerStatus != "" {
 		upd.ContainerStatus = agent.ContainerStatus
 	}

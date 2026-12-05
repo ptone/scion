@@ -1162,6 +1162,11 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 
 	switch action {
 	case api.AgentActionStart:
+		if dispatcher == nil || agent.RuntimeBrokerID == "" {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+				"cannot start agent: no runtime broker available", nil)
+			return
+		}
 		newPhase = string(state.PhaseRunning)
 		if dispatcher != nil && agent.RuntimeBrokerID != "" {
 			// Resume the harness session when the agent was suspended. An
@@ -1231,7 +1236,9 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			// (ptone/scion#2014), rolls back the phase and a reservation it
 			// made when the start fails (ptone/scion#1978), and writes the
 			// started status while the claim is held.
-			startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)
+			startFromRest = !isBrokerQuotaCountedPhase(agent.Phase) ||
+				agent.Phase == string(state.PhaseCreated) ||
+				agent.Phase == string(state.PhaseProvisioning)
 			dispatchErr = s.startAgentCore(ctx, agent, StartOpts{Kind: store.StartClaimUser, Resume: resume, SyncDispatchBound: true,
 				BudgetChecked: true, AcceptAsyncLaunch: startReq.AcceptAsyncLaunch, OnLaunchAccepted: onLaunchAccepted})
 			if dispatchErr == nil && launchAccepted {
@@ -1342,6 +1349,11 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		writeJSON(w, http.StatusOK, agentLifecycleResponse{Agent: &respAgent, Warnings: dispatchWarns.Warnings()})
 		return
 	case api.AgentActionRestart:
+		if dispatcher == nil || agent.RuntimeBrokerID == "" {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+				"cannot restart agent: no runtime broker available", nil)
+			return
+		}
 		newPhase = string(state.PhaseRunning)
 		hasBroker := dispatcher != nil && agent.RuntimeBrokerID != ""
 		// The optional body's AcceptAsyncLaunch opts the start leg in to

@@ -1836,7 +1836,11 @@ func (s *Server) handleExistingAgent(
 				answered = true
 				return nil
 			}
-			if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {
+			if existingAgent.ContainerStatus == "created" {
+				if existingAgent.Phase != string(state.PhaseProvisioning) {
+					existingAgent.Phase = string(state.PhaseCreated)
+				}
+			} else if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)
 			}
 			if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
@@ -2002,7 +2006,13 @@ func (s *Server) handleExistingAgent(
 					answered = true
 					return nil
 				}
-				existingAgent.Phase = string(state.PhaseRunning)
+				if existingAgent.ContainerStatus == "created" {
+					if existingAgent.Phase != string(state.PhaseProvisioning) {
+						existingAgent.Phase = string(state.PhaseCreated)
+					}
+				} else {
+					existingAgent.Phase = string(state.PhaseRunning)
+				}
 				if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
 					afterErr = err
 				}
@@ -2342,8 +2352,14 @@ func (s *Server) handleExistingAgent(
 				answered = true
 				return nil
 			}
-			// If the broker didn't set a running phase, default to running.
-			if existingAgent.Phase == string(state.PhaseCreated) ||
+			// If the broker didn't set a running phase, default to running
+			// unless the broker explicitly reported an unstarted ("created")
+			// container (ptone/scion#2028).
+			if existingAgent.ContainerStatus == "created" {
+				if existingAgent.Phase != string(state.PhaseProvisioning) {
+					existingAgent.Phase = string(state.PhaseCreated)
+				}
+			} else if existingAgent.Phase == string(state.PhaseCreated) ||
 				existingAgent.Phase == string(state.PhaseProvisioning) ||
 				existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)
