@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,6 +48,8 @@ type stalePreDispatchDispatcher struct {
 	returnStatus     string
 	returnPhase      string
 	onStart          func(ctx context.Context, agent *store.Agent)
+	onCreate         func(ctx context.Context, agent *store.Agent)
+	onFinalizeEnv    func(ctx context.Context, agent *store.Agent)
 }
 
 func (d *stalePreDispatchDispatcher) DispatchAgentProvision(_ context.Context, _ *store.Agent) error {
@@ -54,8 +57,11 @@ func (d *stalePreDispatchDispatcher) DispatchAgentProvision(_ context.Context, _
 	return nil
 }
 
-func (d *stalePreDispatchDispatcher) DispatchAgentCreate(_ context.Context, agent *store.Agent) (*CreateDispatchResult, error) {
+func (d *stalePreDispatchDispatcher) DispatchAgentCreate(ctx context.Context, agent *store.Agent) (*CreateDispatchResult, error) {
 	d.createCalls.Add(1)
+	if d.onCreate != nil {
+		d.onCreate(ctx, agent)
+	}
 	if d.createErr != nil {
 		return nil, d.createErr
 	}
@@ -87,8 +93,11 @@ func (d *stalePreDispatchDispatcher) DispatchAgentStart(ctx context.Context, age
 	return nil
 }
 
-func (d *stalePreDispatchDispatcher) DispatchFinalizeEnv(_ context.Context, agent *store.Agent, _ map[string]string) (*CreateDispatchResult, error) {
+func (d *stalePreDispatchDispatcher) DispatchFinalizeEnv(ctx context.Context, agent *store.Agent, _ map[string]string) (*CreateDispatchResult, error) {
 	d.finalizeEnvCalls.Add(1)
+	if d.onFinalizeEnv != nil {
+		d.onFinalizeEnv(ctx, agent)
+	}
 	if d.finalizeEnvErr != nil {
 		return nil, d.finalizeEnvErr
 	}
@@ -558,4 +567,308 @@ func TestStalePreDispatchQuota_WriteStartedStatusGuardsCreatedContainer(t *testi
 	got, err := s.GetAgent(ctx, ag.ID)
 	require.NoError(t, err)
 	assert.Equal(t, string(state.PhaseCreated), got.Phase, "ContainerStatus=created must not be coerced to running by writeStartedStatus")
+}
+
+// TestStalePreDispatchQuota_ConcurrentFinalizeEnv_PreservesQuotaAndEnforcesCap
+// verifies ptone/scion#2028 security fix: two concurrent POST .../env requests
+// on a ProvisionOnly agent (no initial reservation) serialize on the start
+// claim, and the losing 409 request must NOT delete the broker or project
+// reservations held by the winning launch.
+func TestStalePreDispatchQuota_ConcurrentFinalizeEnv_PreservesQuotaAndEnforcesCap(t *testing.T) {
+	ctx := context.Background()
+	inDispatch := make(chan struct{}, 1)
+	releaseDispatch := make(chan struct{})
+	disp := &stalePreDispatchDispatcher{
+		onFinalizeEnv: func(_ context.Context, _ *store.Agent) {
+			select {
+			case inDispatch <- struct{}{}:
+			default:
+			}
+			<-releaseDispatch
+		},
+	}
+	srv, s, project := setupCreateAgentServer(t, disp)
+	srv.SetDispatcher(disp)
+	setBrokerAgentCeiling(t, s, 1)
+	setProjectAgentCeiling(t, s, 1)
+	broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+	require.NoError(t, err)
+
+	ag := newQuotaTestAgent(t, s, broker, project, "conc-env", state.PhaseCreated)
+	_, err = s.SetRunIntent(ctx, ag.ID, store.RunIntentStopped)
+	require.NoError(t, err)
+	require.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+	require.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+
+	envPath := "/api/v1/projects/" + project.ID + "/agents/" + ag.ID + "/env"
+	body := map[string]any{"env": map[string]string{"FOO": "bar"}}
+
+	var wg sync.WaitGroup
+	var winnerCode int
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rec := doRequest(t, srv, http.MethodPost, envPath, body)
+		winnerCode = rec.Code
+	}()
+
+	select {
+	case <-inDispatch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for winning finalize-env to enter dispatch")
+	}
+
+	// Second concurrent finalize-env must hit 409 (start claim held) and MUST
+	// NOT roll back the reservations held by the winning launch.
+	loserRec := doRequest(t, srv, http.MethodPost, envPath, body)
+	require.Equal(t, http.StatusConflict, loserRec.Code, loserRec.Body.String())
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID), "losing 409 finalize-env must not delete winner's broker reservation")
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID), "losing 409 finalize-env must not delete winner's project reservation")
+
+	close(releaseDispatch)
+	wg.Wait()
+
+	require.Equal(t, http.StatusOK, winnerCode)
+	assert.Equal(t, int32(1), disp.finalizeEnvCalls.Load())
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID), "running agent must retain broker reservation")
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID), "running agent must retain project reservation")
+
+	// Cap=1 must hold: a second agent cannot start on this broker/project.
+	other := newQuotaTestAgent(t, s, broker, project, "conc-env-other", state.PhaseStopped)
+	capRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+other.ID+"/start", nil)
+	assertBrokerQuotaExceeded(t, capRec)
+}
+
+// TestStalePreDispatchQuota_ConcurrentFinalizeEnvAndStart_PreservesQuotaAndEnforcesCap
+// verifies both race directions between POST .../env and POST .../start on a
+// ProvisionOnly agent: whichever loses with 409 must not delete the winner's
+// reservations, and the cap must remain enforced.
+func TestStalePreDispatchQuota_ConcurrentFinalizeEnvAndStart_PreservesQuotaAndEnforcesCap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		winner    string // "env" or "start"
+		loserPath func(projectID, agentID string) string
+		loserBody any
+	}{
+		{
+			name:   "finalize_wins_start_loses",
+			winner: "env",
+			loserPath: func(_, agentID string) string {
+				return "/api/v1/agents/" + agentID + "/start"
+			},
+		},
+		{
+			name:   "start_wins_finalize_loses",
+			winner: "start",
+			loserPath: func(projectID, agentID string) string {
+				return "/api/v1/projects/" + projectID + "/agents/" + agentID + "/env"
+			},
+			loserBody: map[string]any{"env": map[string]string{"FOO": "bar"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			inDispatch := make(chan struct{}, 1)
+			releaseDispatch := make(chan struct{})
+			block := func(_ context.Context, _ *store.Agent) {
+				select {
+				case inDispatch <- struct{}{}:
+				default:
+				}
+				<-releaseDispatch
+			}
+			disp := &stalePreDispatchDispatcher{}
+			if tc.winner == "env" {
+				disp.onFinalizeEnv = block
+			} else {
+				disp.onStart = block
+			}
+			srv, s, project := setupCreateAgentServer(t, disp)
+			srv.SetDispatcher(disp)
+			setBrokerAgentCeiling(t, s, 1)
+			setProjectAgentCeiling(t, s, 1)
+			broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+			require.NoError(t, err)
+
+			ag := newQuotaTestAgent(t, s, broker, project, "conc-"+tc.winner, state.PhaseCreated)
+			_, err = s.SetRunIntent(ctx, ag.ID, store.RunIntentStopped)
+			require.NoError(t, err)
+
+			var wg sync.WaitGroup
+			var winnerCode int
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if tc.winner == "env" {
+					rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents/"+ag.ID+"/env", map[string]any{"env": map[string]string{"FOO": "bar"}})
+					winnerCode = rec.Code
+				} else {
+					rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+					winnerCode = rec.Code
+				}
+			}()
+
+			select {
+			case <-inDispatch:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for %s to enter dispatch", tc.winner)
+			}
+
+			loserRec := doRequest(t, srv, http.MethodPost, tc.loserPath(project.ID, ag.ID), tc.loserBody)
+			require.Equal(t, http.StatusConflict, loserRec.Code, loserRec.Body.String())
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID), "losing 409 request must not delete winner's broker reservation")
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID), "losing 409 request must not delete winner's project reservation")
+
+			close(releaseDispatch)
+			wg.Wait()
+
+			require.Equal(t, http.StatusOK, winnerCode)
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+			assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+
+			other := newQuotaTestAgent(t, s, broker, project, "conc-other-"+tc.winner, state.PhaseStopped)
+			capRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+other.ID+"/start", nil)
+			assertBrokerQuotaExceeded(t, capRec)
+		})
+	}
+}
+
+// TestStalePreDispatchQuota_ConcurrentWorkspaceFinalize_PreservesQuotaAndEnforcesCap
+// verifies two concurrent POST .../workspace/sync-to/finalize requests on a
+// stale provisioning agent serialize on the start claim and the losing 409
+// request does not delete the winning launch's broker or project reservations.
+func TestStalePreDispatchQuota_ConcurrentWorkspaceFinalize_PreservesQuotaAndEnforcesCap(t *testing.T) {
+	ctx := context.Background()
+	inDispatch := make(chan struct{}, 1)
+	releaseDispatch := make(chan struct{})
+	disp := &stalePreDispatchDispatcher{
+		onCreate: func(_ context.Context, _ *store.Agent) {
+			select {
+			case inDispatch <- struct{}{}:
+			default:
+			}
+			<-releaseDispatch
+		},
+	}
+	srv, s, project := setupCreateAgentServer(t, disp)
+	srv.SetDispatcher(disp)
+	srv.SetStorage(newMockStorage("local"))
+	setBrokerAgentCeiling(t, s, 1)
+	setProjectAgentCeiling(t, s, 1)
+	broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+	require.NoError(t, err)
+
+	ag := newQuotaTestAgent(t, s, broker, project, "conc-ws", state.PhaseProvisioning)
+	wsPath := "/api/v1/agents/" + ag.ID + "/workspace/sync-to/finalize"
+	body := map[string]any{"manifest": map[string]any{"files": []any{}}}
+
+	var wg sync.WaitGroup
+	var winnerCode int
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rec := doRequest(t, srv, http.MethodPost, wsPath, body)
+		winnerCode = rec.Code
+	}()
+
+	select {
+	case <-inDispatch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for winning workspace finalize to enter dispatch")
+	}
+
+	loserRec := doRequest(t, srv, http.MethodPost, wsPath, body)
+	require.Equal(t, http.StatusConflict, loserRec.Code, loserRec.Body.String())
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID), "losing 409 workspace finalize must not delete winner's broker reservation")
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID), "losing 409 workspace finalize must not delete winner's project reservation")
+
+	close(releaseDispatch)
+	wg.Wait()
+
+	require.Equal(t, http.StatusOK, winnerCode)
+	assert.Equal(t, int32(1), disp.createCalls.Load())
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+
+	other := newQuotaTestAgent(t, s, broker, project, "conc-ws-other", state.PhaseStopped)
+	capRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+other.ID+"/start", nil)
+	assertBrokerQuotaExceeded(t, capRec)
+}
+
+// TestStalePreDispatchQuota_HandleExistingAgent_GuardsCreatedContainerAndRestoresPhase
+// verifies that POST /api/v1/agents on an existing created, stopped, or
+// suspended agent does NOT coerce ContainerStatus="created" to PhaseRunning
+// AND passes Restore=true in persistDispatchedStatus so UpdateAgentStatus
+// rewinds PhaseStarting back to PhaseCreated rather than stranding the agent
+// in PhaseStarting holding quota indefinitely (kills mutant m15 and missing
+// Restore in persistDispatchedStatus).
+func TestStalePreDispatchQuota_HandleExistingAgent_GuardsCreatedContainerAndRestoresPhase(t *testing.T) {
+	for _, startPhase := range []state.Phase{state.PhaseCreated, state.PhaseStopped, state.PhaseSuspended} {
+		t.Run(string(startPhase), func(t *testing.T) {
+			ctx := context.Background()
+			disp := &stalePreDispatchDispatcher{
+				returnStatus: "created",
+				returnPhase:  string(state.PhaseCreated),
+			}
+			srv, s, project := setupCreateAgentServer(t, disp)
+			srv.SetDispatcher(disp)
+			broker, err := s.GetRuntimeBroker(ctx, project.DefaultRuntimeBrokerID)
+			require.NoError(t, err)
+
+			ag := newQuotaTestAgent(t, s, broker, project, "exist-"+string(startPhase), startPhase)
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name:      ag.Slug,
+				ProjectID: project.ID,
+				Resume:    startPhase != state.PhaseCreated,
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			got, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseCreated), got.Phase, "handleExistingAgent must rewind PhaseStarting to PhaseCreated (not leave PhaseStarting or coerce to PhaseRunning)")
+			assert.Equal(t, "created", got.ContainerStatus)
+		})
+	}
+}
+
+// TestStalePreDispatchQuota_LifecycleFallback_GuardsCreatedContainerOnErrStartedStatusWrite
+// verifies that when writeStartedStatus fails transiently (errStartedStatusWrite)
+// on a broker response with ContainerStatus="created", handleAgentLifecycle's
+// fallback UpdateAgentStatus preserves PhaseCreated with Restore=true instead
+// of coercing to PhaseRunning or stranding in PhaseStarting.
+func TestStalePreDispatchQuota_LifecycleFallback_GuardsCreatedContainerOnErrStartedStatusWrite(t *testing.T) {
+	ctx := context.Background()
+	disp := &stalePreDispatchDispatcher{
+		returnStatus: "created",
+		returnPhase:  string(state.PhaseCreated),
+	}
+	srv, s := testServer(t)
+	srv.SetDispatcher(disp)
+	broker, project := newQuotaTestBrokerAndProject(t, s, "fallback-created")
+	ag := newQuotaTestAgent(t, s, broker, project, "fallback-created", state.PhaseStopped)
+
+	var failedOnce atomic.Bool
+	hook, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnUpdateAgentStatus: func(c context.Context, id string, upd store.AgentStatusUpdate) error {
+				if id == ag.ID && upd.Phase == string(state.PhaseCreated) && upd.StartWrite && failedOnce.CompareAndSwap(false, true) {
+					return errors.New("transient status write failure")
+				}
+				return inner.UpdateAgentStatus(c, id, upd)
+			},
+		}
+	})
+	_ = hook
+	fault.Arm()
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.True(t, failedOnce.Load(), "fault must have triggered errStartedStatusWrite fallback")
+
+	got, err := s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseCreated), got.Phase, "errStartedStatusWrite fallback must preserve PhaseCreated with Restore=true")
+	assert.Equal(t, "created", got.ContainerStatus)
 }
