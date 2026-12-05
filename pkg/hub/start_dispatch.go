@@ -175,7 +175,13 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		reserved:          reserved,
 		projectReserved:   projectReserved,
 	}
-	if !isBrokerQuotaCountedPhase(agent.Phase) {
+	// Pre-dispatch phases (created, provisioning) are excluded from quota
+	// counting once stale or ProvisionOnly (ptone/scion#2028), so starting
+	// from them also writes PhaseStarting before dispatch — protecting the
+	// slot across reconcile and restoring the prior phase on rollback.
+	if !isBrokerQuotaCountedPhase(agent.Phase) ||
+		agent.Phase == string(state.PhaseCreated) ||
+		agent.Phase == string(state.PhaseProvisioning) {
 		if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 			Phase:   string(state.PhaseStarting),
 			IfPhase: agent.Phase,

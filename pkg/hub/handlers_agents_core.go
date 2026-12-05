@@ -3335,14 +3335,20 @@ func (s *Server) createAgentInProject(
 	// If step 2 fails we must roll back step 1's reservation ourselves: we
 	// have not reached store.CreateAgent yet, so its failure-path Release
 	// below never runs for this response.
-	if runtimeBrokerID != "" {
-		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+	// ProvisionOnly creates commit Phase=created with RunIntent=stopped and
+	// launch no container; skip broker/project quota reservation here
+	// (ptone/scion#2028). Subsequent start or finalize paths reserve capacity
+	// before dispatching.
+	if !req.ProvisionOnly {
+		if runtimeBrokerID != "" {
+			if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+				return
+			}
+		}
+		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
+			s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
 			return
 		}
-	}
-	if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
-		s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
-		return
 	}
 
 	// The agent row, identity keys, delegation edge (with the frozen
@@ -4704,6 +4710,34 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
+	// Re-reserve broker and project capacity before dispatching (ptone/scion#2028):
+	// if this finalize arrives after stalePreDispatchGrace expired (or for a
+	// ProvisionOnly agent), the create-time reservation may have been released
+	// or skipped. CheckAndReserve is idempotent when the reservation is still held.
+	brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
+	if err != nil {
+		writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
+		return
+	}
+	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
+	if err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+		cancel()
+		writeQuotaReserveError(w, store.LimitMaxAgentsPerProject, err)
+		return
+	}
+	keepFinalizeQuotas := false
+	defer func() {
+		if keepFinalizeQuotas {
+			return
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+		defer cancel()
+		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+		s.rollbackProjectQuota(rctx, agent, projectReserved)
+	}()
+
 	// From here the launch no longer follows the client (ptone/scion#1961):
 	// the CLI creates with GatherEnv, so this submit is often where the
 	// launch actually runs. The dispatch is bounded by syncDispatch.
@@ -4736,6 +4770,7 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		// start-claim reaper (the finalize never deletes the row) and say
 		// the outcome is unknown, not that the finalize failed
 		// (ptone/scion#4817).
+		keepFinalizeQuotas = true
 		s.keepUnknownOutcomeStart(ctx, w, agent, createStageEnvFinalize, err, "", false, dispatchWarns.Warnings())
 		return
 	}
@@ -4794,6 +4829,7 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
+	keepFinalizeQuotas = true
 	var warnings []string
 	if finalized.AcceptedLaunch() != nil {
 		// Accepted for asynchronous launch: the launch reports move the
@@ -4811,8 +4847,11 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
 		}
-		// Update agent phase from broker response
-		if agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated) {
+		// Update agent phase from broker response; do not coerce to running
+		// when the broker explicitly reported an unstarted ("created")
+		// container (ptone/scion#2028).
+		if (agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated)) &&
+			agent.ContainerStatus != "created" {
 			agent.Phase = string(state.PhaseRunning)
 		}
 		if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {

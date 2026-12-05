@@ -43,12 +43,64 @@ func BrokerQuotaCountedPhase(phase string) bool {
 // Runtime Broker. Agents under a trajectory capture custody hold
 // (IsUnderCaptureHold) are logically being deleted and do not hold capacity,
 // even if ContainerStopFailed left Phase="stopping"/"running"
-// (ptone/scion#10610).
+// (ptone/scion#10610). ProvisionOnly agents intentionally at rest
+// (Phase="created", RunIntent="stopped", no active start claim or launch) do
+// not hold capacity (ptone/scion#2028).
+//
+// For age-aware pre-dispatch staleness checks, call AgentHoldsBrokerCapacityAt.
 func AgentHoldsBrokerCapacity(a *Agent) bool {
+	return AgentHoldsBrokerCapacityAt(a, time.Time{}, 0)
+}
+
+// AgentHoldsBrokerCapacityAt reports whether a holds broker/project capacity
+// at time now with pre-dispatch grace window preDispatchGrace
+// (ptone/scion#2028).
+//
+//   - Pre-dispatch rows (created, provisioning) hold capacity only while
+//     actively in flight: they have a non-stop start claim (StartClaimID != ""
+//     && StartClaimKind != StartClaimStop), an active async launch
+//     (LaunchState == LaunchStateActive), or — unless intentionally at rest as
+//     ProvisionOnly (Phase == created && RunIntent == RunIntentStopped) —
+//     when preDispatchGrace <= 0 || now.IsZero() ||
+//     now.UTC().Sub(a.Created.UTC()) < preDispatchGrace.
+//   - Legacy never-started running rows (Phase == running,
+//     ContainerStatus == "created", LastSeen.IsZero(), no non-stop start
+//     claim, no active launch) cease to hold capacity once
+//     preDispatchGrace > 0 && !now.IsZero() &&
+//     now.UTC().Sub(a.Created.UTC()) >= preDispatchGrace.
+func AgentHoldsBrokerCapacityAt(a *Agent, now time.Time, preDispatchGrace time.Duration) bool {
 	if a == nil || a.IsUnderCaptureHold() {
 		return false
 	}
-	return BrokerQuotaCountedPhase(a.Phase) || a.ContainerStatus == ContainerStatusStopQueued
+	if a.ContainerStatus == ContainerStatusStopQueued {
+		return true
+	}
+	if !BrokerQuotaCountedPhase(a.Phase) {
+		return false
+	}
+	hasLiveDispatch := (a.StartClaimID != "" && a.StartClaimKind != StartClaimStop) ||
+		a.LaunchState == LaunchStateActive
+	switch state.Phase(a.Phase) {
+	case state.PhaseCreated, state.PhaseProvisioning:
+		if hasLiveDispatch {
+			return true
+		}
+		if state.Phase(a.Phase) == state.PhaseCreated && a.RunIntent == RunIntentStopped {
+			return false
+		}
+		if preDispatchGrace > 0 && !now.IsZero() {
+			return now.UTC().Sub(a.Created.UTC()) < preDispatchGrace
+		}
+		return true
+	case state.PhaseRunning:
+		if !hasLiveDispatch && a.ContainerStatus == "created" && a.LastSeen.IsZero() &&
+			preDispatchGrace > 0 && !now.IsZero() && now.UTC().Sub(a.Created.UTC()) >= preDispatchGrace {
+			return false
+		}
+		return true
+	default:
+		return true
+	}
 }
 
 // QueuedStopStillIntended reports whether a's queued stop is still what the
@@ -77,10 +129,18 @@ type AgentReleaseCond struct {
 	// time).
 	QueuedStopIntent      bool
 	QueuedStopRunIntentAt *time.Time
-	// NotCounted requires !AgentHoldsBrokerCapacity on the stored row. Only
-	// for callers whose read of the row is current; a caller that acts on a
-	// phase observed before it is written must not set it.
+	// NotCounted requires !AgentHoldsBrokerCapacityAt on the stored row
+	// (using PreDispatchGrace and Now, or the store clock when Now is zero).
+	// Only for callers whose read of the row is current; a caller that acts
+	// on a phase observed before it is written must not set it.
 	NotCounted bool
+	// PreDispatchGrace is the grace window passed to
+	// AgentHoldsBrokerCapacityAt when NotCounted is set. Zero disables
+	// age-based pre-dispatch staleness.
+	PreDispatchGrace time.Duration
+	// Now is the reference timestamp for PreDispatchGrace evaluation. When
+	// zero in ReleaseReservationIfAgent, the store supplies its own clock.
+	Now time.Time
 	// ReservationID, when set, limits the release to that active row: a
 	// caller acting on a reservation it read never releases a newer one.
 	ReservationID string
@@ -88,6 +148,11 @@ type AgentReleaseCond struct {
 
 // Holds reports whether c holds for the agent row a.
 func (c AgentReleaseCond) Holds(a *Agent) bool {
+	return c.HoldsAt(a, c.Now)
+}
+
+// HoldsAt reports whether c holds for the agent row a at timestamp now.
+func (c AgentReleaseCond) HoldsAt(a *Agent, now time.Time) bool {
 	if a.RunID != c.ExpectedRunID {
 		return false
 	}
@@ -97,7 +162,7 @@ func (c AgentReleaseCond) Holds(a *Agent) bool {
 	if c.QueuedStopIntent && (!QueuedStopStillIntended(a) || !sameOptionalTime(a.RunIntentAt, c.QueuedStopRunIntentAt)) {
 		return false
 	}
-	if c.NotCounted && AgentHoldsBrokerCapacity(a) {
+	if c.NotCounted && AgentHoldsBrokerCapacityAt(a, now, c.PreDispatchGrace) {
 		return false
 	}
 	return true

@@ -558,6 +558,33 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			RuntimeError(w, "No dispatcher available")
 			return
 		}
+		// Re-reserve broker and project capacity before dispatching
+		// (ptone/scion#2028): if finalize arrives after stalePreDispatchGrace
+		// expired (or for a ProvisionOnly agent), the create-time reservation
+		// may have been released or skipped.
+		brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
+		if err != nil {
+			writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
+			return
+		}
+		projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
+		if err != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+			cancel()
+			writeQuotaReserveError(w, store.LimitMaxAgentsPerProject, err)
+			return
+		}
+		keepFinalizeQuotas := false
+		defer func() {
+			if keepFinalizeQuotas {
+				return
+			}
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			defer cancel()
+			s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+			s.rollbackProjectQuota(rctx, agent, projectReserved)
+		}()
 		// From here the launch no longer follows the client
 		// (ptone/scion#1961). The create-and-start runs under a start claim,
 		// which records run intent running; its dispatch is bounded by
@@ -588,6 +615,9 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if err != nil {
+			if isUnknownDispatchOutcome(err) && !errors.Is(err, store.ErrDeleteInProgress) {
+				keepFinalizeQuotas = true
+			}
 			if ref := deleteClaimedDuringDispatch(err, agent.ID); ref != nil {
 				ref.write(w)
 				return
@@ -623,6 +653,7 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			return
 		}
 
+		keepFinalizeQuotas = true
 		if created.AcceptedLaunch() != nil {
 			// Accepted for asynchronous launch: the row is already
 			// provisioning; merge only the non-status fields.
