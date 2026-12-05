@@ -1555,6 +1555,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/export":                             {"id": f.project},
 		"/api/v1/projects/{id}/export-inventory":                   {"id": f.project},
 		"/api/v1/projects/{id}/import-checklist":                   {"id": f.project},
+		"/api/v1/projects/{id}/app":                                {"id": f.project},
 		"/api/v1/projects/{id}/discover-templates":                 {"id": f.project},
 		"/api/v1/projects/{id}/import-templates":                   {"id": f.project},
 		"/api/v1/projects/{id}/discover-harness-configs":           {"id": f.project},
