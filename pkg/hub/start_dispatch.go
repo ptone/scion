@@ -300,10 +300,20 @@ func (d *startDispatch) reassertReservation(ctx context.Context) {
 }
 
 // wroteStarting reports whether beginStartDispatch attempted the
-// PhaseStarting write (the agent's phase was uncounted). The write may have
-// been dropped by the store's delete guard; see the contract, item 2.
+// PhaseStarting write (the agent's phase was uncounted or pre-dispatch). The
+// write may have been dropped by the store's delete guard; see the contract,
+// item 2.
 func (d *startDispatch) wroteStarting() bool {
 	return d != nil && d.marked
+}
+
+// asyncStartEligible reports whether this start began from a resting phase
+// eligible for asynchronous launch opt-in under design D-b (stopped,
+// suspended, error, or halted). Pre-dispatch phases (created, provisioning)
+// write PhaseStarting for quota/rollback protection (ptone/scion#2028) but
+// their first start remains synchronous.
+func (d *startDispatch) asyncStartEligible() bool {
+	return d != nil && d.marked && !isBrokerQuotaCountedPhase(d.priorPhase)
 }
 
 // restingPhase returns the effective resting phase recorded when the

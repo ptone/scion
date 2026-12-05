@@ -602,7 +602,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		// the registry is read only when the rest holds.
 		od, hasOptions := dispatcher.(startOptionsDispatcher)
 		async := opts.AcceptAsyncLaunch && hasOptions &&
-			(sd.wroteStarting() || opts.Kind == store.StartClaimRestart) &&
+			(sd.asyncStartEligible() || opts.Kind == store.StartClaimRestart) &&
 			s.asyncStartAllowed()
 		var res *StartDispatchResult
 		wakeForMessage := opts.Kind == store.StartClaimWake
@@ -1100,7 +1100,10 @@ var errStartRunNotBegun = errors.New("start not sent: its run could not be begun
 
 // startQuotaError is a start refused because the broker or project agent
 // limit is full (or the capacity check failed); nothing was dispatched.
-type startQuotaError struct{ err error }
+type startQuotaError struct {
+	limit string
+	err   error
+}
 
 func (e *startQuotaError) Error() string { return "start refused by capacity: " + e.err.Error() }
 func (e *startQuotaError) Unwrap() error { return e.err }
@@ -1132,7 +1135,11 @@ func writeStartQuotaError(w http.ResponseWriter, err error) bool {
 	if !errors.As(err, &qe) {
 		return false
 	}
-	writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
+	limit := qe.limit
+	if limit == "" {
+		limit = store.LimitMaxAgentsPerBroker
+	}
+	writeQuotaReserveError(w, limit, err)
 	return true
 }
 
@@ -1313,6 +1320,44 @@ func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, dispa
 		return err == nil && created.AcceptedLaunch() != nil, err
 	})
 	return created, err
+}
+
+// withFinalizeQuota reserves broker and project capacity for a late finalize
+// (submitAgentEnv or handleWorkspaceSyncToFinalize) while the caller holds
+// the agent's start claim (inside createUnderClaim), runs dispatch, and rolls
+// back any newly created reservations on a definite failure. Running inside
+// the start claim ensures a racing finalize or start that hits
+// ErrStartClaimHeld cannot delete reservations held by the winning launch
+// (ptone/scion#2028). Reservations are kept on success, unknown dispatch
+// outcomes, ErrStartClaimHeld, and ErrLaunchInvalidPhase.
+func (s *Server) withFinalizeQuota(
+	ctx context.Context,
+	agent *store.Agent,
+	dispatch func(context.Context) (*CreateDispatchResult, error),
+) (*CreateDispatchResult, error) {
+	brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
+	if err != nil {
+		return nil, &startQuotaError{limit: store.LimitMaxAgentsPerBroker, err: err}
+	}
+	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
+	if err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+		cancel()
+		return nil, &startQuotaError{limit: store.LimitMaxAgentsPerProject, err: err}
+	}
+	out, err := dispatch(ctx)
+	var claimHeld *store.ClaimHeldError
+	if err != nil &&
+		(!isUnknownDispatchOutcome(err) || errors.Is(err, store.ErrDeleteInProgress)) &&
+		!errors.As(err, &claimHeld) &&
+		!errors.Is(err, ErrLaunchInvalidPhase) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
+		s.rollbackProjectQuota(rctx, agent, projectReserved)
+		cancel()
+	}
+	return out, err
 }
 
 // releaseSupersededClaim releases claimID, the start claim an agent held

@@ -2323,12 +2323,10 @@ func (s *Server) handleExistingAgent(
 			existingAgent.AppliedConfig.Attach = req.Attach
 		}
 
-		// No quota re-reserve here (ptone/scion#1963): created/provisioning is
-		// a counted phase (isBrokerQuotaCountedPhase), so this agent already
-		// holds the reservation createAgentInProject took at CreateAgent time
-		// — it was never released. Re-reserving would be a no-op anyway
-		// (CheckAndReserve is idempotent per resource) but the point is this
-		// path never lost its slot to begin with.
+		// Capacity reservation happens inside startAgentCore -> beginStartDispatch
+		// (idempotent if a create-time reservation is still active, or re-reserves
+		// when a ProvisionOnly or stale pre-dispatch row has no active
+		// reservation; ptone/scion#2028).
 		//
 		// Dispatch start action — DispatchAgentStart applies the broker's
 		// response (status, container info) onto existingAgent in-place.

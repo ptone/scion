@@ -4248,6 +4248,7 @@ func (s *Server) persistDispatchedStatus(ctx context.Context, agent *store.Agent
 		Message:            agent.Message,
 		StartWrite:         true,
 		IfNotTerminalPhase: preserveTerminal,
+		Restore:            agent.ContainerStatus == "created",
 	}
 	if agent.Phase == string(state.PhaseRunning) {
 		su.ClearExit = true
@@ -4710,34 +4711,6 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
-	// Re-reserve broker and project capacity before dispatching (ptone/scion#2028):
-	// if this finalize arrives after stalePreDispatchGrace expired (or for a
-	// ProvisionOnly agent), the create-time reservation may have been released
-	// or skipped. CheckAndReserve is idempotent when the reservation is still held.
-	brokerReserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
-	if err != nil {
-		writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
-		return
-	}
-	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
-	if err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
-		cancel()
-		writeQuotaReserveError(w, store.LimitMaxAgentsPerProject, err)
-		return
-	}
-	keepFinalizeQuotas := false
-	defer func() {
-		if keepFinalizeQuotas {
-			return
-		}
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-		defer cancel()
-		s.rollbackBrokerQuota(rctx, agent, brokerReserved)
-		s.rollbackProjectQuota(rctx, agent, projectReserved)
-	}()
-
 	// From here the launch no longer follows the client (ptone/scion#1961):
 	// the CLI creates with GatherEnv, so this submit is often where the
 	// launch actually runs. The dispatch is bounded by syncDispatch.
@@ -4749,15 +4722,24 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 	ctx, dispatchWarns := withDispatchWarnings(ctx)
 	// The finalize starts the agent: it runs under a start claim, its
 	// dispatch bounded by syncDispatch, derived from the claim's context.
-	// An unknown outcome keeps the agent (keepUnknownOutcomeStart), so the
-	// dispatch keeps the credential it mints on one.
-	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
-		err = syncDispatch(ctx, func(dctx context.Context) error {
-			out, err = dispatcher.DispatchFinalizeEnv(dctx, agent, req.Env)
-			return err
+	// Broker and project capacity are re-reserved inside the start claim
+	// (withFinalizeQuota) so a concurrent finalize or start that hits
+	// ErrStartClaimHeld cannot delete reservations held by the winning
+	// launch (ptone/scion#2028). An unknown outcome keeps the agent
+	// (keepUnknownOutcomeStart), so the dispatch keeps the credential it
+	// mints on one.
+	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (*CreateDispatchResult, error) {
+		return s.withFinalizeQuota(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+			err = syncDispatch(ctx, func(dctx context.Context) error {
+				out, err = dispatcher.DispatchFinalizeEnv(dctx, agent, req.Env)
+				return err
+			})
+			return out, err
 		})
-		return out, err
 	})
+	if writeStartQuotaError(w, err) {
+		return
+	}
 	if errors.Is(err, ErrLaunchInvalidPhase) {
 		writeLaunchInvalidPhase(w, err, agent.ID)
 		return
@@ -4770,7 +4752,6 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		// start-claim reaper (the finalize never deletes the row) and say
 		// the outcome is unknown, not that the finalize failed
 		// (ptone/scion#4817).
-		keepFinalizeQuotas = true
 		s.keepUnknownOutcomeStart(ctx, w, agent, createStageEnvFinalize, err, "", false, dispatchWarns.Warnings())
 		return
 	}
@@ -4829,7 +4810,6 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
-	keepFinalizeQuotas = true
 	var warnings []string
 	if finalized.AcceptedLaunch() != nil {
 		// Accepted for asynchronous launch: the launch reports move the
