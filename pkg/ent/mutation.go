@@ -58086,6 +58086,8 @@ type EnvVarMutation struct {
 	secret         *bool
 	allow_progeny  *bool
 	created_by     *string
+	managed_by     *string
+	app_slug       *string
 	created        *time.Time
 	updated        *time.Time
 	clearedFields  map[string]struct{}
@@ -58584,6 +58586,104 @@ func (m *EnvVarMutation) ResetCreatedBy() {
 	delete(m.clearedFields, envvar.FieldCreatedBy)
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *EnvVarMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *EnvVarMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the EnvVar entity.
+// If the EnvVar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EnvVarMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *EnvVarMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[envvar.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *EnvVarMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[envvar.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *EnvVarMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, envvar.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *EnvVarMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *EnvVarMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the EnvVar entity.
+// If the EnvVar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EnvVarMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *EnvVarMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[envvar.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *EnvVarMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[envvar.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *EnvVarMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, envvar.FieldAppSlug)
+}
+
 // SetCreated sets the "created" field.
 func (m *EnvVarMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -58690,7 +58790,7 @@ func (m *EnvVarMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *EnvVarMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 14)
 	if m.key != nil {
 		fields = append(fields, envvar.FieldKey)
 	}
@@ -58720,6 +58820,12 @@ func (m *EnvVarMutation) Fields() []string {
 	}
 	if m.created_by != nil {
 		fields = append(fields, envvar.FieldCreatedBy)
+	}
+	if m.managed_by != nil {
+		fields = append(fields, envvar.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, envvar.FieldAppSlug)
 	}
 	if m.created != nil {
 		fields = append(fields, envvar.FieldCreated)
@@ -58755,6 +58861,10 @@ func (m *EnvVarMutation) Field(name string) (ent.Value, bool) {
 		return m.AllowProgeny()
 	case envvar.FieldCreatedBy:
 		return m.CreatedBy()
+	case envvar.FieldManagedBy:
+		return m.ManagedBy()
+	case envvar.FieldAppSlug:
+		return m.AppSlug()
 	case envvar.FieldCreated:
 		return m.Created()
 	case envvar.FieldUpdated:
@@ -58788,6 +58898,10 @@ func (m *EnvVarMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldAllowProgeny(ctx)
 	case envvar.FieldCreatedBy:
 		return m.OldCreatedBy(ctx)
+	case envvar.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case envvar.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case envvar.FieldCreated:
 		return m.OldCreated(ctx)
 	case envvar.FieldUpdated:
@@ -58871,6 +58985,20 @@ func (m *EnvVarMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetCreatedBy(v)
 		return nil
+	case envvar.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case envvar.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
+		return nil
 	case envvar.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -58921,6 +59049,12 @@ func (m *EnvVarMutation) ClearedFields() []string {
 	if m.FieldCleared(envvar.FieldCreatedBy) {
 		fields = append(fields, envvar.FieldCreatedBy)
 	}
+	if m.FieldCleared(envvar.FieldManagedBy) {
+		fields = append(fields, envvar.FieldManagedBy)
+	}
+	if m.FieldCleared(envvar.FieldAppSlug) {
+		fields = append(fields, envvar.FieldAppSlug)
+	}
 	return fields
 }
 
@@ -58940,6 +59074,12 @@ func (m *EnvVarMutation) ClearField(name string) error {
 		return nil
 	case envvar.FieldCreatedBy:
 		m.ClearCreatedBy()
+		return nil
+	case envvar.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case envvar.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	}
 	return fmt.Errorf("unknown EnvVar nullable field %s", name)
@@ -58978,6 +59118,12 @@ func (m *EnvVarMutation) ResetField(name string) error {
 		return nil
 	case envvar.FieldCreatedBy:
 		m.ResetCreatedBy()
+		return nil
+	case envvar.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case envvar.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case envvar.FieldCreated:
 		m.ResetCreated()
@@ -65532,6 +65678,8 @@ type HarnessConfigMutation struct {
 	updated_by              *string
 	source_url              *string
 	source_commit           *string
+	managed_by              *string
+	app_slug                *string
 	created                 *time.Time
 	updated                 *time.Time
 	clearedFields           map[string]struct{}
@@ -66693,6 +66841,104 @@ func (m *HarnessConfigMutation) ResetSourceCommit() {
 	delete(m.clearedFields, harnessconfig.FieldSourceCommit)
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *HarnessConfigMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *HarnessConfigMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the HarnessConfig entity.
+// If the HarnessConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HarnessConfigMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *HarnessConfigMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[harnessconfig.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *HarnessConfigMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[harnessconfig.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *HarnessConfigMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, harnessconfig.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *HarnessConfigMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *HarnessConfigMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the HarnessConfig entity.
+// If the HarnessConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HarnessConfigMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *HarnessConfigMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[harnessconfig.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *HarnessConfigMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[harnessconfig.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *HarnessConfigMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, harnessconfig.FieldAppSlug)
+}
+
 // SetCreated sets the "created" field.
 func (m *HarnessConfigMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -66799,7 +67045,7 @@ func (m *HarnessConfigMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *HarnessConfigMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 27)
 	if m.name != nil {
 		fields = append(fields, harnessconfig.FieldName)
 	}
@@ -66869,6 +67115,12 @@ func (m *HarnessConfigMutation) Fields() []string {
 	if m.source_commit != nil {
 		fields = append(fields, harnessconfig.FieldSourceCommit)
 	}
+	if m.managed_by != nil {
+		fields = append(fields, harnessconfig.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, harnessconfig.FieldAppSlug)
+	}
 	if m.created != nil {
 		fields = append(fields, harnessconfig.FieldCreated)
 	}
@@ -66929,6 +67181,10 @@ func (m *HarnessConfigMutation) Field(name string) (ent.Value, bool) {
 		return m.SourceURL()
 	case harnessconfig.FieldSourceCommit:
 		return m.SourceCommit()
+	case harnessconfig.FieldManagedBy:
+		return m.ManagedBy()
+	case harnessconfig.FieldAppSlug:
+		return m.AppSlug()
 	case harnessconfig.FieldCreated:
 		return m.Created()
 	case harnessconfig.FieldUpdated:
@@ -66988,6 +67244,10 @@ func (m *HarnessConfigMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldSourceURL(ctx)
 	case harnessconfig.FieldSourceCommit:
 		return m.OldSourceCommit(ctx)
+	case harnessconfig.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case harnessconfig.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case harnessconfig.FieldCreated:
 		return m.OldCreated(ctx)
 	case harnessconfig.FieldUpdated:
@@ -67162,6 +67422,20 @@ func (m *HarnessConfigMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSourceCommit(v)
 		return nil
+	case harnessconfig.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case harnessconfig.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
+		return nil
 	case harnessconfig.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -67257,6 +67531,12 @@ func (m *HarnessConfigMutation) ClearedFields() []string {
 	if m.FieldCleared(harnessconfig.FieldSourceCommit) {
 		fields = append(fields, harnessconfig.FieldSourceCommit)
 	}
+	if m.FieldCleared(harnessconfig.FieldManagedBy) {
+		fields = append(fields, harnessconfig.FieldManagedBy)
+	}
+	if m.FieldCleared(harnessconfig.FieldAppSlug) {
+		fields = append(fields, harnessconfig.FieldAppSlug)
+	}
 	return fields
 }
 
@@ -67321,6 +67601,12 @@ func (m *HarnessConfigMutation) ClearField(name string) error {
 		return nil
 	case harnessconfig.FieldSourceCommit:
 		m.ClearSourceCommit()
+		return nil
+	case harnessconfig.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case harnessconfig.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	}
 	return fmt.Errorf("unknown HarnessConfig nullable field %s", name)
@@ -67398,6 +67684,12 @@ func (m *HarnessConfigMutation) ResetField(name string) error {
 		return nil
 	case harnessconfig.FieldSourceCommit:
 		m.ResetSourceCommit()
+		return nil
+	case harnessconfig.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case harnessconfig.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case harnessconfig.FieldCreated:
 		m.ResetCreated()
@@ -104354,6 +104646,8 @@ type ProjectPreStartHookMutation struct {
 	status        *projectprestarthook.Status
 	created_by    *string
 	updated_by    *string
+	managed_by    *string
+	app_slug      *string
 	created       *time.Time
 	updated       *time.Time
 	clearedFields map[string]struct{}
@@ -104842,6 +105136,104 @@ func (m *ProjectPreStartHookMutation) ResetUpdatedBy() {
 	delete(m.clearedFields, projectprestarthook.FieldUpdatedBy)
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *ProjectPreStartHookMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *ProjectPreStartHookMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the ProjectPreStartHook entity.
+// If the ProjectPreStartHook object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectPreStartHookMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *ProjectPreStartHookMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[projectprestarthook.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *ProjectPreStartHookMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[projectprestarthook.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *ProjectPreStartHookMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, projectprestarthook.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *ProjectPreStartHookMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *ProjectPreStartHookMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the ProjectPreStartHook entity.
+// If the ProjectPreStartHook object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectPreStartHookMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *ProjectPreStartHookMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[projectprestarthook.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *ProjectPreStartHookMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[projectprestarthook.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *ProjectPreStartHookMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, projectprestarthook.FieldAppSlug)
+}
+
 // SetCreated sets the "created" field.
 func (m *ProjectPreStartHookMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -104948,7 +105340,7 @@ func (m *ProjectPreStartHookMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ProjectPreStartHookMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 13)
 	if m.scope != nil {
 		fields = append(fields, projectprestarthook.FieldScope)
 	}
@@ -104975,6 +105367,12 @@ func (m *ProjectPreStartHookMutation) Fields() []string {
 	}
 	if m.updated_by != nil {
 		fields = append(fields, projectprestarthook.FieldUpdatedBy)
+	}
+	if m.managed_by != nil {
+		fields = append(fields, projectprestarthook.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, projectprestarthook.FieldAppSlug)
 	}
 	if m.created != nil {
 		fields = append(fields, projectprestarthook.FieldCreated)
@@ -105008,6 +105406,10 @@ func (m *ProjectPreStartHookMutation) Field(name string) (ent.Value, bool) {
 		return m.CreatedBy()
 	case projectprestarthook.FieldUpdatedBy:
 		return m.UpdatedBy()
+	case projectprestarthook.FieldManagedBy:
+		return m.ManagedBy()
+	case projectprestarthook.FieldAppSlug:
+		return m.AppSlug()
 	case projectprestarthook.FieldCreated:
 		return m.Created()
 	case projectprestarthook.FieldUpdated:
@@ -105039,6 +105441,10 @@ func (m *ProjectPreStartHookMutation) OldField(ctx context.Context, name string)
 		return m.OldCreatedBy(ctx)
 	case projectprestarthook.FieldUpdatedBy:
 		return m.OldUpdatedBy(ctx)
+	case projectprestarthook.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case projectprestarthook.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case projectprestarthook.FieldCreated:
 		return m.OldCreated(ctx)
 	case projectprestarthook.FieldUpdated:
@@ -105115,6 +105521,20 @@ func (m *ProjectPreStartHookMutation) SetField(name string, value ent.Value) err
 		}
 		m.SetUpdatedBy(v)
 		return nil
+	case projectprestarthook.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case projectprestarthook.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
+		return nil
 	case projectprestarthook.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -105171,6 +105591,12 @@ func (m *ProjectPreStartHookMutation) ClearedFields() []string {
 	if m.FieldCleared(projectprestarthook.FieldUpdatedBy) {
 		fields = append(fields, projectprestarthook.FieldUpdatedBy)
 	}
+	if m.FieldCleared(projectprestarthook.FieldManagedBy) {
+		fields = append(fields, projectprestarthook.FieldManagedBy)
+	}
+	if m.FieldCleared(projectprestarthook.FieldAppSlug) {
+		fields = append(fields, projectprestarthook.FieldAppSlug)
+	}
 	return fields
 }
 
@@ -105196,6 +105622,12 @@ func (m *ProjectPreStartHookMutation) ClearField(name string) error {
 		return nil
 	case projectprestarthook.FieldUpdatedBy:
 		m.ClearUpdatedBy()
+		return nil
+	case projectprestarthook.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case projectprestarthook.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	}
 	return fmt.Errorf("unknown ProjectPreStartHook nullable field %s", name)
@@ -105231,6 +105663,12 @@ func (m *ProjectPreStartHookMutation) ResetField(name string) error {
 		return nil
 	case projectprestarthook.FieldUpdatedBy:
 		m.ResetUpdatedBy()
+		return nil
+	case projectprestarthook.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case projectprestarthook.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case projectprestarthook.FieldCreated:
 		m.ResetCreated()
@@ -130135,6 +130573,8 @@ type SkillMutation struct {
 	owner_id       *string
 	created_by     *string
 	updated_by     *string
+	managed_by     *string
+	app_slug       *string
 	created        *time.Time
 	updated        *time.Time
 	clearedFields  map[string]struct{}
@@ -130832,6 +131272,104 @@ func (m *SkillMutation) ResetUpdatedBy() {
 	delete(m.clearedFields, skill.FieldUpdatedBy)
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *SkillMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *SkillMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the Skill entity.
+// If the Skill object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *SkillMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[skill.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *SkillMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[skill.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *SkillMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, skill.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *SkillMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *SkillMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the Skill entity.
+// If the Skill object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *SkillMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[skill.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *SkillMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[skill.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *SkillMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, skill.FieldAppSlug)
+}
+
 // SetCreated sets the "created" field.
 func (m *SkillMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -130938,7 +131476,7 @@ func (m *SkillMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SkillMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 17)
 	if m.name != nil {
 		fields = append(fields, skill.FieldName)
 	}
@@ -130977,6 +131515,12 @@ func (m *SkillMutation) Fields() []string {
 	}
 	if m.updated_by != nil {
 		fields = append(fields, skill.FieldUpdatedBy)
+	}
+	if m.managed_by != nil {
+		fields = append(fields, skill.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, skill.FieldAppSlug)
 	}
 	if m.created != nil {
 		fields = append(fields, skill.FieldCreated)
@@ -131018,6 +131562,10 @@ func (m *SkillMutation) Field(name string) (ent.Value, bool) {
 		return m.CreatedBy()
 	case skill.FieldUpdatedBy:
 		return m.UpdatedBy()
+	case skill.FieldManagedBy:
+		return m.ManagedBy()
+	case skill.FieldAppSlug:
+		return m.AppSlug()
 	case skill.FieldCreated:
 		return m.Created()
 	case skill.FieldUpdated:
@@ -131057,6 +131605,10 @@ func (m *SkillMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldCreatedBy(ctx)
 	case skill.FieldUpdatedBy:
 		return m.OldUpdatedBy(ctx)
+	case skill.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case skill.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case skill.FieldCreated:
 		return m.OldCreated(ctx)
 	case skill.FieldUpdated:
@@ -131161,6 +131713,20 @@ func (m *SkillMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetUpdatedBy(v)
 		return nil
+	case skill.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case skill.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
+		return nil
 	case skill.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -131232,6 +131798,12 @@ func (m *SkillMutation) ClearedFields() []string {
 	if m.FieldCleared(skill.FieldUpdatedBy) {
 		fields = append(fields, skill.FieldUpdatedBy)
 	}
+	if m.FieldCleared(skill.FieldManagedBy) {
+		fields = append(fields, skill.FieldManagedBy)
+	}
+	if m.FieldCleared(skill.FieldAppSlug) {
+		fields = append(fields, skill.FieldAppSlug)
+	}
 	return fields
 }
 
@@ -131272,6 +131844,12 @@ func (m *SkillMutation) ClearField(name string) error {
 		return nil
 	case skill.FieldUpdatedBy:
 		m.ClearUpdatedBy()
+		return nil
+	case skill.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case skill.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	}
 	return fmt.Errorf("unknown Skill nullable field %s", name)
@@ -131319,6 +131897,12 @@ func (m *SkillMutation) ResetField(name string) error {
 		return nil
 	case skill.FieldUpdatedBy:
 		m.ResetUpdatedBy()
+		return nil
+	case skill.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case skill.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case skill.FieldCreated:
 		m.ResetCreated()
@@ -131392,6 +131976,8 @@ type SkillInjectionMutation struct {
 	allow_progeny *bool
 	sort_order    *int
 	addsort_order *int
+	managed_by    *string
+	app_slug      *string
 	created_at    *time.Time
 	created_by    *string
 	clearedFields map[string]struct{}
@@ -131789,6 +132375,104 @@ func (m *SkillInjectionMutation) ResetSortOrder() {
 	m.addsort_order = nil
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *SkillInjectionMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *SkillInjectionMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the SkillInjection entity.
+// If the SkillInjection object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillInjectionMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *SkillInjectionMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[skillinjection.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *SkillInjectionMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[skillinjection.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *SkillInjectionMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, skillinjection.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *SkillInjectionMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *SkillInjectionMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the SkillInjection entity.
+// If the SkillInjection object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillInjectionMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *SkillInjectionMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[skillinjection.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *SkillInjectionMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[skillinjection.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *SkillInjectionMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, skillinjection.FieldAppSlug)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *SkillInjectionMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -131908,7 +132592,7 @@ func (m *SkillInjectionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SkillInjectionMutation) Fields() []string {
-	fields := make([]string, 0, 9)
+	fields := make([]string, 0, 11)
 	if m.scope != nil {
 		fields = append(fields, skillinjection.FieldScope)
 	}
@@ -131929,6 +132613,12 @@ func (m *SkillInjectionMutation) Fields() []string {
 	}
 	if m.sort_order != nil {
 		fields = append(fields, skillinjection.FieldSortOrder)
+	}
+	if m.managed_by != nil {
+		fields = append(fields, skillinjection.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, skillinjection.FieldAppSlug)
 	}
 	if m.created_at != nil {
 		fields = append(fields, skillinjection.FieldCreatedAt)
@@ -131958,6 +132648,10 @@ func (m *SkillInjectionMutation) Field(name string) (ent.Value, bool) {
 		return m.AllowProgeny()
 	case skillinjection.FieldSortOrder:
 		return m.SortOrder()
+	case skillinjection.FieldManagedBy:
+		return m.ManagedBy()
+	case skillinjection.FieldAppSlug:
+		return m.AppSlug()
 	case skillinjection.FieldCreatedAt:
 		return m.CreatedAt()
 	case skillinjection.FieldCreatedBy:
@@ -131985,6 +132679,10 @@ func (m *SkillInjectionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldAllowProgeny(ctx)
 	case skillinjection.FieldSortOrder:
 		return m.OldSortOrder(ctx)
+	case skillinjection.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case skillinjection.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case skillinjection.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case skillinjection.FieldCreatedBy:
@@ -132046,6 +132744,20 @@ func (m *SkillInjectionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSortOrder(v)
+		return nil
+	case skillinjection.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case skillinjection.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
 		return nil
 	case skillinjection.FieldCreatedAt:
 		v, ok := value.(time.Time)
@@ -132109,6 +132821,12 @@ func (m *SkillInjectionMutation) ClearedFields() []string {
 	if m.FieldCleared(skillinjection.FieldSkillAs) {
 		fields = append(fields, skillinjection.FieldSkillAs)
 	}
+	if m.FieldCleared(skillinjection.FieldManagedBy) {
+		fields = append(fields, skillinjection.FieldManagedBy)
+	}
+	if m.FieldCleared(skillinjection.FieldAppSlug) {
+		fields = append(fields, skillinjection.FieldAppSlug)
+	}
 	if m.FieldCleared(skillinjection.FieldCreatedBy) {
 		fields = append(fields, skillinjection.FieldCreatedBy)
 	}
@@ -132128,6 +132846,12 @@ func (m *SkillInjectionMutation) ClearField(name string) error {
 	switch name {
 	case skillinjection.FieldSkillAs:
 		m.ClearSkillAs()
+		return nil
+	case skillinjection.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case skillinjection.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	case skillinjection.FieldCreatedBy:
 		m.ClearCreatedBy()
@@ -132160,6 +132884,12 @@ func (m *SkillInjectionMutation) ResetField(name string) error {
 		return nil
 	case skillinjection.FieldSortOrder:
 		m.ResetSortOrder()
+		return nil
+	case skillinjection.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case skillinjection.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case skillinjection.FieldCreatedAt:
 		m.ResetCreatedAt()
