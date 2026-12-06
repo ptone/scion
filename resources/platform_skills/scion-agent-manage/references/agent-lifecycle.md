@@ -29,7 +29,10 @@ replacement container finishes starting, verify that the agent reaches `running`
 than `error`) and confirm a resumed-work receipt; this proves runtime continuity, whereas
 `resolvedVersion` in `~/.scion/resolved-skills.json` inside the container verifies
 installed `gh://` skill revisions when a task depends on newly merged guidance
-(`--dry-run` does not show `gh://` skill commit changes).
+(`--dry-run` does not show `gh://` skill commit changes). That `resolvedVersion` proves
+only the installed `gh://` revision, not startup-catalog loading or in-session reads;
+`source: local` platform skills are verified by `SKILL.md` SHA-256, and `gh://…@main`
+refs may serve cached pre-merge revisions until the cache window expires.
 
 ### Moving to another Runtime Broker
 

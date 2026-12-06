@@ -115,8 +115,9 @@ questions you have not yet asked but the next generation should raise.
 
 ## Operating constraints and lessons learned
 
-Rules, gotchas, and mistakes to avoid that are not obvious from the code or
-the design docs.
+Only active constraints, safety boundaries, or user decisions in force that
+installed skills do not cover, each with its source or approval. Reference
+skills by name instead of restating them.
 
 ## Do not redo
 
