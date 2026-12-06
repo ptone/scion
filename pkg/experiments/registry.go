@@ -419,6 +419,11 @@ const AsyncAgentStart = "hub.async_agent_start"
 // `scion message status` (ptone/scion#10318, #4484).
 const MessageDeliveryStatus = "hub.message_delivery_status"
 
+// MessageNoWake gates the --no-wake / no_wake option on message send endpoints
+// (ptone/scion#9868): when enabled, sending with no_wake: true stores a message
+// for an idle-suspended agent's next natural wake instead of resuming it.
+const MessageNoWake = "hub.message_no_wake"
+
 // AgentBadges gates the agent badges (ptone/scion#5503): a harness vendor
 // mark and a model size chip in the upper-left of agent cards, table rows
 // and graph nodes. It is web-only and presentation-only: the hub sends the
@@ -1143,6 +1148,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10318",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-01",
+	},
+	{
+		Name:        MessageNoWake,
+		Title:       "Message no-wake delivery",
+		Description: "Enables the `no_wake` message option (`scion message --no-wake`) so senders can store a message for an idle-suspended agent's next natural wake instead of resuming it immediately. While off, requests with `no_wake: true` are refused with 400 experiment_disabled.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#9868",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-06-01",
 	},

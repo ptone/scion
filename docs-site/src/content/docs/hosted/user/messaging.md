@@ -293,6 +293,8 @@ A successful send to an agent prints `Message accepted for agent '<name>' (conve
 
 An `--interrupt` sent while initializing is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
 
+**Delivering without waking an idle-suspended agent (`--no-wake`).** When `hub.message_no_wake` is enabled, passing `--no-wake` (or `"no_wake": true` in the API) stores a message for an idle-suspended agent (and any idle-suspended `@mention` target) with `hold_kind=suspended` so it is delivered on the agent's next natural wake instead of resuming it immediately. Running targets still receive the message immediately, user-suspended targets are queued until resume (`409` only when the queue is full), and stopped targets return `409`. `--no-wake` is mutually exclusive with `--wake`.
+
 See [`scion message`](/scion/reference/cli/#scion-message-or-msg) for what each status means.
 
 ### Delivery Status and Waiting

@@ -99,6 +99,11 @@ type OutboundMessageRequest struct {
 	// ignored for user and group recipients (zero resumes invoked).
 	Wake bool `json:"wake,omitempty"`
 
+	// NoWake suppresses hub auto-wake for an idle-suspended target agent
+	// (ptone/scion#9868), storing the message for delivery at its next
+	// natural wake instead. Mutually exclusive with Wake.
+	NoWake bool `json:"no_wake,omitempty"`
+
 	// Decisions makes the message a decision prompt: one or more decisions
 	// for a user or a conversation (design choices v4, 4.3). Gated by the
 	// web.decisions experiment; the hub validates and normalizes them,
@@ -1076,6 +1081,23 @@ func (s *Server) resolveAssertedDirectUserRecipient(ctx context.Context, w http.
 	return recipient, u.ID, nil
 }
 
+// validateNoWakeRequest enforces mutual exclusion between wake and no_wake
+// and the hub.message_no_wake experiment gate (ptone/scion#9868). Returns true
+// when the request may proceed, or writes a 400 error and returns false.
+func (s *Server) validateNoWakeRequest(w http.ResponseWriter, wake, noWake bool) bool {
+	if wake && noWake {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"wake and no_wake are mutually exclusive", nil)
+		return false
+	}
+	if noWake && !s.experimentEnabled(experiments.MessageNoWake) {
+		writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
+			"experiment_disabled: "+experiments.MessageNoWake+" is off; no_wake is not enabled on this hub", nil)
+		return false
+	}
+	return true
+}
+
 // handleAgentOutboundMessage handles POST /api/v1/agents/{id}/outbound-message.
 // Agents use this to send messages to human inboxes. Authenticated via agent
 // token (self-access only). An explicit addressee is required — a recipient,
@@ -1120,6 +1142,10 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req := payload.OutboundMessageRequest
+
+	if !s.validateNoWakeRequest(w, req.Wake, req.NoWake) {
+		return
+	}
 
 	// decision-prompt and decision-response are minted by the hub only.
 	if rejectHubMintedType(w, req.Type) {
@@ -1306,6 +1332,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ProjectID:      agent.ProjectID,
 			GroupID:        result.GroupID,
 			Wake:           req.Wake,
+			NoWake:         req.NoWake,
 			BeforeWake:     func() { s.extendWriteDeadlineForDMWake(ctx, w) },
 		})
 		if dmErr != nil {
@@ -1327,6 +1354,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ParentAttachments:       dmResult.BoundAttachments,
 			ParentInlineAttachments: req.Attachments,
 			Channel:                 result.Channel,
+			NoWake:                  req.NoWake,
 			CopyAdmission:           dmResult.copyAdmission,
 		}, dmResult.copyPlan)
 		WriteAgentDMResult(w, dmResult, mentionResults)
@@ -1840,6 +1868,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ParentInlineAttachments: req.Attachments,
 			Channel:                 result.Channel,
 			HumanMembers:            humanMembers,
+			NoWake:                  req.NoWake,
 			CopyAdmission:           h2PolicyRes.copyAdmission,
 		}, resolvedMentions)
 	}
@@ -1866,6 +1895,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ParentAttachments:       boundAttachments,
 			ParentInlineAttachments: req.Attachments,
 			Channel:                 result.Channel,
+			NoWake:                  req.NoWake,
 			Resolved:                resolvedDefaultWake,
 			CopyAdmission:           h2PolicyRes.copyAdmission,
 		})
@@ -2295,6 +2325,11 @@ type MessageRequest struct {
 	// Wake resumes a suspended agent before delivering the message.
 	Wake bool `json:"wake,omitempty"`
 
+	// NoWake suppresses hub auto-wake for an idle-suspended agent
+	// (ptone/scion#9868), storing the message for delivery at its next
+	// natural wake instead. Mutually exclusive with Wake.
+	NoWake bool `json:"no_wake,omitempty"`
+
 	// AttachmentIDs names attachments stored as artifacts that the sender
 	// uploaded, by id (ptone/scion#4596). They are bound to the stored
 	// message and delivered to the agent. StructuredMessage.Attachments
@@ -2402,6 +2437,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	}
 	if req.StructuredMessage != nil && isReservedSystemChannel(req.StructuredMessage.Channel) {
 		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.StructuredMessage.Channel), nil)
+		return
+	}
+
+	if !s.validateNoWakeRequest(w, req.Wake, req.NoWake) {
 		return
 	}
 
@@ -2880,7 +2919,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// does (auto_wake.go); an agent sender's is woken by ExecuteAgentDM.
 	// A target the hub suspended is resumed, and one whose hub wake is
 	// already in flight (starting) is waited for (autoWakeModeOf).
-	autoWakeUser := s.autoWakeModeOf(agent) != autoWakeNone
+	autoWakeUser := !req.NoWake && s.autoWakeModeOf(agent) != autoWakeNone
 	userWake := req.Wake || autoWakeUser
 	wakeStillInitializing := false
 	holdSuspended := false
@@ -3494,6 +3533,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ProjectID:      agent.ProjectID,
 				GroupID:        groupID,
 				Wake:           req.Wake,
+				NoWake:         req.NoWake,
 				BeforeWake:     func() { s.extendWriteDeadlineForDMWake(ctx, w) },
 				// Written once ExecuteAgentDM's admission and phase checks pass.
 				OnAdmitted:                func() { logReceivedForDelivery(storeMsg.ConversationID) },
@@ -3544,6 +3584,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ParentAttachments:       dmResult.BoundAttachments,
 				ParentInlineAttachments: structuredMsg.Attachments,
 				Channel:                 structuredMsg.Channel,
+				NoWake:                  req.NoWake,
 				CopyAdmission:           dmResult.copyAdmission,
 			}, dmResult.copyPlan)
 
@@ -3800,7 +3841,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			defer retryCancel()
 
 			var retryOpts []dispatchRetryOption
-			if !delegatedSender {
+			if !delegatedSender && !req.NoWake {
 				retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
 					s.extendWriteDeadlineForDMWake(ctx, w)
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
@@ -3854,7 +3895,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				var raceIdleErr *errAgentIdleSuspending
 				if isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &raceIdleErr) {
 					if fresh, gerr := s.store.GetAgent(retryCtx, agent.ID); gerr == nil && fresh != nil &&
-						!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(retryCtx, fresh) {
+						(req.NoWake || !s.shouldQueueAutoWake(fresh)) && s.canQueueForSuspendedAgent(retryCtx, fresh) {
 						heldRace, holdErr := s.holdMessageAwaitingResume(retryCtx, fresh, persistedMsgID, nil)
 						if holdErr != nil {
 							dispatchErr = holdErr
@@ -4007,6 +4048,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, mentionParentAttachments{
 			messageID:   persistedMsgID,
 			attachments: boundUserAttachments,
+			noWake:      req.NoWake,
 		})
 	}
 
@@ -4741,6 +4783,7 @@ func defaultInboundStructured(msg *messages.StructuredMessage) {
 type mentionParentAttachments struct {
 	messageID   string
 	attachments []AttachmentRef
+	noWake      bool
 }
 
 func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, primaryAgent *store.Agent, originalMsg *messages.StructuredMessage, groupConversationID string, parent ...mentionParentAttachments) []messages.MentionResult {
@@ -4750,9 +4793,11 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 
 	var parentMessageID string
 	var parentAttachments []AttachmentRef
+	var noWake bool
 	if len(parent) > 0 {
 		parentMessageID = parent[0].messageID
 		parentAttachments = parent[0].attachments
+		noWake = parent[0].noWake
 	}
 
 	// #2257 P2 (design auto-offload-large-dm §4.2 item 1): strip hub-reserved
@@ -5019,7 +5064,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 
 		// Dispatch to the mentioned agent's runtime.
 		dispatcher := s.GetDispatcher()
-		if persisted && dispatcher != nil && mentionAgent.RuntimeBrokerID != "" &&
+		if !noWake && persisted && dispatcher != nil && mentionAgent.RuntimeBrokerID != "" &&
 			s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
 			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 			if groupConversationID != "" {
@@ -5030,8 +5075,9 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			continue
 		}
 
-		// ptone/scion#8363: durably queue for non-auto-waking suspended mention target.
-		if !s.shouldQueueAutoWake(mentionAgent) && s.canQueueForSuspendedAgent(ctx, mentionAgent) {
+		// ptone/scion#8363: durably queue for non-auto-waking suspended mention target
+		// (or any suspended target when no_wake is set; ptone/scion#9868).
+		if (noWake || !s.shouldQueueAutoWake(mentionAgent)) && s.canQueueForSuspendedAgent(ctx, mentionAgent) {
 			if !persisted {
 				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("failed to persist message; agent is suspended, retry"))
 				results[i].Status = "error"
@@ -5097,7 +5143,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		}); dispatchErr != nil {
 			cancel()
 			var idleErr *errAgentIdleSuspending
-			if errors.As(dispatchErr, &idleErr) && persisted &&
+			if !noWake && errors.As(dispatchErr, &idleErr) && persisted &&
 				s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
 				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 				if groupConversationID != "" {
@@ -5111,7 +5157,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			// durably queue the persisted copy for resume instead of marking it failed.
 			if persisted && (isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &idleErr)) {
 				if fresh, gerr := s.store.GetAgent(ctx, mentionAgent.ID); gerr == nil && fresh != nil &&
-					!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(ctx, fresh) {
+					(noWake || !s.shouldQueueAutoWake(fresh)) && s.canQueueForSuspendedAgent(ctx, fresh) {
 					heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, storeMsg.ID, storeMsg)
 					if holdErr != nil {
 						errMsg := holdErr.Error()

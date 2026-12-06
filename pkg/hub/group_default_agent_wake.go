@@ -79,6 +79,9 @@ type groupDefaultWakeInput struct {
 	// ParentAttachments are the attachments stored as artifacts bound to
 	// the post (ptone/scion#4596), delivered with the copy.
 	ParentAttachments []AttachmentRef
+	// NoWake suppresses hub auto-wake for an idle-suspended default agent
+	// (ptone/scion#9868).
+	NoWake bool
 	// ParentInlineAttachments are the post's inline path attachments,
 	// copied onto the default-agent delivery (ptone/scion#6151).
 	ParentInlineAttachments []string
@@ -220,6 +223,7 @@ func (s *Server) wakeGroupDefaultAgent(ctx context.Context, in groupDefaultWakeI
 		ParentAttachments:       in.ParentAttachments,
 		ParentInlineAttachments: in.ParentInlineAttachments,
 		Channel:                 in.Channel,
+		NoWake:                  in.NoWake,
 		CopyAdmission:           in.CopyAdmission,
 	}, def, "default_agent")
 	s.messageLog.Info("group default agent delivery",

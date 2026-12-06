@@ -149,6 +149,11 @@ type AgentDMInput struct {
 	// denied requests cannot resume an agent (#1691 AC-2).
 	Wake bool
 
+	// NoWake suppresses hub auto-wake for an idle-suspended target agent
+	// (ptone/scion#9868), storing the message with hold_kind=suspended for
+	// delivery on its next natural wake instead. Mutually exclusive with Wake.
+	NoWake bool
+
 	// BeforeWake, when set, runs once the admission checks have passed and
 	// right before the wake, so an HTTP adapter can extend its response
 	// write deadline over the resume and readiness wait (ptone/scion#4178).
@@ -580,12 +585,12 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	if !deferred {
 		held, holdErr := s.agentHeld(ctx, input.TargetAgent.ID)
 		mode := autoWakeNone
-		if !held && holdErr == nil {
+		if !held && holdErr == nil && !input.NoWake {
 			mode = s.autoWakeModeOf(input.TargetAgent)
 		}
 		isFanoutMention := input.SkipPhaseGate && input.Type == messages.TypeMention
 		claimActive := s.isHubAutoSuspending(input.TargetAgent)
-		autoWake = mode == autoWakeResume || (mode == autoWakeAwait && (!isFanoutMention || claimActive))
+		autoWake = !input.NoWake && (mode == autoWakeResume || (mode == autoWakeAwait && (!isFanoutMention || claimActive)))
 		switch {
 		case holdErr != nil:
 			return nil, heldLookupFaultDMError()
@@ -975,7 +980,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			dispatchErr = s.managedAgentMessage(dctx, input.TargetAgent, input.Msg, input.Urgent || input.Interrupt)
 		} else if dispatcher := s.GetDispatcher(); dispatcher != nil && input.TargetAgent.RuntimeBrokerID != "" {
 			var retryOpts []dispatchRetryOption
-			if !isFanoutMention {
+			if !isFanoutMention && !input.NoWake {
 				retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
 					if input.BeforeWake != nil {
 						input.BeforeWake()
@@ -1022,7 +1027,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		var raceIdleErr *errAgentIdleSuspending
 		if isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &raceIdleErr) {
 			if fresh, gerr := s.store.GetAgent(dctx, input.TargetAgent.ID); gerr == nil && fresh != nil &&
-				!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(dctx, fresh) {
+				(input.NoWake || !s.shouldQueueAutoWake(fresh)) && s.canQueueForSuspendedAgent(dctx, fresh) {
 				heldRace, holdErr := s.holdMessageAwaitingResume(dctx, fresh, msgID, storeMsg)
 				if holdErr != nil {
 					dispatchErr = holdErr
@@ -1042,7 +1047,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			return nil, qErr
 		}
 		var idleErr *errAgentIdleSuspending
-		if isFanoutMention && errors.As(dispatchErr, &idleErr) &&
+		if isFanoutMention && !input.NoWake && errors.As(dispatchErr, &idleErr) &&
 			s.shouldQueueAutoWake(input.TargetAgent) &&
 			!s.agentHeldOrUnknown(ctx, input.TargetAgent.ID) &&
 			s.queueAutoWake(input.TargetAgent, s.agentDMAutoWakeItem(input, storeMsg, structuredMsg, dispatchMsg)) {

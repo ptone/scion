@@ -137,6 +137,9 @@ func validateDecisionFlags(agentTarget, group bool) error {
 	if msgWake {
 		return newUsageError("--decisions cannot be combined with --wake")
 	}
+	if msgNoWake {
+		return newUsageError("--decisions cannot be combined with --no-wake")
+	}
 	if !decisionsSenderIsAgent() {
 		return errors.New("decisions can be sent only by an agent; it works inside an agent container (agent mode, with SCION_AGENT_NAME set)")
 	}

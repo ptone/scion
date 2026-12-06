@@ -1043,6 +1043,10 @@ type SendMessageOptions struct {
 	Notify bool
 	// Wake resumes a suspended target agent before delivering the message.
 	Wake bool
+	// NoWake suppresses hub auto-wake for an idle-suspended target agent,
+	// storing the message for delivery at its next natural wake instead.
+	// Mutually exclusive with Wake.
+	NoWake bool
 	// Mentions lists agent slugs to receive mention notifications, in
 	// addition to any @mentions the server extracts from the body. The
 	// primary recipient and the sender are excluded automatically.
@@ -1080,6 +1084,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Interrupt         bool                        `json:"interrupt,omitempty"`
 		Notify            bool                        `json:"notify,omitempty"`
 		Wake              bool                        `json:"wake,omitempty"`
+		NoWake            bool                        `json:"no_wake,omitempty"`
 		Mentions          []string                    `json:"mentions,omitempty"`
 		AttachmentIDs     []string                    `json:"attachment_ids,omitempty"`
 		ClientTimezone    string                      `json:"client_timezone,omitempty"`
@@ -1090,6 +1095,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Interrupt:         opts.Interrupt,
 		Notify:            opts.Notify,
 		Wake:              opts.Wake,
+		NoWake:            opts.NoWake,
 		Mentions:          opts.Mentions,
 		AttachmentIDs:     opts.AttachmentIDs,
 		ClientTimezone:    opts.ClientTimezone,
@@ -1171,6 +1177,10 @@ type OutboundMessageRequest struct {
 	// Wake requests that a suspended target agent be resumed before
 	// delivering the message. Ignored for non-agent recipients.
 	Wake bool `json:"wake,omitempty"`
+	// NoWake suppresses hub auto-wake for an idle-suspended target agent,
+	// storing the message for delivery at its next natural wake instead.
+	// Mutually exclusive with Wake.
+	NoWake bool `json:"no_wake,omitempty"`
 	// AttachmentIDs names attachments the sending agent uploaded, by id
 	// (ptone/scion#4596). Attachments keeps meaning staged paths.
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`

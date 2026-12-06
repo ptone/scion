@@ -56,6 +56,7 @@ func cliClientTimezone() string {
 var msgInterrupt bool
 var msgAttach []string
 var msgWake bool
+var msgNoWake bool
 var msgBody string
 var msgBodyFile string
 var msgWait string
@@ -459,10 +460,18 @@ Examples:
 			return fmt.Errorf("message body is empty; provide a message via positional args, --body-file, or pipe to stdin with '-'")
 		}
 
-		// Validate --wake restrictions
+		// Validate --wake / --no-wake restrictions
+		if msgWake && msgNoWake {
+			return newUsageError("--wake and --no-wake are mutually exclusive")
+		}
 		if msgWake {
 			if userRecipient != "" {
 				return newUsageError("--wake cannot be used with user recipients")
+			}
+		}
+		if msgNoWake {
+			if userRecipient != "" {
+				return newUsageError("--no-wake cannot be used with user recipients")
 			}
 		}
 
@@ -830,6 +839,7 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, agentName, msg, hubclient.SendMessageOptions{
 		Interrupt:      interrupt,
 		Wake:           wake,
+		NoWake:         msgNoWake,
 		Mentions:       mentions,
 		AttachmentIDs:  attachmentIDs,
 		ClientTimezone: cliClientTimezone(),
@@ -894,7 +904,7 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 	}
 	defer sendCancel()
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, result.Agent.ID, msg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
+		Interrupt: interrupt, Wake: wake, NoWake: msgNoWake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
 		if isSendTimeoutError(err) {
@@ -976,6 +986,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 			defer sendCancel()
 			resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, ref.Value, agentMsg, hubclient.SendMessageOptions{
 				Wake:          wake,
+				NoWake:        msgNoWake,
 				Mentions:      mentions,
 				AttachmentIDs: attachmentIDs,
 			})
@@ -1004,6 +1015,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 			ConversationRef: ref.Raw,
 			Attachments:     attachments,
 			Wake:            wake,
+			NoWake:          msgNoWake,
 			Metadata:        artifactRefsMetadata(msgArtifactRefs),
 		}
 		if ref.Kind == messaging.RefEmail {
@@ -1115,7 +1127,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	}
 	defer sendCancel()
 	humanResp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, ref.Value, agentMsg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
+		Interrupt: interrupt, Wake: wake, NoWake: msgNoWake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
 		return agentMessageSendError(ref.Value, err)
@@ -1523,7 +1535,7 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 			}
 			defer sendCancel()
 			sendResp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, slug, msg, hubclient.SendMessageOptions{
-				Interrupt: interrupt, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
+				Interrupt: interrupt, NoWake: msgNoWake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 			})
 			if err != nil {
 				recordErr(idx, recipStr, err)
@@ -2205,6 +2217,7 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
+	messageCmd.Flags().BoolVar(&msgNoWake, "no-wake", false, "Deliver without waking an idle-suspended agent; store for delivery on its next natural wake (requires hub.message_no_wake; mutually exclusive with --wake)")
 	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")

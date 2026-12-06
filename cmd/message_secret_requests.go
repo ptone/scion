@@ -93,6 +93,7 @@ func validateSecretRequestFlags(agentTarget, group bool) error {
 		{"--attach", len(msgAttach) > 0},
 		{"--artifact", len(msgArtifacts) > 0},
 		{"--wake", msgWake},
+		{"--no-wake", msgNoWake},
 	} {
 		if f.set {
 			return newUsageError("--secret-request cannot be combined with %s", f.name)

@@ -158,6 +158,10 @@ type agentMentionFanoutInput struct {
 	// Channel is the delivery channel to stamp on mention deliveries.
 	Channel string
 
+	// NoWake suppresses hub auto-wake for idle-suspended mention targets
+	// (ptone/scion#9868), holding their copies for delivery on next wake.
+	NoWake bool
+
 	// HumanMembers, when non-nil, is the caller's own already-resolved
 	// project human-member list — reused here to avoid a second
 	// resolveProjectHumanMembers call (one member-list query plus one
@@ -568,6 +572,7 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		// the hub suspended (shouldAutoWake) is woken in the background
 		// and gets the mention once ready (AgentDMWakeQueued).
 		SkipPhaseGate:       true,
+		NoWake:              in.NoWake,
 		AttachmentAddressee: addresseeRow,
 		// Trusted copy-intent provenance (Contract §5B): ONLY
 		// deliverAgentMentionCopy may set copyIntent; ExecuteAgentDM uses

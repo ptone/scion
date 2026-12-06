@@ -401,6 +401,13 @@ on `ask_user` status notifications to deliver the request.
   target, which its creator has and a sibling agent does not. Without `--wake`, a message to
   an agent its creator or a user suspended is recorded as failed and not delivered; an agent
   Scion suspended on its own (as idle or stalled) wakes for new messages without it.
+<!-- scion:experiment hub.message_no_wake -->
+- `--no-wake` stores a message for an idle-suspended target (and any idle-suspended `@mention`
+  recipient) to be delivered on its next natural wake instead of resuming it immediately (useful
+  for FYI and broadcast notices). Running targets receive the message immediately, user-suspended
+  targets remain queued until resume (409 only when the queue is full), and stopped targets still
+  return 409. Mutually exclusive with `--wake`.
+<!-- scion:end-experiment -->
 - `--interrupt` interrupts an active target turn before delivery (ordinary messages
   queue until the current turn ends); use for mid-turn stop or scope-change corrections,
   and omit on routine messages.
