@@ -1083,6 +1083,7 @@ func flatInstanceServerConfig(sh flatServerShared, ic brokerhost.InstanceContext
 		HubEnabled:           hubOn,
 		TemplateCacheDir:     templateCacheDir,
 		TemplateCacheMaxSize: templateCacheMax,
+		AppCacheMaxSize:      sh.cfg.RuntimeBroker.AppCacheMaxBytes,
 
 		ControlChannelEnabled: hubOn,
 		HeartbeatEnabled:      hubOn,
