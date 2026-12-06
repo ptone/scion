@@ -6248,6 +6248,9 @@ type AppSnapshotStore interface {
 	// Returns ErrNotFound if absent.
 	GetAppSnapshot(ctx context.Context, digest string) (*AppSnapshot, error)
 
+	// ListAppSnapshots returns all recorded application snapshot metadata rows.
+	ListAppSnapshots(ctx context.Context) ([]*AppSnapshot, error)
+
 	// DeleteAppSnapshot removes a snapshot metadata row by digest.
 	DeleteAppSnapshot(ctx context.Context, digest string) error
 }
@@ -6260,6 +6263,9 @@ type ProjectAppBindingStore interface {
 
 	// GetProjectAppBinding retrieves the binding for projectID, or ErrNotFound.
 	GetProjectAppBinding(ctx context.Context, projectID string) (*ProjectAppBinding, error)
+
+	// ListProjectAppBindings returns all project application bindings.
+	ListProjectAppBindings(ctx context.Context) ([]*ProjectAppBinding, error)
 
 	// DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
 	DeleteProjectAppBinding(ctx context.Context, projectID string) error
