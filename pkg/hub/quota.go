@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -426,18 +428,97 @@ func pooledGroupLimit(limitName string) bool {
 	return store.IsPooledGroupBudgetLimit(limitName)
 }
 
+// isAgentCapacityLimit reports whether limitName counts live agent capacity
+// (max_agents_per_broker or max_agents_per_project) and therefore excludes
+// stale pre-dispatch rows under store.AgentHoldsBrokerCapacityAt during new
+// admissions (ptone/scion#2028).
+func isAgentCapacityLimit(limitName string) bool {
+	return limitName == store.LimitMaxAgentsPerBroker || limitName == store.LimitMaxAgentsPerProject
+}
+
 // countActive is Reserve's count of active reservations: the scope-wide
 // total for a limit counted across subjects, through the grouped per-scope
 // count, else the subject's own count in the scope.
+//
+// For agent-capacity limits (max_agents_per_broker, max_agents_per_project),
+// active reservations whose stored agent row no longer holds capacity under
+// store.AgentHoldsBrokerCapacityAt (stale never-dispatched created/provisioning
+// rows past stalePreDispatchGrace, ProvisionOnly rows, or legacy running rows
+// with ContainerStatus="created" and zero LastSeen past the grace) are
+// excluded from the admission count while leaving their reservation rows
+// untouched (ptone/scion#2028 PR 1).
 func (qs *QuotaService) countActive(ctx context.Context, limitName, limitDefID, subjectID, scopeType, scopeID string) (int64, error) {
+	var rawCount int64
 	if !countsAcrossSubjects(limitName) {
-		return qs.store.CountActiveReservations(ctx, limitDefID, subjectID, scopeType, scopeID)
+		var err error
+		rawCount, err = qs.store.CountActiveReservations(ctx, limitDefID, subjectID, scopeType, scopeID)
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		counts, err := qs.store.CountActiveReservationsByScope(ctx, limitDefID, scopeType)
+		if err != nil {
+			return 0, err
+		}
+		rawCount = counts[scopeID]
 	}
-	counts, err := qs.store.CountActiveReservationsByScope(ctx, limitDefID, scopeType)
+	if rawCount == 0 || !isAgentCapacityLimit(limitName) {
+		return rawCount, nil
+	}
+	return qs.countLiveAgentReservations(ctx, limitDefID, scopeType, scopeID)
+}
+
+// isStalePreDispatchReservation reports whether an active reservation held by a
+// should be excluded from new-admission counting because a is a stale
+// pre-dispatch row (created/provisioning past stalePreDispatchGrace or
+// ProvisionOnly, or legacy running+ContainerStatus="created"+zero LastSeen past
+// grace) with no persisted start claim or active launch. Resting phases
+// (stopped/suspended/error/halted) that currently hold an active reservation
+// are NEVER excluded here: they are in the reserve-to-PhaseStarting window of
+// beginStartDispatch or mid-restart after a dying container reported stopped,
+// and their slot must stay counted to enforce the cap under concurrency.
+func isStalePreDispatchReservation(a *store.Agent, now time.Time, grace time.Duration) bool {
+	if a == nil {
+		return false
+	}
+	switch state.Phase(a.Phase) {
+	case state.PhaseCreated, state.PhaseProvisioning, state.PhaseRunning:
+		return !store.AgentHoldsBrokerCapacityAt(a, now, grace)
+	default:
+		return false
+	}
+}
+
+// countLiveAgentReservations counts active reservations in (limitDefID,
+// scopeType, scopeID) excluding stale pre-dispatch rows under
+// isStalePreDispatchReservation. Reservations whose ResourceID has no matching
+// agent row in GetAgentsByIDs (for example synthetic resource IDs in unit tests
+// or soft-deleted rows awaiting reconcile) are counted fail-closed.
+func (qs *QuotaService) countLiveAgentReservations(ctx context.Context, limitDefID, scopeType, scopeID string) (int64, error) {
+	reservations, err := qs.store.ListActiveReservations(ctx, limitDefID, scopeType, scopeID)
 	if err != nil {
 		return 0, err
 	}
-	return counts[scopeID], nil
+	if len(reservations) == 0 {
+		return 0, nil
+	}
+	resourceIDs := make([]string, len(reservations))
+	for i, res := range reservations {
+		resourceIDs[i] = res.ResourceID
+	}
+	agentsByID, err := qs.store.GetAgentsByIDs(ctx, resourceIDs)
+	if err != nil {
+		return 0, err
+	}
+	now := qs.quotaStoreNow(ctx)
+	var live int64
+	for _, res := range reservations {
+		agent, ok := agentsByID[res.ResourceID]
+		if !ok || !isStalePreDispatchReservation(agent, now, stalePreDispatchGrace) {
+			live++
+		}
+	}
+	return live, nil
 }
 
 // recordUnchecked records reservation without a cap check or a lock. created
