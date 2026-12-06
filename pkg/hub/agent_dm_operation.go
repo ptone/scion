@@ -1416,6 +1416,9 @@ func WriteAgentDMResult(w http.ResponseWriter, result *AgentDMResult, mentionRes
 	if result.ConversationID != "" {
 		body["conversation_id"] = result.ConversationID
 	}
+	if result.Held {
+		body["held"] = true
+	}
 	if deferredNote != "" {
 		body["deferred"] = deferredNote
 	}

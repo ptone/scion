@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -90,6 +91,12 @@ func noWakeReadyOnStart(t *testing.T, s store.Store, agentID string) {
 func noWakeFixture(t *testing.T, reason state.SuspendReason, noWakeExp bool) (*Server, store.Store, *store.Agent, *store.Agent, *wakeTrackingDispatcher) {
 	t.Helper()
 	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseRunning))
+	if target.RunID == "" {
+		runID := api.NewUUID()
+		_, err := s.SetAgentRunID(context.Background(), target.ID, runID, nil)
+		require.NoError(t, err)
+		target.RunID = runID
+	}
 	setNoWakeTestExperiments(t, srv, true, noWakeExp)
 	if reason != "" {
 		noWakeSuspendAgent(t, s, target, reason)
@@ -106,9 +113,8 @@ func doAgentPostJSON(t *testing.T, srv *Server, sender *store.Agent, path string
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
-	token, err := srv.agentTokenService.GenerateAgentToken(
-		sender.ID, sender.ProjectID,
-		[]AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead}, nil,
+	token, err := srv.GenerateAgentToken(
+		sender.ID, sender.ProjectID, nil, AgentRoleFull, nil,
 	)
 	require.NoError(t, err)
 	req.Header.Set("X-Scion-Agent-Token", token)
@@ -204,7 +210,7 @@ func TestMessageNoWake_IdleSuspendedStoresWithoutWaking(t *testing.T) {
 				"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "FYI capacity notice"),
 				"no_wake":            true,
 			})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		var resp MessageDeliveryResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -233,7 +239,7 @@ func TestMessageNoWake_IdleSuspendedStoresWithoutWaking(t *testing.T) {
 				"structured_message": messages.NewInstruction("agent:"+sender.Slug, "agent:"+target.Slug, "FYI from sibling"),
 				"no_wake":            true,
 			})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		var resp MessageDeliveryResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -254,12 +260,12 @@ func TestMessageNoWake_IdleSuspendedStoresWithoutWaking(t *testing.T) {
 		rec := doAgentPostJSON(t, srv, sender,
 			"/api/v1/projects/"+sender.ProjectID+"/agents/"+sender.ID+"/outbound-message",
 			map[string]any{
-				"recipient": "agent:" + target.Slug,
-				"msg":       "FYI outbound",
-				"type":      "instruction",
-				"no_wake":   true,
+				"conversation_ref": "@" + target.Slug,
+				"msg":              "FYI outbound",
+				"type":             "instruction",
+				"no_wake":          true,
 			})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
@@ -285,7 +291,7 @@ func TestMessageNoWake_DefaultBehaviourUnchanged(t *testing.T) {
 		map[string]any{
 			"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "wake me normally"),
 		})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Len(t, disp.getStartCalls(), 1, "default send without no_wake must still auto-wake idle-suspended agent")
 	require.Len(t, disp.getMessageCalls(), 1)
 }
@@ -300,18 +306,24 @@ func TestMessageNoWake_DeliveredOnNextNaturalWake(t *testing.T) {
 			"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "deferred FYI notice"),
 			"no_wake":            true,
 		})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp MessageDeliveryResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.True(t, resp.Held)
 	require.Empty(t, disp.getStartCalls())
 	require.Empty(t, disp.getMessageCalls())
 
-	// Step 2: Agent wakes naturally (transitions to running/idle) and redrive runs.
-	require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{
-		Phase: string(state.PhaseRunning), Activity: "idle",
-	}))
-	srv.scheduleHeldMessageRedrive(target.ID)
+	// Step 2: A subsequent normal message wakes the idle-suspended agent through
+	// the real production auto-wake path, which rebinds and redrives the held
+	// no_wake message once the agent becomes ready.
+	noWakeReadyOnStart(t, s, target.ID)
+	wakeRec := doRequest(t, srv, http.MethodPost,
+		"/api/v1/projects/"+target.ProjectID+"/agents/"+target.Slug+"/message",
+		map[string]any{
+			"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "natural wake trigger"),
+		})
+	require.Equal(t, http.StatusOK, wakeRec.Code, wakeRec.Body.String())
+	require.Len(t, disp.getStartCalls(), 1, "subsequent normal message must wake the agent")
 
 	require.Eventually(t, func() bool {
 		row, err := s.GetMessage(context.Background(), resp.MessageID)
@@ -319,8 +331,13 @@ func TestMessageNoWake_DeliveredOnNextNaturalWake(t *testing.T) {
 	}, 5*time.Second, 25*time.Millisecond, "held no_wake message must be redriven once the agent wakes")
 
 	msgs := disp.getMessageCalls()
-	require.Len(t, msgs, 1)
-	assert.Contains(t, msgs[0].Message, "deferred FYI notice")
+	var sawDeferred bool
+	for _, m := range msgs {
+		if bytes.Contains([]byte(m.Message), []byte("deferred FYI notice")) {
+			sawDeferred = true
+		}
+	}
+	assert.True(t, sawDeferred, "dispatcher must receive the held deferred FYI notice after wake")
 }
 
 func TestMessageNoWake_OtherAgentStates(t *testing.T) {
@@ -333,7 +350,7 @@ func TestMessageNoWake_OtherAgentStates(t *testing.T) {
 				"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "running target"),
 				"no_wake":            true,
 			})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var resp MessageDeliveryResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		assert.False(t, resp.Held)
@@ -350,7 +367,7 @@ func TestMessageNoWake_OtherAgentStates(t *testing.T) {
 				"structured_message": messages.NewInstruction("user:alice", "agent:"+target.Slug, "user-suspended target"),
 				"no_wake":            true,
 			})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var resp MessageDeliveryResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		assert.True(t, resp.Held)
@@ -385,7 +402,7 @@ func TestMessageNoWake_MentionDoesNotAutoWakeIdleAgent(t *testing.T) {
 
 	// Create a third running agent as the primary recipient, and @mention the idle-suspended target.
 	primary := &store.Agent{
-		ID:              "primary-nowake-mention",
+		ID:              api.NewUUID(),
 		Slug:            "primary-nowake-mention",
 		Name:            "primary-nowake-mention",
 		ProjectID:       sender.ProjectID,
@@ -402,7 +419,7 @@ func TestMessageNoWake_MentionDoesNotAutoWakeIdleAgent(t *testing.T) {
 			"mentions":           []string{target.Slug},
 			"no_wake":            true,
 		})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	srv.autoWakeWork.wg.Wait()
 
 	var resp MessageDeliveryResponse
