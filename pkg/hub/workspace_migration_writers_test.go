@@ -72,6 +72,7 @@ var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	// Guarded by start / reincarnate double-check:
 	"agent_pending_config.go:clearPendingConfigExperimentOff": hubSafetyStartDoubleCheck,
 	"agent_pending_config.go:foldPendingConfigAtStart":        hubSafetyStartDoubleCheck,
+	"app_dispatch.go:resolveAppSnapshotForDispatch":           hubSafetyStartDoubleCheck,
 	"reincarnate_worker.go:writeReincarnationStep":            hubSafetyStartDoubleCheck,
 
 	// Protected by state_version CAS (single write or re-read preserving migrated fields):
