@@ -223,6 +223,84 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			}
 		})
 
+		t.Run("pre-dispatch grace on the stored row", func(t *testing.T) {
+			const grace = 30 * time.Minute
+			s := factory(t)
+
+			// Fresh provisioning row: within grace keeps reservation; at grace releases it.
+			prov := newReleaseFixture(t, ctx, s, "provisioning", "", "")
+			released, err := s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              prov.agent.Created.Add(grace - time.Second),
+				ReservationID:    prov.res.ID,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "provisioning row at Created+29m59s must keep reservation")
+			assert.True(t, prov.active(t, ctx))
+
+			released, err = s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              prov.agent.Created.Add(grace),
+				ReservationID:    prov.res.ID,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "stale provisioning row at Created+30m00s must release")
+			assert.False(t, prov.active(t, ctx))
+
+			// Double release is idempotent (no-op, no error).
+			released, err = s.ReleaseReservationIfAgent(ctx, prov.def, prov.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              prov.agent.Created.Add(grace + time.Minute),
+				ReservationID:    prov.res.ID,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "double release must be idempotent")
+
+			// Claimed provisioning row past grace keeps its reservation.
+			claimed := newReleaseFixture(t, ctx, s, "provisioning", "", "")
+			_, err = s.ClaimAgentStart(ctx, claimed.agent.ID, "owner", store.StartClaimCreate, "", time.Minute)
+			require.NoError(t, err)
+			released, err = s.ReleaseReservationIfAgent(ctx, claimed.def, claimed.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: grace,
+				Now:              claimed.agent.Created.Add(2 * time.Hour),
+				ReservationID:    claimed.res.ID,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "provisioning row with persisted StartClaimID must keep reservation")
+			assert.True(t, claimed.active(t, ctx))
+
+			// Zero Now falls back to the store clock inside the row-locked tx (entTxStoreNow).
+			zeroNow := newReleaseFixture(t, ctx, s, "provisioning", "", "")
+			released, err = s.ReleaseReservationIfAgent(ctx, zeroNow.def, zeroNow.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: 24 * time.Hour,
+				ReservationID:    zeroNow.res.ID,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "Now.IsZero() with 24h grace must keep fresh provisioning row")
+			assert.True(t, zeroNow.active(t, ctx))
+
+			time.Sleep(2 * time.Millisecond)
+			released, err = s.ReleaseReservationIfAgent(ctx, zeroNow.def, zeroNow.agent.ID, store.AgentReleaseCond{
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				PreDispatchGrace: time.Nanosecond,
+				ReservationID:    zeroNow.res.ID,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "Now.IsZero() with 1ns grace must release via store clock")
+			assert.False(t, zeroNow.active(t, ctx))
+		})
+
 		t.Run("reservation ID limits the release to that row", func(t *testing.T) {
 			s := factory(t)
 			f := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")

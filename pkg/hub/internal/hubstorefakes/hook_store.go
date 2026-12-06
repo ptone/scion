@@ -164,10 +164,12 @@ type HookStore struct {
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
+	OnReleaseReservationIfAgent                        func(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error)
 	OnResolveSkillVersion                              func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent                    func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
 	OnSetSkillInjections                               func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error
+	OnStoreClock                                       func(ctx context.Context) (time.Time, error)
 	OnSwapAutoSuspendRunIntent                         func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
 	OnClaimStalledSuspend                              func(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error)
 	OnSwapRunIntent                                    func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
@@ -1245,4 +1247,18 @@ func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, con
 		return h.OnGetChatTriggerBindingByConversation(ctx, conversationID)
 	}
 	return h.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
+}
+
+func (h *HookStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error) {
+	if h.OnReleaseReservationIfAgent != nil && h.Fault.Active() {
+		return h.OnReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+	}
+	return h.Store.ReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+}
+
+func (h *HookStore) StoreClock(ctx context.Context) (time.Time, error) {
+	if h.OnStoreClock != nil && h.Fault.Active() {
+		return h.OnStoreClock(ctx)
+	}
+	return h.Store.StoreClock(ctx)
 }

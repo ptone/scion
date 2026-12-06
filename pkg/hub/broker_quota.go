@@ -45,6 +45,29 @@ import (
 // regardless of age.
 const reconcileMinReservationAge = 15 * time.Minute
 
+// stalePreDispatchGrace is the grace window before a never-dispatched
+// created/provisioning agent (with no persisted StartClaimID and no active
+// LaunchState) — or a legacy running agent with ContainerStatus="created" and
+// zero LastSeen — is excluded from broker/project quota admission counting
+// (ptone/scion#2028). 30 minutes strictly exceeds SignedURLExpiry (15m),
+// reconcileMinReservationAge (15m), and CreateUnconfirmedHold (16m).
+const stalePreDispatchGrace = 30 * time.Minute
+
+// quotaStoreNow reads the store's authoritative clock (Postgres now() or local
+// SQLite UTC time), falling back to time.Now().UTC() on error or zero time.
+func (qs *QuotaService) quotaStoreNow(ctx context.Context) time.Time {
+	if qs != nil && qs.store != nil {
+		now, err := qs.store.StoreClock(ctx)
+		if err == nil && !now.IsZero() {
+			return now.UTC()
+		}
+		if err != nil && qs.logger != nil {
+			qs.logger.Warn("quota: StoreClock failed, falling back to local UTC clock", "error", err)
+		}
+	}
+	return time.Now().UTC()
+}
+
 // isBrokerQuotaCountedPhase reports whether phase currently counts toward an
 // agent's runtime broker's max_agents_per_broker ceiling (ptone/scion#1963).
 // Only stopped, suspended, error and halted are excluded: a container in any
