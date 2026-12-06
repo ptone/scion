@@ -24,6 +24,7 @@ Developer convenience scripts for local development, testing, and infrastructure
 |------|---------|
 | `go run ./hack/apitest` | Stress tests API-level multi-hub integration against shared Postgres DB |
 | `go run ./hack/dbdiag` | Diagnoses database connection pool usage and active advisory locks |
+| `go run ./hack/testlogin` | Obtains a short-lived member test identity from a hub with test-login enabled (see [`testlogin/README.md`](testlogin/README.md)) |
 | `go run ./hack/pkgmove` | Generates behaviour-preserving package moves (git mv, export renames, alias file, safety report); see [`pkgmove/README.md`](pkgmove/README.md) |
 | `go run ./hack/minttoken` | Mints a long-lived user access-token JWT for local API integration testing |
 | `go run ./hack/mcp-events-probe` | Probes MCP Events (`events/stream`) scenarios B2, B3, and B7 against a live MCP endpoint; see [`mcp-events-probe/README.md`](mcp-events-probe/README.md) |
