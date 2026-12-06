@@ -241,6 +241,10 @@ type Deps struct {
 	// survive an in-place directory rename while running (§3). If nil,
 	// DefaultSupportedRunningRuntimes() is used.
 	SupportedRunningRuntimes map[string]bool
+	// SupportedRunningRuntimesFn optionally resolves the allowlist dynamically
+	// on each evaluation (e.g. when ProjectStorageConfig changes at runtime or
+	// in tests).
+	SupportedRunningRuntimesFn func() map[string]bool
 	// Now returns the current UTC time; defaults to time.Now.
 	Now func() time.Time
 	// LeaseOwner identifies this hub replica when recording and renewing

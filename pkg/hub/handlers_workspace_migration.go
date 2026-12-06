@@ -143,7 +143,9 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 				s.events.PublishProjectUpdated(ctx, p)
 			}
 		},
-		SupportedRunningRuntimes: workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig),
+		SupportedRunningRuntimesFn: func() map[string]bool {
+			return workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig)
+		},
 		Mover:                    serverWorkspaceMover{s: s},
 		GitProbe:                 serverWorkspaceGitProbe{s: s},
 		LeaseOwner:               s.instanceID,
