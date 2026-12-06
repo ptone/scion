@@ -146,10 +146,10 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 		SupportedRunningRuntimesFn: func() map[string]bool {
 			return workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig)
 		},
-		Mover:                    serverWorkspaceMover{s: s},
-		GitProbe:                 serverWorkspaceGitProbe{s: s},
-		LeaseOwner:               s.instanceID,
-		SyncExecutionFn:          func() bool { return s.workspaceMigrateSync },
+		Mover:           serverWorkspaceMover{s: s},
+		GitProbe:        serverWorkspaceGitProbe{s: s},
+		LeaseOwner:      s.instanceID,
+		SyncExecutionFn: func() bool { return s.workspaceMigrateSync },
 	})
 	return s.workspaceMigrateSvc
 }
