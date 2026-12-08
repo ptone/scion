@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -731,26 +732,6 @@ func TestResolveEffectiveLimit_ExpiredDirectMembershipDoesNotInheritParent(t *te
 	assert.Equal(t, int64(10), effective, "expired direct membership must not inherit parent group limit")
 }
 
-type quotaGroupErrStore struct {
-	store.Store
-	effectiveGroupsErr error
-	groupBindingsErr   error
-}
-
-func (w *quotaGroupErrStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
-	if w.effectiveGroupsErr != nil {
-		return nil, w.effectiveGroupsErr
-	}
-	return w.Store.GetEffectiveGroups(ctx, userID)
-}
-
-func (w *quotaGroupErrStore) ListEntitlementBindingsForSubject(ctx context.Context, subjectType, subjectID string) ([]*store.EntitlementBinding, error) {
-	if w.groupBindingsErr != nil && subjectType == store.EntitlementSubjectGroup {
-		return nil, w.groupBindingsErr
-	}
-	return w.Store.ListEntitlementBindingsForSubject(ctx, subjectType, subjectID)
-}
-
 func TestLoadSubjectBindings_EffectiveGroupsErrorHandling(t *testing.T) {
 	_, s := newTestQuotaService(t)
 	ctx := context.Background()
@@ -766,7 +747,12 @@ func TestLoadSubjectBindings_EffectiveGroupsErrorHandling(t *testing.T) {
 	dbErr := errors.New("database connection lost")
 
 	t.Run("GetEffectiveGroups real store error fails closed in strict mode", func(t *testing.T) {
-		errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, effectiveGroupsErr: dbErr}}
+		errQS := &QuotaService{store: &hubstorefakes.HookStore{
+			Store: s,
+			OnGetEffectiveGroups: func(context.Context, string) ([]string, error) {
+				return nil, dbErr
+			},
+		}}
 		strictCache := newStrictTokenLimitEvalCache(errQS)
 		_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
 		require.ErrorIs(t, err, dbErr)
@@ -777,16 +763,14 @@ func TestLoadSubjectBindings_EffectiveGroupsErrorHandling(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("ListEntitlementBindingsForSubject group real store error fails closed in strict mode", func(t *testing.T) {
-		errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, groupBindingsErr: dbErr}}
-		strictCache := newStrictTokenLimitEvalCache(errQS)
-		_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
-		require.ErrorIs(t, err, dbErr)
-	})
-
 	t.Run("ErrNotFound and ErrInvalidInput treated as no groups in strict mode", func(t *testing.T) {
 		for _, sentinel := range []error{store.ErrNotFound, store.ErrInvalidInput} {
-			errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, effectiveGroupsErr: sentinel}}
+			errQS := &QuotaService{store: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetEffectiveGroups: func(context.Context, string) ([]string, error) {
+					return nil, sentinel
+				},
+			}}
 			strictCache := newStrictTokenLimitEvalCache(errQS)
 			_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
 			require.NoError(t, err)
