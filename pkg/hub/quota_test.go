@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -471,4 +472,324 @@ func TestRelease_OnlyNamedLimit(t *testing.T) {
 	heldB, err = s.HasActiveReservation(ctx, b.ID, "shared-resource")
 	require.NoError(t, err)
 	assert.True(t, heldB)
+}
+
+// ===========================================================================
+// Effective (nested) group quota resolution tests (ptone/scion#9272)
+// ===========================================================================
+
+func seedQuotaUser(t *testing.T, s store.Store) string {
+	t.Helper()
+	uid := uuid.NewString()
+	require.NoError(t, s.CreateUser(context.Background(), &store.User{
+		ID:          uid,
+		Email:       uid + "@test.com",
+		DisplayName: "Quota User",
+		Role:        "member",
+		Status:      "active",
+	}))
+	return uid
+}
+
+func seedQuotaGroup(t *testing.T, s store.Store, name string) string {
+	t.Helper()
+	gid := uuid.NewString()
+	require.NoError(t, s.CreateGroup(context.Background(), &store.Group{
+		ID:        gid,
+		Name:      name,
+		Slug:      name + "-" + gid[:8],
+		GroupType: store.GroupTypeExplicit,
+	}))
+	return gid
+}
+
+func seedTokenBinding(t *testing.T, s store.Store, limitDefID, subjectType, subjectID, scopeType, scopeID string, value int64, action string) {
+	t.Helper()
+	var tokenAction *string
+	if action != "" {
+		tokenAction = &action
+	}
+	_, err := s.CreateEntitlementBinding(context.Background(), &store.EntitlementBinding{
+		LimitDefinitionID: limitDefID,
+		SubjectType:       subjectType,
+		SubjectID:         subjectID,
+		ScopeType:         scopeType,
+		ScopeID:           scopeID,
+		Value:             value,
+		TokenAction:       tokenAction,
+		CreatedBy:         "test",
+	})
+	require.NoError(t, err)
+}
+
+func TestResolveEffectiveLimit_NestedGroupMembership(t *testing.T) {
+	qs, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	// Default is 0 (unlimited): a nested member previously escaped the parent
+	// group's finite cap because GetUserGroups saw only direct memberships.
+	def := seedLimit(t, s, "max_agents_per_project", 0)
+	tokenDef := seedLimit(t, s, store.LimitLLMTokensPerUserDay, 0)
+
+	userID := seedQuotaUser(t, s)
+	leaf := seedQuotaGroup(t, s, "leaf")
+	mid := seedQuotaGroup(t, s, "mid")
+	root := seedQuotaGroup(t, s, "root")
+
+	// user -> leaf -> mid -> root
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: leaf, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: mid, MemberType: store.GroupMemberTypeGroup, MemberID: leaf, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: root, MemberType: store.GroupMemberTypeGroup, MemberID: mid, Role: store.GroupMemberRoleMember,
+	}))
+
+	// Only root carries per-member bindings.
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, root, store.QuotaScopeSystem, "", 2)
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, root, store.QuotaScopeSystem, "", 1000, store.TokenActionSuspendAndPause)
+
+	effective, err := qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeProject, "proj-1")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), effective, "nested member must inherit ancestor group limit")
+
+	// End-to-end Reserve enforcement against the inherited cap of 2.
+	require.NoError(t, qs.CheckAndReserve(ctx, "max_agents_per_project", userID, store.QuotaScopeProject, "proj-1", "a1"))
+	require.NoError(t, qs.CheckAndReserve(ctx, "max_agents_per_project", userID, store.QuotaScopeProject, "proj-1", "a2"))
+	assert.ErrorIs(t, qs.CheckAndReserve(ctx, "max_agents_per_project", userID, store.QuotaScopeProject, "proj-1", "a3"), store.ErrQuotaExceeded)
+
+	// Per-member token budget path (loadSubjectBindings) must also resolve nested groups.
+	capVal, action, err := qs.ResolveEffectiveTokenLimit(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1000), capVal)
+	assert.Equal(t, store.TokenActionSuspendAndPause, action)
+}
+
+func TestResolveEffectiveLimit_OverlappingNestedGroupsMostGenerousWins(t *testing.T) {
+	qs, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	def := seedLimit(t, s, "max_agents_per_project", 0)
+	tokenDef := seedLimit(t, s, store.LimitLLMTokensPerUserDay, 0)
+
+	userID := seedQuotaUser(t, s)
+	childA := seedQuotaGroup(t, s, "child-a")
+	parentA := seedQuotaGroup(t, s, "parent-a")
+	childB := seedQuotaGroup(t, s, "child-b")
+	parentB := seedQuotaGroup(t, s, "parent-b")
+
+	// user -> childA -> parentA (cap 5)
+	// user -> childB -> parentB (cap 50)
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childA, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parentA, MemberType: store.GroupMemberTypeGroup, MemberID: childA, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childB, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parentB, MemberType: store.GroupMemberTypeGroup, MemberID: childB, Role: store.GroupMemberRoleMember,
+	}))
+
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, parentA, store.QuotaScopeSystem, "", 5)
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, parentB, store.QuotaScopeSystem, "", 50)
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, childA, store.QuotaScopeSystem, "", 10)
+
+	effective, err := qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(50), effective, "most generous binding across direct and nested groups must win")
+
+	// Token budget tie-breaking across two nested parents: same cap (2000),
+	// more permissive action (notify_only > suspend_and_pause) must win.
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, parentA, store.QuotaScopeSystem, "", 2000, store.TokenActionSuspendAndPause)
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, parentB, store.QuotaScopeSystem, "", 2000, store.TokenActionNotifyOnly)
+
+	capVal, action, err := qs.ResolveEffectiveTokenLimit(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2000), capVal)
+	assert.Equal(t, store.TokenActionNotifyOnly, action, "more permissive token action must win on tie across nested groups")
+
+	// Adding an unlimited (0) binding on an ancestor of parentA beats all finite bindings.
+	grandparentA := seedQuotaGroup(t, s, "grandparent-a")
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: grandparentA, MemberType: store.GroupMemberTypeGroup, MemberID: parentA, Role: store.GroupMemberRoleMember,
+	}))
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, grandparentA, store.QuotaScopeSystem, "", 0)
+	effective, err = qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), effective, "unlimited binding on nested ancestor must win over finite bindings")
+}
+
+func TestResolveEffectiveLimit_DiamondMembership(t *testing.T) {
+	qs, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	def := seedLimit(t, s, "max_agents_per_project", 0)
+	tokenDef := seedLimit(t, s, store.LimitLLMTokensPerUserDay, 0)
+
+	userID := seedQuotaUser(t, s)
+	left := seedQuotaGroup(t, s, "diamond-left")
+	right := seedQuotaGroup(t, s, "diamond-right")
+	top := seedQuotaGroup(t, s, "diamond-top")
+
+	// Diamond: user -> left -> top AND user -> right -> top.
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: left, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: right, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: top, MemberType: store.GroupMemberTypeGroup, MemberID: left, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: top, MemberType: store.GroupMemberTypeGroup, MemberID: right, Role: store.GroupMemberRoleMember,
+	}))
+
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, left, store.QuotaScopeSystem, "", 5)
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, right, store.QuotaScopeSystem, "", 10)
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, top, store.QuotaScopeSystem, "", 25)
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, top, store.QuotaScopeSystem, "", 5000, store.TokenActionPauseNew)
+
+	effective, err := qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(25), effective)
+
+	capVal, action, err := qs.ResolveEffectiveTokenLimit(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(5000), capVal)
+	assert.Equal(t, store.TokenActionPauseNew, action)
+}
+
+func TestResolveEffectiveLimit_CyclicGroupGraph(t *testing.T) {
+	qs, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	def := seedLimit(t, s, "max_agents_per_project", 0)
+	tokenDef := seedLimit(t, s, store.LimitLLMTokensPerUserDay, 0)
+
+	userID := seedQuotaUser(t, s)
+	groupA := seedQuotaGroup(t, s, "cycle-a")
+	groupB := seedQuotaGroup(t, s, "cycle-b")
+	groupC := seedQuotaGroup(t, s, "cycle-c")
+
+	// Cycle: user -> A -> B -> C -> A.
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupA, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupB, MemberType: store.GroupMemberTypeGroup, MemberID: groupA, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupC, MemberType: store.GroupMemberTypeGroup, MemberID: groupB, Role: store.GroupMemberRoleMember,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupA, MemberType: store.GroupMemberTypeGroup, MemberID: groupC, Role: store.GroupMemberRoleMember,
+	}))
+
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, groupC, store.QuotaScopeSystem, "", 7)
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, groupC, store.QuotaScopeSystem, "", 700, store.TokenActionSuspendAndPause)
+
+	effective, err := qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), effective, "cyclic group graph must terminate and apply cycle member's binding")
+
+	capVal, action, err := qs.ResolveEffectiveTokenLimit(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(700), capVal)
+	assert.Equal(t, store.TokenActionSuspendAndPause, action)
+}
+
+func TestResolveEffectiveLimit_ExpiredDirectMembershipDoesNotInheritParent(t *testing.T) {
+	qs, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	def := seedLimit(t, s, "max_agents_per_project", 10)
+
+	userID := seedQuotaUser(t, s)
+	child := seedQuotaGroup(t, s, "expired-child")
+	parent := seedQuotaGroup(t, s, "expired-parent")
+
+	past := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: child, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+		ExpiresAt: &past,
+	}))
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parent, MemberType: store.GroupMemberTypeGroup, MemberID: child, Role: store.GroupMemberRoleMember,
+	}))
+
+	// Parent grants 50, but user's direct membership in child is expired.
+	seedBinding(t, s, def.ID, store.EntitlementSubjectGroup, parent, store.QuotaScopeSystem, "", 50)
+
+	effective, err := qs.ResolveEffectiveLimit(ctx, def.ID, userID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), effective, "expired direct membership must not inherit parent group limit")
+}
+
+type quotaGroupErrStore struct {
+	store.Store
+	effectiveGroupsErr error
+	groupBindingsErr   error
+}
+
+func (w *quotaGroupErrStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
+	if w.effectiveGroupsErr != nil {
+		return nil, w.effectiveGroupsErr
+	}
+	return w.Store.GetEffectiveGroups(ctx, userID)
+}
+
+func (w *quotaGroupErrStore) ListEntitlementBindingsForSubject(ctx context.Context, subjectType, subjectID string) ([]*store.EntitlementBinding, error) {
+	if w.groupBindingsErr != nil && subjectType == store.EntitlementSubjectGroup {
+		return nil, w.groupBindingsErr
+	}
+	return w.Store.ListEntitlementBindingsForSubject(ctx, subjectType, subjectID)
+}
+
+func TestLoadSubjectBindings_EffectiveGroupsErrorHandling(t *testing.T) {
+	_, s := newTestQuotaService(t)
+	ctx := context.Background()
+
+	tokenDef := seedLimit(t, s, store.LimitLLMTokensPerUserDay, 0)
+	userID := seedQuotaUser(t, s)
+	groupA := seedQuotaGroup(t, s, "err-group")
+	require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupA, MemberType: store.GroupMemberTypeUser, MemberID: userID, Role: store.GroupMemberRoleMember,
+	}))
+	seedTokenBinding(t, s, tokenDef.ID, store.EntitlementSubjectGroup, groupA, store.QuotaScopeSystem, "", 1000, store.TokenActionPauseNew)
+
+	dbErr := errors.New("database connection lost")
+
+	t.Run("GetEffectiveGroups real store error fails closed in strict mode", func(t *testing.T) {
+		errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, effectiveGroupsErr: dbErr}}
+		strictCache := newStrictTokenLimitEvalCache(errQS)
+		_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+		require.ErrorIs(t, err, dbErr)
+
+		// Non-strict cache preserves existing non-strict behaviour on monotonic raise path.
+		nonStrictCache := newTokenLimitEvalCache(errQS)
+		_, _, err = nonStrictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+		require.NoError(t, err)
+	})
+
+	t.Run("ListEntitlementBindingsForSubject group real store error fails closed in strict mode", func(t *testing.T) {
+		errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, groupBindingsErr: dbErr}}
+		strictCache := newStrictTokenLimitEvalCache(errQS)
+		_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+		require.ErrorIs(t, err, dbErr)
+	})
+
+	t.Run("ErrNotFound and ErrInvalidInput treated as no groups in strict mode", func(t *testing.T) {
+		for _, sentinel := range []error{store.ErrNotFound, store.ErrInvalidInput} {
+			errQS := &QuotaService{store: &quotaGroupErrStore{Store: s, effectiveGroupsErr: sentinel}}
+			strictCache := newStrictTokenLimitEvalCache(errQS)
+			_, _, err := strictCache.resolveByID(ctx, tokenDef.ID, userID, store.QuotaScopeSystem, "")
+			require.NoError(t, err)
+		}
+	})
 }
