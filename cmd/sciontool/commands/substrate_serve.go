@@ -532,17 +532,20 @@ func substrateServeBootstrapInitRunner(runInit func(argv []string, opts InitRunO
 // real agent-info.json. Calling the real RunInit directly here would let
 // bootstrap wrongly returning 200 under that regression drive the real
 // RunInit for real, in-process, where no test assertion could see it.
-func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int) *substrate.Server {
-	return newSubstrateServeServerWithAddr(fmt.Sprintf(":%d", defaultSubstrateServePort), runInit)
-}
-
-func newSubstrateServeServerWithAddr(addr string, runInit func(argv []string, opts InitRunOptions) int) *substrate.Server {
-	controlPort := parseSubstrateServePort(addr)
+func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int, controlPorts ...int) *substrate.Server {
+	controlPort := defaultSubstrateServePort
+	if len(controlPorts) > 0 {
+		controlPort = controlPorts[0]
+	}
 	return substrate.NewServer(
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
 		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, controlPort)),
 	)
+}
+
+func newSubstrateServeServerWithAddr(addr string, runInit func(argv []string, opts InitRunOptions) int) *substrate.Server {
+	return newSubstrateServeServer(runInit, parseSubstrateServePort(addr))
 }
 
 // newSubstrateHTTPServer builds the *http.Server substrate-serve listens
