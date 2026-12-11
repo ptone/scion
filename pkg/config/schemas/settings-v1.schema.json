@@ -680,7 +680,8 @@
             "router_client_cert_file": { "type": "string", "description": "PEM credential bundle presented to atenet-router for mTLS. Defaults to \"/run/podidentity.podcert.ate.dev/credential-bundle.pem\"." },
             "router_server_name": { "type": "string", "description": "TLS server name verified on atenet-router. Defaults to router_endpoint's host." },
             "router_connect_endpoint": { "type": "string", "description": "atenet-router CONNECT-over-TLS host:port for actor ports other than 80. Defaults to router_endpoint's host on port 8444." },
-            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." }
+            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." },
+            "websocket_egress": { "type": "boolean", "description": "Set to true when the cluster's Agent Substrate version supports outbound WebSocket upgrades through atenet-egress (v1.1.0-rc.2+). Enables Conduit agent sessions, port-forward tunnels, and auto-expose inside Substrate actors. Defaults to false for safe behavior on Substrate v1.0.x." }
           },
           "additionalProperties": false
         },

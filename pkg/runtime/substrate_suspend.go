@@ -484,10 +484,11 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 		return err
 	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
-		Env:          env,
-		Files:        files,
-		StartCmd:     startCmd,
-		ControlToken: controlToken,
+		Env:                  env,
+		Files:                files,
+		StartCmd:             startCmd,
+		ControlToken:         controlToken,
+		EnablePortForwarding: r.cfg.WebSocketEgress,
 	}, func(s string) string { return redactEnvValues(s, substrateSecretCandidates(cfg)) }); err != nil {
 		if errors.Is(err, errBootstrapHijacked) {
 			runtimeLog().Error("substrate: bootstrap hijack detected during resume, deleting actor as a precaution",

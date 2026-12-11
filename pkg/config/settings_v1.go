@@ -3610,6 +3610,21 @@ type V1SubstrateConfig struct {
 	// bearer token; TokenRequest RBAC remains required because substrate.Dial
 	// still attaches per-RPC ServiceAccount token credentials alongside mTLS.
 	APIClientCertFile string `json:"api_client_cert_file,omitempty" yaml:"api_client_cert_file,omitempty" koanf:"api_client_cert_file"`
+	// WebSocketEgress opts in to outbound WebSocket egress for Substrate
+	// actors — enabling sciontool's Conduit agent session (TCP forwarding,
+	// PTY, SSH, and control RPCs), legacy port-forward tunnel fallback, and
+	// auto-expose port scanning.
+	//
+	// Defaults to false so actors running on Substrate v1.0.x (where
+	// atenet-egress rejects WebSocket upgrades with HTTP 403) do not spin
+	// retrying an outbound tunnel that can never connect. Set true only when
+	// the target cluster runs Agent Substrate v1.1.0-rc.2 or newer (which
+	// carries WebSocket over HTTP/1.1 through atenet-egress).
+	//
+	// Operator-only: enforced alongside the rest of V1SubstrateConfig by
+	// ValidateOperatorOnlySubstrateProfile so project/repo settings cannot
+	// override it.
+	WebSocketEgress bool `json:"websocket_egress,omitempty" yaml:"websocket_egress,omitempty" koanf:"websocket_egress"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.
