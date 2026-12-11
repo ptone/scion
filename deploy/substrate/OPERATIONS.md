@@ -93,6 +93,17 @@ startup, leaving `/readyz` at `503` until fixed. For least privilege, keep
 `${BROKER_NAMESPACE}` dedicated to the broker or isolate persisted state Secrets
 in a dedicated `state_namespace`.
 
+**Multi-replica HA locking limit:** persisted state Secrets allow multiple
+broker replicas to read and hand off actor state across pods, but per-actor
+lifecycle locks (`lockSubstrateActor`) and in-flight create reservations
+(`substrateInFlightCreates`) remain **process-local**. Concurrent writes for the
+same agent across different broker pods — for example, two simultaneous fresh
+creates for the same slug or a cross-replica `Delete(run-1)` racing an in-place
+memory-restored `runResume` (which keeps the same actor UID) — are not
+serialized across pods. Active-passive failover and rolling handoffs are safe;
+active-active concurrent writes for the same agent require external request
+serialization or routing affinity.
+
 The record-less-actor fail-closed behavior below still applies to actors that
 have **no persisted state Secret** (for example, actors created before state
 persistence shipped, or actors whose state Secret was manually deleted):
@@ -373,6 +384,33 @@ kubectl ate get actors -a <atespace>
 #    "Cleaning up a record-less actor" step 1 above (tolerate NotFound if
 #    it's already gone), then:
 kubectl ate delete actor -a <atespace> <NAME> --any-state
+
+# 4. If the actor had a persisted state Secret, remove it as well (see
+#    "Orphaned per-UUID state Secrets after out-of-band deletion" below).
+```
+
+### Orphaned per-UUID state Secrets after out-of-band deletion
+
+Each fresh actor mints a unique UUID-based name (`scion-<uuid>`), and its
+persisted state Secret is named `scion-substrate-actor-<sha256("<atespace>/<actor>")>`
+(first 32 hex characters of the SHA-256 digest) in `${STATE_NAMESPACE:-${BROKER_NAMESPACE}}`.
+Deleting an actor out-of-band with `kubectl ate delete actor` bypasses the
+broker's `Delete` cleanup and leaves that per-UUID Secret behind — recreating
+the same agent slug mints a new UUID and will not overwrite the old Secret.
+When deleting an actor manually, clean up its matching state Secret once the
+actor is gone:
+
+```sh
+STATE_NS="${STATE_NAMESPACE:-${BROKER_NAMESPACE}}"
+SECRET_NAME="scion-substrate-actor-$(printf '%s' "<atespace>/<actor>" | sha256sum | cut -c1-32)"
+kubectl -n "${STATE_NS}" delete secret "${SECRET_NAME}" --ignore-not-found
+```
+
+To inspect remaining actor state Secrets (labeled `scion.dev/substrate-state=actor`
+and `scion.dev/atespace=<atespace>`):
+
+```sh
+kubectl -n "${STATE_NS}" get secrets -l scion.dev/substrate-state=actor
 ```
 
 ### Exec error redaction after a restart

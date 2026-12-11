@@ -403,7 +403,7 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		nextState := r.buildActorState(id, actorUID, "", cfg, true)
 		if _, err := r.savePersistedState(ctx, nextState); err != nil {
 			resuspend()
-			return "", r.redact(cfg, err)
+			return "", redactBootstrapError(cfg, "", nextState.ControlToken, err)
 		}
 		r.stateCache.recordLocalState(nextState, r.storeKey())
 		if cfg.OnMemoryRestored != nil {

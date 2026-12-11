@@ -118,6 +118,7 @@ func TestSubstrateBroker_PersistedStateSurvivesRestart(t *testing.T) {
 	newBroker := func() (*Server, *runtime.SubstrateRuntime) {
 		rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		mgr := agent.NewManager(rt)
 		t.Cleanup(mgr.Close)

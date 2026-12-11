@@ -61,6 +61,7 @@ type statefulSubstrateTestBackend struct {
 	execCalls      int
 	execFailStderr string
 	execFailStatus int
+	mintJWT        func(atespace, actorName, uid string, audiences []string, ttl int64) (string, error)
 
 	srv *httptest.Server
 }
@@ -162,6 +163,25 @@ func (b *statefulSubstrateTestBackend) GetActorTemplate(_ context.Context, _ *at
 			},
 		},
 	}, nil
+}
+
+func (b *statefulSubstrateTestBackend) MintActorJwt(_ context.Context, req *ateapipb.MintActorJwtRequest, _ ...grpc.CallOption) (*ateapipb.MintActorJwtResponse, error) {
+	b.mu.Lock()
+	fn := b.mintJWT
+	id := req.GetActor().GetAtespace() + "/" + req.GetActor().GetName()
+	var uid string
+	if a := b.actors[id]; a != nil {
+		uid = a.GetMetadata().GetUid()
+	}
+	b.mu.Unlock()
+	if fn == nil {
+		return nil, status.Error(codes.Unimplemented, "MintActorJwt not configured in test backend")
+	}
+	tok, err := fn(req.GetActor().GetAtespace(), req.GetActor().GetName(), uid, req.GetAudiences(), req.GetExpirationSeconds())
+	if err != nil {
+		return nil, err
+	}
+	return &ateapipb.MintActorJwtResponse{ActorJwt: tok}, nil
 }
 
 func (b *statefulSubstrateTestBackend) CreateActor(_ context.Context, req *ateapipb.CreateActorRequest, _ ...grpc.CallOption) (*ateapipb.Actor, error) {
@@ -333,6 +353,7 @@ func TestSubstrateStatePersistence_SurvivesBrokerRestart(t *testing.T) {
 
 	rt1 := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 
 	// 1. Pre-restart Run persists record, control token, and exec secrets into a K8s Secret.
@@ -358,6 +379,7 @@ func TestSubstrateStatePersistence_SurvivesBrokerRestart(t *testing.T) {
 	WipeSubstrateAgentStateForTest()
 	rt2 := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	if count, err := rt2.syncAllStateFromStore(ctx); err != nil || count != 1 {
 		t.Fatalf("rt2 startup syncAllStateFromStore() = (%d, %v), want (1, nil)", count, err)
@@ -417,6 +439,7 @@ func TestSubstrateStatePersistence_SurvivesBrokerRestart(t *testing.T) {
 	WipeSubstrateAgentStateForTest()
 	rt3 := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 
 	// 9. In-place Run(Resume:true) restores the pre-restart suspended actor under run-2
@@ -436,6 +459,7 @@ func TestSubstrateStatePersistence_SurvivesBrokerRestart(t *testing.T) {
 	WipeSubstrateAgentStateForTest()
 	rt4 := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	backend.mu.Lock()
 	backend.execFailStderr = "both " + secret1 + " and " + secret2
@@ -482,11 +506,13 @@ func TestSubstrateStatePersistence_MultiReplicaHA(t *testing.T) {
 	// Kubernetes Secret store and ateapi backend.
 	replicaA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	replicaA.stateCache = newIsolatedSubstrateStateCache()
 
 	replicaB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	replicaB.stateCache = newIsolatedSubstrateStateCache()
 
@@ -570,6 +596,7 @@ func TestSubstrateStatePersistence_FailureCleanupAndRollback(t *testing.T) {
 		})
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -597,6 +624,7 @@ func TestSubstrateStatePersistence_FailureCleanupAndRollback(t *testing.T) {
 		id := atespace + "/demo-proj--hijack"
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -629,6 +657,7 @@ func TestSubstrateStatePersistence_FailureCleanupAndRollback(t *testing.T) {
 		})
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -645,6 +674,7 @@ func TestSubstrateStatePersistence_FailureCleanupAndRollback(t *testing.T) {
 		k8sClient := k8sfake.NewClientset()
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		if _, err := rt.GetLogs(ctx, substrateAtespaceName(projectID)+"/demo-proj--a"); !errors.Is(err, ErrLogsNotSupported) {
 			t.Fatalf("GetLogs() = %v, want ErrLogsNotSupported", err)
@@ -891,9 +921,9 @@ func TestSubstrateStatePersistence_ConcurrentRunListExecDelete(t *testing.T) {
 	backend := newStatefulSubstrateTestBackend(t)
 	sharedK8s := k8sfake.NewClientset()
 
-	rtA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS})
+	rtA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS, BootstrapAuth: config.SubstrateBootstrapAuthFirstWins})
 	rtA.stateCache = newIsolatedSubstrateStateCache()
-	rtB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS})
+	rtB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS, BootstrapAuth: config.SubstrateBootstrapAuthFirstWins})
 	rtB.stateCache = newIsolatedSubstrateStateCache()
 
 	var wg sync.WaitGroup
@@ -990,6 +1020,7 @@ func TestSubstrateStatePersistence_StaleNotFoundDeleteProtectsNewerIncarnation(t
 				const sharedActorName = "demo-proj--raced"
 				rtCreator := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 					StateNamespace: stateNS,
+					BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 				})
 				rtCreator.stateCache = newIsolatedSubstrateStateCache()
 				// Pin the replacement actor name to exercise same-ID replacement
@@ -1013,6 +1044,7 @@ func TestSubstrateStatePersistence_StaleNotFoundDeleteProtectsNewerIncarnation(t
 				}
 				rtDeleter := NewSubstrateRuntimeForTest(racedClient, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 					StateNamespace: stateNS,
+					BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 				})
 				rtDeleter.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1042,6 +1074,7 @@ func TestSubstrateStatePersistence_StaleNotFoundDeleteProtectsNewerIncarnation(t
 		k8sClient := k8sfake.NewClientset()
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1078,6 +1111,7 @@ func TestSubstrateStatePersistence_RebootstrapRollbackSafety(t *testing.T) {
 		k8sClient := k8sfake.NewClientset()
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1142,6 +1176,7 @@ func TestSubstrateStatePersistence_RebootstrapRollbackSafety(t *testing.T) {
 		k8sClient := k8sfake.NewClientset()
 		rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 		})
 		rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1245,6 +1280,7 @@ func TestSubstrateStatePersistence_StagedSecretsSurviveConcurrentStoreSync(t *te
 	k8sClient := k8sfake.NewClientset()
 	rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	rt.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1406,9 +1442,9 @@ func TestSubstrateStatePersistence_CrossReplicaTruncationRedactionAndCanceledCtx
 	backend := newStatefulSubstrateTestBackend(t)
 	sharedK8s := k8sfake.NewClientset()
 
-	replicaA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS})
+	replicaA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS, BootstrapAuth: config.SubstrateBootstrapAuthFirstWins})
 	replicaA.stateCache = newIsolatedSubstrateStateCache()
-	replicaB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS})
+	replicaB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{StateNamespace: stateNS, BootstrapAuth: config.SubstrateBootstrapAuthFirstWins})
 	replicaB.stateCache = newIsolatedSubstrateStateCache()
 
 	id, err := replicaA.Run(ctx, persistentRunConfig(projectID, "trunc", agentID, "run-1", secret1))
@@ -1555,11 +1591,13 @@ func TestSubstrateStatePersistence_CrossReplicaUUIDResumeAndRunIDDelete(t *testi
 
 	rtA := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	rtA.stateCache = newIsolatedSubstrateStateCache()
 
 	rtB := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), sharedK8s, config.V1SubstrateConfig{
 		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
 	})
 	rtB.stateCache = newIsolatedSubstrateStateCache()
 
@@ -1611,5 +1649,171 @@ func TestSubstrateStatePersistence_CrossReplicaUUIDResumeAndRunIDDelete(t *testi
 	}
 	if loaded, err := store.LoadByID(ctx, id1); err != nil || loaded != nil {
 		t.Fatalf("persisted Secret after run-2 Delete = (%+v, %v), want (nil, nil)", loaded, err)
+	}
+}
+
+func TestSubstrateStatePersistence_ActorJWTRebootstrap401RollbackAndRedaction(t *testing.T) {
+	t.Cleanup(WipeSubstrateAgentStateForTest())
+	ctx := context.Background()
+	const (
+		stateNS   = "scion-jwt-rollback-ns"
+		projectID = "cc0e8400-e29b-41d4-a716-446655440000"
+		agentID   = "88888888-8888-4888-8888-888888888888"
+	)
+
+	auth, err := newTestActorJWTAuthority("https://idp.ate-system.svc", "k1")
+	if err != nil {
+		t.Fatalf("newTestActorJWTAuthority: %v", err)
+	}
+
+	backend := newStatefulSubstrateTestBackend(t)
+	var lastMintedJWT string
+	backend.mintJWT = func(atespace, actorName, uid string, audiences []string, ttl int64) (string, error) {
+		tok, mErr := auth.mint(atespace, actorName, uid, audiences, ttl)
+		if mErr == nil {
+			lastMintedJWT = tok
+		}
+		return tok, mErr
+	}
+
+	var reject401 atomic.Bool
+	var seen401ControlToken string
+	var seen401Mu sync.Mutex
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == substrateBootstrapPath && reject401.Load() {
+			var req bootstrapRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			seen401Mu.Lock()
+			seen401ControlToken = req.ControlToken
+			seen401Mu.Unlock()
+			// Echo both the bearer JWT and control_token in the 401 body to
+			// verify redactBootstrapError scrubs both after rollback runs.
+			http.Error(w, "invalid jwt "+r.Header.Get("Authorization")+" tok="+req.ControlToken, http.StatusUnauthorized)
+			return
+		}
+		backend.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	k8sClient := k8sfake.NewClientset()
+	rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(proxy.URL), k8sClient, config.V1SubstrateConfig{
+		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthActorJWT,
+	})
+	rt.SetActorJWKSProviderForTest(auth.provider)
+
+	// 1. Initial Run under actor_jwt succeeds and persists T1.
+	cfg1 := persistentRunConfig(projectID, "jwt-rollback", agentID, "run-1", "jwt-rollback-secret-11111")
+	id, err := rt.Run(ctx, cfg1)
+	if err != nil {
+		t.Fatalf("initial Run(): %v", err)
+	}
+	store := newK8sSubstrateStateStore(k8sClient, stateNS)
+	st1, err := store.LoadByID(ctx, id)
+	if err != nil || st1 == nil || st1.ControlToken == "" {
+		t.Fatalf("LoadByID after initial Run = (%+v, %v), want persisted state with token", st1, err)
+	}
+	tok1 := st1.ControlToken
+
+	// 2. Suspend and simulate volume-only resume (awaiting-bootstrap) where
+	//    POST /scion/v1/bootstrap rejects with 401 (e.g. rotated signing key).
+	if err := rt.Suspend(ctx, RunRef{ID: id, RunID: "run-1"}); err != nil {
+		t.Fatalf("Suspend(): %v", err)
+	}
+	backend.mu.Lock()
+	backend.healthzState[id] = healthzAwaitingBootstrap
+	backend.mu.Unlock()
+	reject401.Store(true)
+
+	cfg2 := persistentRunConfig(projectID, "jwt-rollback", agentID, "run-2", "jwt-rollback-secret-22222")
+	cfg2.Resume = true
+	_, err = rt.Run(ctx, cfg2)
+	if err == nil {
+		t.Fatal("Run(Resume=true) succeeded on 401 bootstrap, want error")
+	}
+	if !strings.Contains(err.Error(), "rejected (401)") || !strings.Contains(err.Error(), "signing keys rotated") {
+		t.Fatalf("401 resume error = %q, want actor_jwt 401 rotation guidance", err.Error())
+	}
+	seen401Mu.Lock()
+	tok2 := seen401ControlToken
+	seen401Mu.Unlock()
+	if tok2 == "" || tok2 == tok1 {
+		t.Fatalf("expected fresh T2 control token on rebootstrap attempt, got %q (tok1=%q)", tok2, tok1)
+	}
+	if lastMintedJWT != "" && strings.Contains(err.Error(), lastMintedJWT) {
+		t.Fatalf("401 resume error leaked minted actor JWT: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), tok2) {
+		t.Fatalf("401 resume error leaked control_token: %q", err.Error())
+	}
+
+	// 3. Verify rollback ran BEFORE redactBootstrapError flattened the error
+	//    chain and BEFORE the 401 branch returned: Secret and cache must hold T1.
+	stAfter, err := store.LoadByID(ctx, id)
+	if err != nil || stAfter == nil {
+		t.Fatalf("LoadByID after 401 rollback = (%+v, %v), want T1 restored", stAfter, err)
+	}
+	if stAfter.ControlToken != tok1 {
+		t.Fatalf("persisted ControlToken after 401 re-bootstrap = %q, want rolled-back T1 %q (not T2 %q)", stAfter.ControlToken, tok1, tok2)
+	}
+	if gotTok, ok := rt.controlTokenFor(id); !ok || gotTok != tok1 {
+		t.Fatalf("cached ControlToken after 401 re-bootstrap = (%q, %v), want (%q, true)", gotTok, ok, tok1)
+	}
+}
+
+func TestSubstrateStatePersistence_RunSaveFailureRedactsBootstrapNonceAndControlToken(t *testing.T) {
+	t.Cleanup(WipeSubstrateAgentStateForTest())
+	ctx := context.Background()
+	const (
+		stateNS   = "scion-jwt-save-redact-ns"
+		projectID = "dd0e8400-e29b-41d4-a716-446655440000"
+		agentID   = "99999999-9999-4999-8999-999999999999"
+	)
+
+	auth, err := newTestActorJWTAuthority("https://idp.ate-system.svc", "k1")
+	if err != nil {
+		t.Fatalf("newTestActorJWTAuthority: %v", err)
+	}
+
+	backend := newStatefulSubstrateTestBackend(t)
+	var mintedJWT string
+	backend.mintJWT = func(atespace, actorName, uid string, audiences []string, ttl int64) (string, error) {
+		tok, mErr := auth.mint(atespace, actorName, uid, audiences, ttl)
+		if mErr == nil {
+			mintedJWT = tok
+		}
+		return tok, mErr
+	}
+
+	k8sClient := k8sfake.NewClientset()
+	var echoedControlToken string
+	k8sClient.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if ca, ok := action.(k8stesting.CreateAction); ok {
+			if sec, ok := ca.GetObject().(*corev1.Secret); ok {
+				echoedControlToken = string(sec.Data[substrateStateKeyControlToken])
+			}
+		}
+		return true, nil, fmt.Errorf("apiserver rejected jwt=%s token=%s", mintedJWT, echoedControlToken)
+	})
+
+	rt := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
+		StateNamespace: stateNS,
+		BootstrapAuth:  config.SubstrateBootstrapAuthActorJWT,
+	})
+	rt.SetActorJWKSProviderForTest(auth.provider)
+
+	cfg := persistentRunConfig(projectID, "save-redact", agentID, "run-1", "save-redact-secret-11111")
+	_, err = rt.Run(ctx, cfg)
+	if err == nil {
+		t.Fatal("Run() succeeded when Secret Create failed, want error")
+	}
+	if mintedJWT == "" || echoedControlToken == "" {
+		t.Fatalf("expected mintedJWT and echoedControlToken to be populated (jwt=%q, tok=%q)", mintedJWT, echoedControlToken)
+	}
+	if strings.Contains(err.Error(), mintedJWT) {
+		t.Fatalf("Run() save error leaked minted actor JWT: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), echoedControlToken) {
+		t.Fatalf("Run() save error leaked control_token: %q", err.Error())
 	}
 }

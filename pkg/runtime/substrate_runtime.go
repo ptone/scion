@@ -808,7 +808,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		statePersisted = true
 		if _, err := r.savePersistedState(ctx, nextState); err != nil {
 			cleanup()
-			return "", r.redact(cfg, err)
+			return "", redactBootstrapError(cfg, nonce, controlToken, err)
 		}
 	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
