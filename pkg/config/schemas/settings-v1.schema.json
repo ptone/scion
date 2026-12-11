@@ -686,7 +686,13 @@
               "enum": ["", "actor_jwt", "first_bootstrap_wins"],
               "description": "Bootstrap authentication mode for POST /scion/v1/bootstrap. Defaults to \"actor_jwt\" (cryptographic verification via ateapi MintActorJwt, OIDC JWKS, and atelet-projected actor metadata). Set \"first_bootstrap_wins\" only as an explicit fallback on clusters where the broker does not hold ateapi's egress_gateway role."
             },
-            "actor_jwt_issuer": { "type": "string", "description": "OIDC issuer URL (https://<host>[:<port>]) used to discover public JWKS keys for MintActorJwt bootstrap verification. Defaults to https://idp.<namespace>.svc inferred from api_endpoint." }
+            "actor_jwt_issuer": { "type": "string", "description": "OIDC issuer URL (https://<host>[:<port>]) used to discover public JWKS keys for MintActorJwt bootstrap verification. Defaults to https://idp.<namespace>.svc inferred from api_endpoint." },
+            "state_namespace": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "description": "Kubernetes namespace where the broker persists per-actor state Secrets (agent metadata records, /exec control tokens, and exec error redaction secrets). Defaults to the broker pod's own namespace when running in-cluster."
+            }
           },
           "additionalProperties": false
         },

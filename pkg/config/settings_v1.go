@@ -3643,6 +3643,13 @@ type V1SubstrateConfig struct {
 	// empty under bootstrap_auth="actor_jwt", it is inferred as
 	// "https://idp.<namespace>.svc" from api_endpoint ("api.<namespace>.svc").
 	ActorJWTIssuer string `json:"actor_jwt_issuer,omitempty" yaml:"actor_jwt_issuer,omitempty" koanf:"actor_jwt_issuer"`
+	// StateNamespace is the Kubernetes namespace where the broker persists
+	// per-actor state Secrets (agent metadata records, /exec control tokens,
+	// and exec error redaction secrets) so broker restarts and multi-replica
+	// deployments preserve actor control. Defaults to the broker pod's own
+	// namespace (/var/run/secrets/kubernetes.io/serviceaccount/namespace)
+	// when running in-cluster.
+	StateNamespace string `json:"state_namespace,omitempty" yaml:"state_namespace,omitempty" koanf:"state_namespace"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.

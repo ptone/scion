@@ -217,14 +217,22 @@ operator-defined substrate profile by name; it may never define or override
 `api_endpoint`, `router_endpoint`, `ca_file`/`cluster_trust_bundle`,
 `router_ca_file`, `router_client_cert_file`, `router_server_name`,
 `router_connect_endpoint`, `api_client_cert_file`, `bootstrap_auth`,
-`actor_jwt_issuer`, `token_audience`, `egress_allow`, or any other key in this
-table. The broker refuses to construct
+`actor_jwt_issuer`, `token_audience`, `egress_allow`, `state_namespace`, or any
+other key in this table. The broker refuses to construct
 a substrate runtime outright — a clear config error, never a silent merge — if
 a project's settings define a substrate runtime block that doesn't match the
 operator's own global settings byte for byte. This matters because this block
 is exactly what a hijacked or malicious repo would need to control to redirect
 the bootstrap payload (hub token, resolved secrets) to an attacker endpoint, or
 to widen egress arbitrarily.
+
+**Persisted actor state RBAC (`state_namespace`):** `broker.yaml` creates a
+namespaced `scion-substrate-broker-state` Role/RoleBinding granting `secrets`
+(`get, list, create, update, delete`) in `${BROKER_NAMESPACE}` so per-actor
+state Secrets survive restarts and multi-replica HA. Keep `${BROKER_NAMESPACE}`
+dedicated to the broker, or point `state_namespace` at a dedicated namespace
+and move `scion-substrate-broker-state` into that namespace so the broker's
+Secrets RBAC does not overlap with `scion-substrate-broker-hub-credentials`.
 
 ### `egress_trust_bundle`: only needed under sdsmint
 
@@ -884,7 +892,8 @@ Once the broker is `Ready` and registered (verification commands above):
 ## Files
 
 - `broker.yaml` — Namespace (labeled `ate.dev/api-access: "true"`),
-  ServiceAccount, RBAC (TokenRequest-on-self, `ClusterTrustBundle` `get`/`list`),
+  ServiceAccount, RBAC (TokenRequest-on-self, namespace-scoped `secrets` for
+  per-actor state persistence, `ClusterTrustBundle` `get`/`list`),
   ConfigMap (substrate runtime profile), and Deployment (with projected
   `ClusterTrustBundle` + `PodCertificate` TLS volume). The router NetworkPolicy
   lives in `cluster/networkpolicy.yaml` — see that file and `cluster/README.md`.

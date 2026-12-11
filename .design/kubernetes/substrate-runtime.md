@@ -106,6 +106,7 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `egress_allow` | Additional hostnames beyond the hub/git/model/telemetry hosts the runtime always adds (§7). Public FQDNs only — see `ValidateEgressAllow`. |
 | `egress_trust_bundle` | Names a Substrate trust bundle to project into the actor for the sdsmint MITM gateway (§7.1). Only `egress-mitm.ate.dev` is accepted. |
 | `template_ready_timeout` | Bounds how long `Run` waits for a newly created ActorTemplate to become ready. Go duration string; defaults to 10 minutes. |
+| `state_namespace` | Optional Kubernetes namespace (DNS-1123 label) where the broker persists per-actor state Secrets (`scion.dev/substrate-actor-state`, labeled `scion.dev/substrate-state=actor`) storing `substrateAgentRecords`, `substrateControlTokens`, and bounded `substrateExecSecrets`. Defaults to the broker pod's own namespace (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`) when running in-cluster. |
 
 **Selection is explicit only.** `pkg/runtime/factory.go`'s `substrate` case
 is reachable only when a profile names it; there is no auto-detect branch
@@ -240,9 +241,9 @@ same image/resources/sandbox share one template.
 | `Delete(ref)` | See §9. |
 | `Stop(ref)` | Same as `Delete`: an explicit stop deletes the actor rather than faking a stopped container. Checkpointing without discarding state goes through `Suspender.Suspend` (`POST /api/v1/agents/{id}/suspend` on the broker when `hub.native_suspend` is enabled). |
 | `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor`, enforces `ref.RunID` (`ErrRunMismatch`), wraps `NotFound` or non-resumable state in `ErrNotSuspended`, waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
-| `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume`. Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one this runtime instance has an in-memory record for, from its own `Run`, keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no in-memory record — e.g. right after a broker restart) is reported under its raw Substrate actor name (`scion-<uuid>`, or legacy `<project>--<agent>`) instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
+| `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. When a durable state store is configured (default in production), `List` refreshes from the shared Kubernetes Secret store (`scion.dev/substrate-state=actor`, generation-checked against concurrent local writes/deletes and failing closed if the store errors) so pre-restart actors and actors started on other broker replicas are resolved cleanly. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume` (even if the broker pod restarted and lost its ephemeral local agent directory). Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one with a local or persisted record keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no local or persisted record — e.g. created before persistence shipped or whose state Secret was deleted) is reported under its raw Substrate actor name (`scion-<uuid>`, or legacy `<project>--<agent>`) instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
 | `GetLogs(id)` | Returns `ErrLogsNotSupported` and makes no ateapi or Kubernetes call. Worker pods are shared across atespaces and users; reading one at the pod level would return other tenants' actor output — and any worker-level lines naming other atespaces — alongside the caller's own, so this is not currently supported. See `deploy/substrate/README.md`, "Known limitations" → "Logs", for the operator-facing `kubectl` alternative. |
-| `Exec(id, argv)` | `POST /scion/v1/exec` via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Returns stdout; a non-zero exit becomes an error that includes stderr. |
+| `Exec(id, argv)` | `POST /scion/v1/exec` via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). On cache miss (post-restart or another replica) or HTTP `401` after a cross-replica token rotation (re-bootstrap), loads the actor's persisted Secret (`scion-substrate-actor-<sha256(id)[:32]>`) in O(1) and retries once on rotated tokens. Error output is redacted against merged local + persisted `exec_secrets`. Returns stdout; a non-zero exit becomes an error that includes stderr. |
 | `Attach`, `Sync`, `GetWorkspacePath` | Return errors stating they are not currently supported / naming the hub workspace API. Substrate has no exec/attach/TTY primitive, declared via the optional `runtime.AttachCapableRuntime` capability (`SupportsAttach() bool`, returning `false`; see `pkg/runtime/capabilities.go`). Every caller that would otherwise reach this checks that capability before dialing, but each only ever holds what it has on hand: the broker's own direct-connect PTY handler (`handleAgentAttach`, `pty_handlers.go`) and its control-channel counterpart (`handlePTYStream`, `controlchannel.go`) each already resolved a live runtime instance for the agent (`AgentLookupResult.Runtime`) and ask it directly via `scionrt.HasAttachSupport`, rejecting before any WebSocket upgrade or tmux exec. The CLI never holds a live instance and does not read broker metadata either: before dialing it asks the Hub's attach preflight (a plain `GET` of the agent's `/pty`), and the Hub decides from the stored broker record (`Profiles[].Attach`, falling back to `Capabilities.Attach`) whether to take the broker path, the agent path, or refuse with a 503 reason. `scion attach`, `scion start -a` and `scion resume -a` all go through that preflight; managed agents are still refused by the CLI up front. The web UI terminal uses the same Hub preflight. |
 | `ImageExists` / `PullImage` / `ImageID` / `RemoveImage` | `true` / no-op / return the digest / no-op — Substrate pulls the image itself from the template. |
 | `ExecUser()` | `"scion"`. |
@@ -276,27 +277,35 @@ same image/resources/sandbox share one template.
    (bounded backoff).
 8. `POST /scion/v1/bootstrap`: env — see §5.3; `files` (§5.4) and `start_cmd`
    assembled pre-flight in step 2. Generate a random 32-byte hex
-   `control_token` and keep it in memory, keyed by `<atespace>/<actor>`, and
-   record the actor identity (including `Atespace`, `ActorName`, and
-   `ContainerName`) in `substrateAgentRecords[uid]`.
+   `control_token`, persist the atomic per-actor Kubernetes `Secret`
+   (`record.json` — including `Atespace`, `ActorName`, and `ContainerName` —
+   `control_token`, and bounded `exec_secrets.json`) before posting
+   `/scion/v1/bootstrap` so a crash immediately after the one-shot bootstrap
+   cannot lose the token (rolling back both actor and Secret on any failure),
+   and cache it in process memory.
 9. Return `<atespace>/<actor>` as the runtime ID (the same string
    `splitSubstrateID` parses back into atespace/actor for every later call).
 
 **In-place resume (`Run` with `cfg.Resume`):** before creating an atespace or
-template, when `cfg.Resume` is true `Run` resolves the existing actor from
-`substrateAgentRecords` (matching `(atespace, cfg.ProjectID)` and agent slug /
-container name) and calls `GetActor(atespace/actorName)`. If no live recorded
-actor matches, it checks a legacy `GetActor(atespace/cfg.Name)` (pre-UUID
-actors) and then probes `RecordlessActors(cfg.ProjectID)`, failing closed if
-any non-`DELETING` record-less actor exists in the project's atespace (so a
-broker restart never silently abandons a suspended UUID-named actor). Only when
-no actor exists to resume does it fall through to the fresh 9-step launch above.
-Otherwise `runResume` fails closed before making any control-plane mutation if
-the broker lacks an in-memory `substrateAgentRecords[uid]` entry or
-`control_token` for the actor (e.g. after a broker restart) or if the recorded
-`agent_id` does not match `cfg.Labels["agent_id"]`. When those ownership checks pass,
-`runResume` verifies the actor is in a resumable state (`SUSPENDED`,
-`SUSPENDING`, `RESUMING`, or `RUNNING`), reconciles the `default` `EgressPolicy`
+template, when `cfg.Resume` is true `Run` syncs persisted actor state for the
+project's atespace (when a state store is configured, failing closed if the
+store errors) and resolves the existing actor from `substrateAgentRecords`
+(matching `(atespace, cfg.ProjectID)` and agent slug / container name), then
+calls `GetActor(atespace/actorName)`. If no live recorded actor matches, it
+checks a legacy `GetActor(atespace/cfg.Name)` (pre-UUID actors) and then probes
+`RecordlessActors(cfg.ProjectID)`, failing closed if any non-`DELETING`
+record-less actor exists in the project's atespace (so a pre-persistence actor
+or a deleted state Secret never silently abandons a suspended UUID-named
+actor). Only when no actor exists to resume does it fall through to the fresh
+9-step launch above. Otherwise `runResume` refreshes the actor's persisted
+Secret (when a state store is configured, failing closed if the store errors)
+and fails closed before making any control-plane mutation if neither memory nor
+persisted storage holds a `substrateAgentRecords[uid]` entry and
+`control_token` for the actor (e.g. a pre-persistence actor whose Secret was
+never written) or if the recorded `scion.agent_id` does not match
+`cfg.Labels["scion.agent_id"]`. When those ownership checks pass, `runResume`
+verifies the actor is in a resumable state (`SUSPENDED`, `SUSPENDING`,
+`RESUMING`, or `RUNNING`), reconciles the `default` `EgressPolicy`
 (`GetActorEgressPolicy` + `UpdateActorEgressPolicy` on `AlreadyExists` when
 rules changed), calls `resumeActor` (dropping pooled router tunnels), and
 checks `/scion/v1/healthz` (best-effort re-suspending via `SuspendActor` if a
@@ -307,13 +316,14 @@ formerly non-running actor was woken and a subsequent resume step fails):
   `scion-token` so `sciontool`'s file watcher reloads both together) via
   `ExecWithStdin` (`refreshHubCredentials`, since the Hub revoked prior tokens
   on suspend), signals `SIGUSR2` best effort, merges prior + new
-  `substrateExecSecrets` redaction candidates, updates
-  `substrateAgentRecords[uid]` with the new run's labels/ID while keeping the
-  existing `control_token`, and notifies `cfg.OnMemoryRestored`.
+  `substrateExecSecrets` redaction candidates, persists the updated record and
+  merged secrets to the actor's Kubernetes Secret while keeping the existing
+  `control_token`, updates the local cache, and notifies `cfg.OnMemoryRestored`.
 - If `healthz` reports `awaiting-bootstrap` (volumes restored without memory),
   `runResume` re-bootstraps the existing actor in place with a freshly minted
-  `control_token` and records the updated state without calling `CreateActor`
-  (deleting the actor if another bootstrapper wins a 409 race).
+  `control_token` (persisting the new state before `/bootstrap` and rolling back
+  on non-hijack failure, or deleting the actor and Secret if another
+  bootstrapper wins a 409 race).
 
 **Cleanup on failure:** if any step after `CreateActor` fails, `Run` deletes
 the actor and the egress policy (best effort) before returning the error.
@@ -1023,24 +1033,30 @@ hook that runs dropped instead of as root — fail-closed, never the reverse.
 `GetActorEgressPolicy` (`name: "default"`, ignoring `NotFound`) before
 `GetActor` so any actor replacement before or between the two reads is caught
 before mutation. `GetActor` `NotFound` returns `nil` idempotently (cleaning up
-any matching stale state and dropping pooled router transports when no other
-run owns the ID), any other `GetActor`/`GetActorEgressPolicy` error fails
-closed without mutating the actor or its egress policy, and a mismatch against
-`substrateAgentRecords[uid]`'s recorded `scion.run_id` returns `ErrRunMismatch`
-(matching `Suspend` and `Resume`) without touching the actor, its egress policy,
-or in-memory state. When `ref.RunID` is empty, `GetActor` is best-effort to
-capture the actor's UID. Then `DeleteActorEgressPolicy` (`name: "default"`,
-with `options.uid` when `ref.RunID` is set and a policy UID was observed,
-ignoring `NotFound`, surfacing a UID-replacement `FailedPrecondition` as
-`ErrRunMismatch`), then `DeleteActor` (with `options.uid` when known;
-Substrate v1 terminates actors in any state, tolerating `NotFound`, and when
-`ref.RunID` is set a `FailedPrecondition` confirmed to be a UID replacement
-surfaces as `ErrRunMismatch`), then drops the in-memory `control_token`,
-`substrateExecSecrets`, and `substrateAgentRecords[uid]` (using `DeleteActor`'s
-returned UID if speculative `GetActor` failed, and never clearing state
-belonging to another run), and calls `r.router.DropActor(atespace, actorName)`
-when no other record owns that actor ID. The ActorTemplate itself is never
-deleted by `Delete` — template GC is future work (§11).
+any matching stale persisted Secret — RunID- and liveness-guarded — and local
+state, and dropping pooled router transports when no other run owns the ID),
+any other `GetActor`/`GetActorEgressPolicy` error fails closed without mutating
+the actor or its egress policy, and after refreshing the actor's persisted
+state Secret (when a state store is configured, failing closed on store errors)
+a mismatch against `substrateAgentRecords[uid]`'s recorded `scion.run_id`
+returns `ErrRunMismatch` (matching `Suspend` and `Resume`) without touching the
+actor, its egress policy, or persisted/in-memory state. When `ref.RunID` is
+empty, `GetActor` is best-effort to capture the actor's UID. Then
+`DeleteActorEgressPolicy` (`name: "default"`, with `options.uid` when
+`ref.RunID` is set and a policy UID was observed, ignoring `NotFound`,
+surfacing a UID-replacement `FailedPrecondition` as `ErrRunMismatch`), then
+`DeleteActor` (with `options.uid` when known; Substrate v1 terminates actors in
+any state, tolerating `NotFound`, and when `ref.RunID` is set a
+`FailedPrecondition` confirmed to be a UID replacement surfaces as
+`ErrRunMismatch`), then deletes the persisted per-actor state Secret
+(UID/RunID-guarded — and liveness-checked if `GetActor` and `DeleteActor` both
+returned `NotFound` — using a bounded detached cleanup context) and drops the
+local cache entries (`control_token`, `substrateExecSecrets`, and
+`substrateAgentRecords[uid]`, using `DeleteActor`'s returned UID if speculative
+`GetActor` failed and never clearing state belonging to another run), and calls
+`r.router.DropActor(atespace, actorName)` when no other record owns that actor
+ID. The ActorTemplate itself is never deleted by `Delete` — template GC is
+future work (§11).
 
 **Delete is fire-and-forget.** The broker counts `DeleteActor`
 being accepted (not erroring) as success; it does not confirm the actor
@@ -1237,10 +1253,15 @@ every runtime — not a substrate-specific mechanism:
   "no control token cached" error — permanent for that specific actor, since
   bootstrap is one-shot (§5) and there is no way to re-mint or recover a
   token an earlier process already used.
-- The broker's in-memory `substrateAgentRecords`/`substrateControlTokens`
-  are lost on a broker restart for actors it did not create in the current
-  process lifetime (§4's `List` row); a ConfigMap-backed store is
-  future work.
+- `substrateAgentRecords`, `substrateControlTokens`, and bounded
+  `substrateExecSecrets` are now persisted atomically per actor in Kubernetes
+  Secrets (`scion.dev/substrate-actor-state`, labeled
+  `scion.dev/substrate-state=actor`) in the broker namespace (or
+  `state_namespace`), reloaded at startup, read through across replicas, and
+  cleaned up (with UID preconditions) on `Delete` (`pkg/runtime/substrate_state_store.go`).
+  Actors created before persistence shipped (or whose state Secret was manually
+  deleted) remain record-less and continue to fail closed with `409
+  agent_identity_unknown` / `"no control token cached"` as documented above.
 - Stop-then-delete can leak local broker-side files.
 - A forced delete can still leak an actor that doesn't confirm `DELETING`
   (§9).
@@ -1293,20 +1314,11 @@ every runtime — not a substrate-specific mechanism:
   Substrate agents regain that path once it no longer depends on
   always-on WebSocket egress (§1) — a scion-wide refactor, not
   substrate-specific, that this runtime would opt into once it lands.
-- Template GC, and a durable, ConfigMap-backed `substrateAgentRecords` store
-  — keyed by actor UID or `<atespace>/<actor>`, reloaded at broker startup —
-  surviving broker restarts (§4's `List` row, §9, §10). This is what would
-  let `List`, and therefore delete/stop, resolve a pre-restart actor by slug
-  again instead of requiring the operator cleanup in
-  `deploy/substrate/OPERATIONS.md`.
-- Control-token persistence: mint the token into a Kubernetes `Secret` at
-  the same point it is cached in memory today (`Run`, §4 step 8), keyed the
-  same way, and reload it at broker startup. This cannot help an actor
-  bootstrapped before the persistence code ships — `sciontool
-  substrate-serve`'s bootstrap endpoint is one-shot (§5), so a broker that
-  never held that actor's token in the first place cannot retroactively
-  acquire it — but it closes the gap for every actor started after this
-  lands.
+- Template GC (actor state persistence — `substrateAgentRecords`,
+  `substrateControlTokens`, and bounded `substrateExecSecrets` — is now
+  implemented via per-actor Kubernetes Secrets in
+  `pkg/runtime/substrate_state_store.go`; actors created before persistence
+  shipped still require the manual cleanup in `deploy/substrate/OPERATIONS.md`).
 - Confirm actor deletion (poll until `DELETING` clears, or report a stuck
   state) instead of the current fire-and-forget `Delete` (§9).
 - Doctor integration for the substrate profile (API reachability, auth,
