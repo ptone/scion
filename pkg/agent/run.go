@@ -3255,6 +3255,14 @@ authDone:
 		}
 	}
 
+	effectiveSourceTag, err := resolveEffectiveSubstrateSourceTag(settings, startProfile, finalScionCfg, opts.SourceTag, m.Runtime.Name())
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSubstrateSourceTagExperiment(ctx, effectiveSourceTag); err != nil {
+		return nil, err
+	}
+
 	homeResetID, err := readHomeResetID(agentDir)
 	if err != nil {
 		return nil, err
@@ -3266,6 +3274,7 @@ authDone:
 		Template:               template,
 		UnixUsername:           unixUsername,
 		Image:                  resolvedImage,
+		SourceTag:              effectiveSourceTag,
 		HomeDir:                agentHome,
 		Workspace:              effectiveWorkspace,
 		RepoRoot:               repoRoot,
@@ -5991,4 +6000,45 @@ func hostCredentialSecretPresent(secrets []api.ResolvedSecret, name, suffix stri
 		}
 	}
 	return false
+}
+
+// checkSubstrateSourceTagExperiment enforces the Hub's hub.substrate_snapshots
+// gate in broker mode for any effective source_tag regardless of whether it
+// came from inline agent config, a template, or profile/runtime settings.
+// Solo/local CLI runs (not broker mode) are unaffected.
+func checkSubstrateSourceTagExperiment(ctx context.Context, effectiveSourceTag string) error {
+	if effectiveSourceTag == "" || !api.IsBrokerModeFromContext(ctx) {
+		return nil
+	}
+	if !api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.SubstrateSnapshots) {
+		return fmt.Errorf("substrate source_tag is not enabled on the hub (experiment %s is off)", experiments.SubstrateSnapshots)
+	}
+	return nil
+}
+
+// resolveEffectiveSubstrateSourceTag resolves the Substrate source_tag with
+// precedence: StartOptions.SourceTag > ScionConfig.Substrate.SourceTag >
+// profile substrate_source_tag > runtime substrate.source_tag. Non-substrate
+// runtimes return "" without error so shared templates/profiles remain
+// portable across runtimes.
+func resolveEffectiveSubstrateSourceTag(settings *config.VersionedSettings, profile string, cfg *api.ScionConfig, optSourceTag, runtimeName string) (string, error) {
+	if runtimeName != "substrate" {
+		return "", nil
+	}
+	var tag string
+	if settings != nil {
+		tag = settings.ResolveSubstrateSourceTag(profile)
+	}
+	if cfg != nil && cfg.Substrate != nil && cfg.Substrate.SourceTag != "" {
+		tag = cfg.Substrate.SourceTag
+	}
+	if optSourceTag != "" {
+		tag = optSourceTag
+	}
+	if tag != "" {
+		if err := api.ValidateSubstrateTagRef(tag); err != nil {
+			return "", fmt.Errorf("substrate source_tag: %w", err)
+		}
+	}
+	return tag, nil
 }
