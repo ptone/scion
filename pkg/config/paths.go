@@ -239,10 +239,10 @@ func resolvePathForComparison(path string) string {
 // record, this is the external path under ~/.scion/project-configs/. For all other
 // projects (already-resolved external dirs, global), projectDir is returned as-is.
 func GetProjectConfigDir(projectDir string) string {
-	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
 		return extDir
 	}
-	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
 		return extDir
 	}
 	return projectDir

@@ -382,7 +382,10 @@ func (s *Server) verifyWorkspaceConfigRecordLocked(ctx context.Context, projectP
 		return nil
 	}
 	if _, _, ok, err := workspaceConfigRecordFor(projectPath, projectID); err != nil {
-		return s.workspaceConfigStartContextError(err, agentName)
+		return s.workspaceConfigStartContextError(&workspaceConfigChangedError{
+			Path:   projectPath,
+			Reason: "the workspace path cannot be resolved",
+		}, agentName)
 	} else if !ok {
 		return nil
 	}

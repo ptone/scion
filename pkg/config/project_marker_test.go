@@ -1029,3 +1029,23 @@ func TestSelectAgentsRootAndResolveAgentDir_BrokerWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestGetProjectConfigDir_BrokerWorkspaceWinsOverInWorkspaceProjectID(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "660e8400-e29b-41d4-a716-446655440000"
+	wsPath, want := setupBrokerWorkspaceFixture(t, "demo", id)
+
+	inWorkspaceScion := filepath.Join(wsPath, DotScion)
+	if err := os.MkdirAll(inWorkspaceScion, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteProjectID(inWorkspaceScion, otherID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, input := range []string{wsPath, inWorkspaceScion} {
+		if got := GetProjectConfigDir(input); got != want {
+			t.Errorf("GetProjectConfigDir(%q) = %q; want %q", input, got, want)
+		}
+	}
+}

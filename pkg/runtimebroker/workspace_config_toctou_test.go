@@ -231,3 +231,37 @@ func TestSyncStartAndRestart_TOCTOU_WorkspaceScionCreatedBeforeStartRefused(t *t
 		})
 	}
 }
+
+func TestVerifyWorkspaceConfigRecordLocked_UnresolvablePathWrapsWithoutHostPath(t *testing.T) {
+	srv := newTestServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	projectsDir := filepath.Join(home, config.DotScion, config.ProjectsDir)
+	if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Self-referential symlink causes CanonicalWorkspacePath to fail.
+	loopPath := filepath.Join(projectsDir, "loop")
+	if err := os.Symlink(loopPath, loopPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	sce := srv.verifyWorkspaceConfigRecordLocked(context.Background(), loopPath, recordHubID, "agent-1", false)
+	if sce == nil {
+		t.Fatal("expected non-nil startContextError for unresolvable workspace path")
+	}
+	if sce.Status != http.StatusConflict {
+		t.Errorf("status = %d, want %d", sce.Status, http.StatusConflict)
+	}
+	if strings.Contains(sce.Message, loopPath) || strings.Contains(sce.Message, home) {
+		t.Errorf("error message leaked host path: %q", sce.Message)
+	}
+	ce, ok := workspaceConfigChangedFrom(sce.OriginalErr)
+	if !ok {
+		t.Fatalf("OriginalErr = %T (%v), want *workspaceConfigChangedError", sce.OriginalErr, sce.OriginalErr)
+	}
+	if ce.Reason != "the workspace path cannot be resolved" {
+		t.Errorf("Reason = %q, want %q", ce.Reason, "the workspace path cannot be resolved")
+	}
+}

@@ -250,25 +250,31 @@ func TestLaunchMarkersDirForProject_BrokerWorkspaceWinsOverInWorkspaceScionDir(t
 	}
 	wantDir := filepath.Join(extRoot, config.DotScion, "launch-markers")
 
-	gotDir, err := launchMarkersDirForProject(ws, projectID, false)
-	if err != nil {
-		t.Fatalf("launchMarkersDirForProject: %v", err)
-	}
-	if gotDir != wantDir {
-		t.Fatalf("launchMarkersDirForProject = %q, want %q", gotDir, wantDir)
+	for _, input := range []string{ws, filepath.Join(ws, config.DotScion)} {
+		gotDir, err := launchMarkersDirForProject(input, projectID, false)
+		if err != nil {
+			t.Fatalf("launchMarkersDirForProject(%q): %v", input, err)
+		}
+		if gotDir != wantDir {
+			t.Fatalf("launchMarkersDirForProject(%q) = %q, want %q", input, gotDir, wantDir)
+		}
+		if _, err := launchMarkersDirForProject(input, otherID, false); err == nil {
+			t.Fatalf("expected error for mismatched projectID on %q, got nil", input)
+		}
 	}
 
-	if _, err := launchMarkersDirForProject(ws, otherID, false); err == nil {
-		t.Fatal("expected error for mismatched projectID, got nil")
-	}
-
-	if err := writeLaunchMarkerForProject(ws, projectID, false, "agent-1", "L-1"); err != nil {
-		t.Fatalf("writeLaunchMarkerForProject: %v", err)
+	if err := writeLaunchMarkerForProject(filepath.Join(ws, config.DotScion), projectID, false, "agent-1", "L-1"); err != nil {
+		t.Fatalf("writeLaunchMarkerForProject(.scion): %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(wantDir, "agent-1")); err != nil {
 		t.Fatalf("expected external launch marker: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(ws, config.DotScion, "launch-markers")); !os.IsNotExist(err) {
 		t.Fatalf("expected no launch-markers inside workspace .scion, stat err = %v", err)
+	}
+	if bogusRoot, ok := config.ConfinedProjectConfigRoot(config.DotScion, projectID); ok {
+		if _, err := os.Stat(bogusRoot); !os.IsNotExist(err) {
+			t.Fatalf("unexpected bogus project-configs entry at %s", bogusRoot)
+		}
 	}
 }

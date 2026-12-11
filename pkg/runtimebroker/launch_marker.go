@@ -73,12 +73,11 @@ func launchMarkersDirForProject(projectPath, projectID string, sharedWorkspace b
 			if projectID != "" && recordedID != projectID {
 				return "", errInvalidLaunchMarkerProject
 			}
-			slug := filepath.Base(filepath.Clean(projectPath))
-			extRoot, ok := config.ConfinedProjectConfigRoot(slug, recordedID)
+			extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath)
 			if !ok {
 				return "", errInvalidLaunchMarkerProject
 			}
-			return filepath.Join(extRoot, config.DotScion, "launch-markers"), nil
+			return filepath.Join(extDir, "launch-markers"), nil
 		}
 		if projectID != "" {
 			scionDir, err := scionfs.OpenBelow(projectPath, config.DotScion, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})

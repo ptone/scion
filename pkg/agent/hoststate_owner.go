@@ -175,6 +175,10 @@ func isRealDir(path string) bool {
 // HubProjectID, or a slug or ID outside the dir-name grammar
 // (config.ProjectMarker.HasCanonicalDirName), there is no E.
 //
+//   - root has a broker workspace record (config.BrokerWorkspaceProjectID):
+//     the root is E, taking precedence over any <root>/.scion entry. The
+//     recorded project ID must equal HubProjectID, and E and E/.scion must
+//     be real directories.
 //   - <root>/.scion is a symlink, missing, or not a file or directory:
 //     refused.
 //   - <root>/.scion is a marker file (a hub-managed or non-git project):
