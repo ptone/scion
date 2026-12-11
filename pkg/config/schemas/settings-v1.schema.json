@@ -680,7 +680,21 @@
             "router_client_cert_file": { "type": "string", "description": "PEM credential bundle presented to atenet-router for mTLS. Defaults to \"/run/podidentity.podcert.ate.dev/credential-bundle.pem\"." },
             "router_server_name": { "type": "string", "description": "TLS server name verified on atenet-router. Defaults to router_endpoint's host." },
             "router_connect_endpoint": { "type": "string", "description": "atenet-router CONNECT-over-TLS host:port for actor ports other than 80. Defaults to router_endpoint's host on port 8444." },
-            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." }
+            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." },
+            "image_digest_resolution": {
+              "type": "string",
+              "enum": ["", "resolve", "strict"],
+              "description": "Controls how Substrate handles image references not already pinned by sha256 digest (@sha256:...). Empty (default) or \"resolve\" resolves registry-qualified tags via OCI Distribution v2; \"strict\" refuses unpinned images without querying any registry."
+            },
+            "image_digest_allowed_registries": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional allowlist of public registry hostnames (exact host[:port] or single-label wildcard such as \"*.pkg.dev\" or \"*.gcr.io\") eligible for automatic tag-to-digest resolution. Empty allows any validated public registry hostname."
+            },
+            "image_digest_cache_ttl": {
+              "type": "string",
+              "description": "Go duration string bounding how long tag-to-digest resolutions are cached in memory (e.g. \"5m\"). Empty defaults to 5m; \"0s\" disables caching."
+            }
           },
           "additionalProperties": false
         },

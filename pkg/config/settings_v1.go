@@ -3610,6 +3610,25 @@ type V1SubstrateConfig struct {
 	// bearer token; TokenRequest RBAC remains required because substrate.Dial
 	// still attaches per-RPC ServiceAccount token credentials alongside mTLS.
 	APIClientCertFile string `json:"api_client_cert_file,omitempty" yaml:"api_client_cert_file,omitempty" koanf:"api_client_cert_file"`
+	// ImageDigestResolution controls how Substrate handles container image
+	// references that are not already pinned by sha256 digest (@sha256:...).
+	// Valid values are "" (defaults to "resolve"), "resolve" (resolve
+	// registry-qualified tags to immutable sha256 digests via OCI Distribution
+	// v2 before creating the ActorTemplate), and "strict" (refuse any image
+	// that is not already digest-pinned without querying a registry).
+	ImageDigestResolution string `json:"image_digest_resolution,omitempty" yaml:"image_digest_resolution,omitempty" koanf:"image_digest_resolution"`
+	// ImageDigestAllowedRegistries optionally restricts automatic tag-to-digest
+	// resolution to the listed public registry hostnames (exact host[:port],
+	// e.g. "gcr.io", "ghcr.io", "us-central1-docker.pkg.dev", or single-label
+	// wildcard such as "*.pkg.dev" or "*.gcr.io"). Empty permits any public
+	// registry hostname passing SSRF validation (subject to
+	// agent_policy.allowed_image_prefixes). Already digest-pinned images are
+	// unaffected by this field.
+	ImageDigestAllowedRegistries []string `json:"image_digest_allowed_registries,omitempty" yaml:"image_digest_allowed_registries,omitempty" koanf:"image_digest_allowed_registries"`
+	// ImageDigestCacheTTL bounds how long resolved tag-to-digest mappings are
+	// cached in memory (a Go duration string, e.g. "5m"). Empty defaults to
+	// 5m; "0" or "0s" disables caching.
+	ImageDigestCacheTTL string `json:"image_digest_cache_ttl,omitempty" yaml:"image_digest_cache_ttl,omitempty" koanf:"image_digest_cache_ttl"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.
