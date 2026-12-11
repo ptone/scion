@@ -382,6 +382,9 @@ func resolveProjectDirCandidate(abs string) (string, error) {
 			return "", fmt.Errorf("refusing symbolic link at %s: %w", candidate, scionfs.ErrSymlink)
 		}
 		if info.IsDir() {
+			if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+				return extDir, nil
+			}
 			if resolvedParent, evalErr := filepath.EvalSymlinks(parentForEval); evalErr == nil {
 				return filepath.Join(resolvedParent, DotScion), nil
 			}

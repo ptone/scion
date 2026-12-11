@@ -68,17 +68,30 @@ func launchMarkersDirForProject(projectPath, projectID string, sharedWorkspace b
 	if projectPath == "" {
 		return "", errNoLaunchMarkerProject
 	}
-	if projectID != "" && isHubManagedProjectPath(projectPath) {
-		scionDir, err := scionfs.OpenBelow(projectPath, config.DotScion, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
-		if err != nil {
+	if isHubManagedProjectPath(projectPath) {
+		if recordedID, ok := config.BrokerWorkspaceProjectID(projectPath); ok {
+			if projectID != "" && recordedID != projectID {
+				return "", errInvalidLaunchMarkerProject
+			}
 			slug := filepath.Base(filepath.Clean(projectPath))
-			extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID)
+			extRoot, ok := config.ConfinedProjectConfigRoot(slug, recordedID)
 			if !ok {
 				return "", errInvalidLaunchMarkerProject
 			}
 			return filepath.Join(extRoot, config.DotScion, "launch-markers"), nil
 		}
-		_ = scionDir.Close()
+		if projectID != "" {
+			scionDir, err := scionfs.OpenBelow(projectPath, config.DotScion, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+			if err != nil {
+				slug := filepath.Base(filepath.Clean(projectPath))
+				extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID)
+				if !ok {
+					return "", errInvalidLaunchMarkerProject
+				}
+				return filepath.Join(extRoot, config.DotScion, "launch-markers"), nil
+			}
+			_ = scionDir.Close()
+		}
 	}
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {

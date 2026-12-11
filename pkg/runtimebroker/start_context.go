@@ -1760,6 +1760,22 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// re-run this same check after their own, later resolution.
 	downgradeUnverifiedHubDefaultPassthrough(env, envCls, gcpMetadataMode, requireLocalRuntime, dispatchRuntimeType)
 
+	if in.ProjectPath != "" && !in.ProjectPathFromContainer {
+		wsProjectPath := in.ProjectPath
+		wsProjectID := in.ProjectID
+		wsAgentName := in.Name
+		wsCheck := func(cbCtx context.Context) error {
+			if sce := s.verifyWorkspaceConfigRecordLocked(cbCtx, wsProjectPath, wsProjectID, wsAgentName, false); sce != nil {
+				return sce.OriginalErr
+			}
+			return nil
+		}
+		opts.PreProvisionCheck = wsCheck
+		opts.Checkpoint = chainCheckpoint(func(cbCtx context.Context, _ string) error {
+			return wsCheck(cbCtx)
+		}, opts.Checkpoint)
+	}
+
 	var owned *ownedStart
 	if s.ownership != nil {
 		// Mirror every runtime object the start creates into the record;

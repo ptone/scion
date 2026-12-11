@@ -906,3 +906,126 @@ func TestWriteProjectIDStrict(t *testing.T) {
 		}
 	})
 }
+
+func setupBrokerWorkspaceFixture(t *testing.T, slug, id string) (wsPath, extScionDir string) {
+	t.Helper()
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	wsPath = filepath.Join(tmpHome, ".scion", "projects", slug)
+	if err := os.MkdirAll(wsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recPath, err := BrokerWorkspaceRecordPath(slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteWorkspaceRecord(recPath, id); err != nil {
+		t.Fatal(err)
+	}
+	extScionDir, ok := ResolveBrokerWorkspaceConfigDir(wsPath)
+	if !ok {
+		t.Fatalf("ResolveBrokerWorkspaceConfigDir(%q) returned false", wsPath)
+	}
+	return wsPath, extScionDir
+}
+
+func TestResolveProjectDirCandidate_BrokerWorkspaceWinsOverInWorkspaceScionDir(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	wsPath, want := setupBrokerWorkspaceFixture(t, "demo", id)
+
+	inWorkspaceScion := filepath.Join(wsPath, DotScion)
+	if err := os.MkdirAll(inWorkspaceScion, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, input := range []string{wsPath, inWorkspaceScion} {
+		resolved, isGlobal, err := ResolveProjectPath(input)
+		if err != nil || isGlobal || resolved != want {
+			t.Errorf("ResolveProjectPath(%q) = %q, %v, %v; want %q, false, nil", input, resolved, isGlobal, err, want)
+		}
+		got, err := GetResolvedProjectDir(input)
+		if err != nil || got != want {
+			t.Errorf("GetResolvedProjectDir(%q) = %q, %v; want %q, nil", input, got, err, want)
+		}
+	}
+}
+
+func TestResolveProjectDirCandidate_BrokerWorkspaceStillRefusesSymlinkAndRetiredMarker(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+
+	t.Run("symlink refused", func(t *testing.T) {
+		wsPath, _ := setupBrokerWorkspaceFixture(t, "demo", id)
+		target := filepath.Join(t.TempDir(), "target")
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(wsPath, DotScion)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, _, err := ResolveProjectPath(wsPath); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ResolveProjectPath(symlink) err = %v; want scionfs.ErrSymlink", err)
+		}
+	})
+
+	t.Run("retired regular-file marker refused", func(t *testing.T) {
+		wsPath, _ := setupBrokerWorkspaceFixture(t, "demo", id)
+		if err := os.WriteFile(filepath.Join(wsPath, DotScion), []byte("project-id: "+id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ResolveProjectPath(wsPath); !errors.Is(err, ErrRetiredProjectMarker) {
+			t.Fatalf("ResolveProjectPath(retired marker) err = %v; want ErrRetiredProjectMarker", err)
+		}
+	})
+}
+
+func TestAgentsRootForProject_BrokerWorkspaceExternalWhenNotShared(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "660e8400-e29b-41d4-a716-446655440000"
+	wsPath, extScionDir := setupBrokerWorkspaceFixture(t, "demo", id)
+
+	inWorkspaceScion := filepath.Join(wsPath, DotScion)
+	if err := os.MkdirAll(inWorkspaceScion, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(extScionDir, "agents")
+
+	for _, input := range []string{wsPath, inWorkspaceScion} {
+		got, err := AgentsRootForProject(input, false, id)
+		if err != nil || got != want {
+			t.Errorf("AgentsRootForProject(%q, false, %q) = %q, %v; want %q, nil", input, id, got, err, want)
+		}
+		gotNoID, err := AgentsRootForProject(input, false, "")
+		if err != nil || gotNoID != want {
+			t.Errorf("AgentsRootForProject(%q, false, \"\") = %q, %v; want %q, nil", input, gotNoID, err, want)
+		}
+		if _, err := AgentsRootForProject(input, false, otherID); !errors.Is(err, ErrAgentStateDirUnavailable) {
+			t.Errorf("AgentsRootForProject(%q, false, otherID) err = %v; want ErrAgentStateDirUnavailable", input, err)
+		}
+	}
+}
+
+func TestSelectAgentsRootAndResolveAgentDir_BrokerWorkspace(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	wsPath, extScionDir := setupBrokerWorkspaceFixture(t, "demo", id)
+
+	inWorkspaceScion := filepath.Join(wsPath, DotScion)
+	if err := os.MkdirAll(inWorkspaceScion, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := filepath.Join(extScionDir, "agents")
+	wantAgent := filepath.Join(wantRoot, "worker-1")
+	wantHome := filepath.Join(wantAgent, "home")
+
+	for _, input := range []string{wsPath, inWorkspaceScion} {
+		if got := SelectAgentsRoot(input, false); got != wantRoot {
+			t.Errorf("SelectAgentsRoot(%q, false) = %q; want %q", input, got, wantRoot)
+		}
+		if got := ResolveAgentDir(input, "worker-1"); got != wantAgent {
+			t.Errorf("ResolveAgentDir(%q, worker-1) = %q; want %q", input, got, wantAgent)
+		}
+		if got := GetAgentHomePath(input, "worker-1"); got != wantHome {
+			t.Errorf("GetAgentHomePath(%q, worker-1) = %q; want %q", input, got, wantHome)
+		}
+	}
+}

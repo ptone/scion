@@ -471,6 +471,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		startInlineConfig.AuthSelectedType = opts.HarnessAuth
 	}
 
+	if opts.PreProvisionCheck != nil {
+		if err := opts.PreProvisionCheck(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	util.Debugf("Start: calling GetAgent name=%s template=%q image=%q harnessConfig=%q projectPath=%q profile=%q",
 		opts.Name, opts.Template, opts.Image, opts.HarnessConfig, opts.ProjectPath, opts.Profile)
 	// Collect the warnings for template environment keys GetAgent ignores

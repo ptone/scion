@@ -1790,6 +1790,11 @@ type StartOptions struct {
 	// GITHUB_TOKEN.
 	GitHubTokenInstallationOnly bool
 
+	// PreProvisionCheck, when set, is called immediately before agent
+	// provisioning runs in Manager.Start. A non-nil error stops the start
+	// before provisioning writes any files.
+	PreProvisionCheck func(ctx context.Context) error
+
 	// Checkpoint, when set, is called by the runtime immediately before each
 	// resource-creating call (an async launch's pre-create gate, design
 	// t1-async-create-v11.md §3.8.3). A non-nil error stops the launch
