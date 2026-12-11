@@ -31,9 +31,10 @@ import (
 type FindingKind string
 
 const (
-	KindRetiredMarker    FindingKind = "retired_marker"
-	KindPrivateStateMode FindingKind = "private_state_mode"
-	KindBareRootDebris   FindingKind = "bare_root_debris"
+	KindRetiredMarker           FindingKind = "retired_marker"
+	KindPrivateStateMode        FindingKind = "private_state_mode"
+	KindBareRootDebris          FindingKind = "bare_root_debris"
+	KindWorkspaceConfigConflict FindingKind = "workspace_config_conflict"
 )
 
 // Disposition describes how a finding is handled.
@@ -75,6 +76,9 @@ const (
 
 	// Advisory debris reason (§7.3).
 	ReasonBareRootDebris = "bare_root_debris"
+
+	// Workspace-config record conflict reason.
+	ReasonWorkspaceConfigMismatch = "workspace_config_mismatch"
 )
 
 // Scope identifies whether a finding affects the whole broker host, a single
