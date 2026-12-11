@@ -17,8 +17,12 @@
 package brokerlayout
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -143,6 +147,9 @@ func scan(globalDir string, scoped bool, projectSlug string) (*Report, error) {
 	s.auditSelfOnly("harness-configs")
 	s.auditPlugins()
 	s.auditCache()
+	if !s.scoped {
+		s.auditWorkspaceConfigRecords()
+	}
 
 	return rep, nil
 }
@@ -874,4 +881,164 @@ func isSinglePathElement(name string) bool {
 		return false
 	}
 	return !strings.ContainsAny(name, `/\`) && !strings.ContainsRune(name, 0)
+}
+
+type workspaceConfigStateJSON struct {
+	Kind   string `json:"kind"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type workspaceConfigRecordJSON struct {
+	Version      int                      `json:"version"`
+	Path         string                   `json:"path"`
+	HubProjectID string                   `json:"hubProjectId"`
+	State        workspaceConfigStateJSON `json:"state"`
+}
+
+// auditWorkspaceConfigRecords performs a read-only pass over
+// <globalDir>/workspace-config-records/*.json and reports any recorded
+// hub-managed project workspace whose on-disk .scion entry does not match its
+// recorded state as a project-scoped Unrepairable finding. It never follows
+// symlinks at <workspace>/.scion and never reads files under .scion/agents.
+func (s *scanner) auditWorkspaceConfigRecords() {
+	const recordsDirName = "workspace-config-records"
+	recDir, err := s.gDir.OpenDir(recordsDirName)
+	if err != nil {
+		return
+	}
+	defer func() { _ = recDir.Close() }()
+
+	entries, err := recDir.ReadDir(".")
+	if err != nil {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	projectsDir := filepath.Join(s.globalDir, config.ProjectsDir)
+	projectsDirEval := projectsDir
+	if resolved, evalErr := filepath.EvalSymlinks(projectsDir); evalErr == nil {
+		projectsDirEval = filepath.Clean(resolved)
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		data, readErr := recDir.ReadFile(name)
+		if readErr != nil {
+			continue
+		}
+		var rec workspaceConfigRecordJSON
+		if err := json.Unmarshal(data, &rec); err != nil {
+			continue
+		}
+		if rec.Version != 1 || rec.Path == "" || rec.State.Kind == "" {
+			continue
+		}
+		cleanPath := filepath.Clean(rec.Path)
+		parent := filepath.Dir(cleanPath)
+		if parent != projectsDir && parent != projectsDirEval {
+			continue
+		}
+		slug := filepath.Base(cleanPath)
+		if !isSinglePathElement(slug) {
+			continue
+		}
+		if _, statErr := os.Stat(cleanPath); errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+
+		found, obsErr := observeWorkspaceConfigEntry(cleanPath)
+		if obsErr == nil && found == rec.State {
+			continue
+		}
+
+		scionPath := filepath.Join(cleanPath, config.DotScion)
+		recordedDesc := describeWorkspaceConfigState(rec.State)
+		foundDesc := "unreadable"
+		if obsErr == nil {
+			foundDesc = describeWorkspaceConfigState(found)
+		}
+		var remediation string
+		if rec.State.Kind == "absent" {
+			remediation = fmt.Sprintf(
+				"recorded=%s, found=%s: stop running agents in project %s, remove unexpected entry %s without copying files from it (use unlink if it is a symlink), then resume unaffected agents ('scion resume <agent>') or delete and recreate affected agents ('scion delete <agent>' then 'scion start <agent>')",
+				recordedDesc, foundDesc, slug, shellQuote(scionPath),
+			)
+		} else {
+			remediation = fmt.Sprintf(
+				"recorded=%s, found=%s: stop running agents in project %s and restore the recorded .scion entry at %s or re-provision the project workspace",
+				recordedDesc, foundDesc, slug, shellQuote(scionPath),
+			)
+		}
+		s.report.Findings = append(s.report.Findings, Finding{
+			Kind:        KindWorkspaceConfigConflict,
+			Disposition: Unrepairable,
+			Reason:      ReasonWorkspaceConfigMismatch,
+			Path:        scionPath,
+			Root:        recordsDirName,
+			Scope:       ScopeProject(slug),
+			Remediation: remediation,
+		})
+	}
+}
+
+func describeWorkspaceConfigState(st workspaceConfigStateJSON) string {
+	switch st.Kind {
+	case "absent":
+		return "absent"
+	case "directory":
+		if st.Detail != "" {
+			return "directory(" + st.Detail + ")"
+		}
+		return "directory(no project-id)"
+	case "marker":
+		return "marker"
+	case "symlink":
+		return "symlink"
+	case "other":
+		return "other"
+	default:
+		return st.Kind
+	}
+}
+
+func observeWorkspaceConfigEntry(projectPath string) (workspaceConfigStateJSON, error) {
+	p := filepath.Join(projectPath, config.DotScion)
+	info, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return workspaceConfigStateJSON{Kind: "absent"}, nil
+	}
+	if err != nil {
+		return workspaceConfigStateJSON{}, err
+	}
+	switch mode := info.Mode(); {
+	case mode&fs.ModeSymlink != 0:
+		target, err := os.Readlink(p)
+		if err != nil {
+			return workspaceConfigStateJSON{}, err
+		}
+		return workspaceConfigStateJSON{Kind: "symlink", Detail: target}, nil
+	case mode.IsDir():
+		id, err := config.ReadProjectID(p)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return workspaceConfigStateJSON{}, err
+		}
+		return workspaceConfigStateJSON{Kind: "directory", Detail: id}, nil
+	case mode.IsRegular():
+		f, err := os.Open(p)
+		if err != nil {
+			return workspaceConfigStateJSON{}, err
+		}
+		defer func() { _ = f.Close() }()
+		data, err := io.ReadAll(io.LimitReader(f, maxMarkerBytes))
+		if err != nil {
+			return workspaceConfigStateJSON{}, err
+		}
+		sum := sha256.Sum256(data)
+		return workspaceConfigStateJSON{Kind: "marker", Detail: hex.EncodeToString(sum[:])}, nil
+	default:
+		return workspaceConfigStateJSON{Kind: "other", Detail: mode.Type().String()}, nil
+	}
 }

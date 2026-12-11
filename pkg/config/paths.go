@@ -239,10 +239,10 @@ func resolvePathForComparison(path string) string {
 // record, this is the external path under ~/.scion/project-configs/. For all other
 // projects (already-resolved external dirs, global), projectDir is returned as-is.
 func GetProjectConfigDir(projectDir string) string {
-	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
 		return extDir
 	}
-	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
 		return extDir
 	}
 	return projectDir
@@ -382,6 +382,9 @@ func resolveProjectDirCandidate(abs string) (string, error) {
 			return "", fmt.Errorf("refusing symbolic link at %s: %w", candidate, scionfs.ErrSymlink)
 		}
 		if info.IsDir() {
+			if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+				return extDir, nil
+			}
 			if resolvedParent, evalErr := filepath.EvalSymlinks(parentForEval); evalErr == nil {
 				return filepath.Join(resolvedParent, DotScion), nil
 			}

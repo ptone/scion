@@ -166,3 +166,38 @@ func TestDoctorLongHelp_DocumentsManualDowngradeReversal(t *testing.T) {
 	assert.Contains(t, doctorCmd.Long, "broker-private-state")
 	assert.Contains(t, doctorCmd.Long, "broker-retired-markers")
 }
+
+func TestCheckDoctorBrokerLayout_WorkspaceConfigConflict(t *testing.T) {
+	home := t.TempDir()
+	globalDir := filepath.Join(home, ".scion")
+	ws := filepath.Join(globalDir, "projects", "proj-conflict")
+	recDir := filepath.Join(globalDir, "workspace-config-records")
+	for _, d := range []string{globalDir, filepath.Join(globalDir, "projects"), ws, recDir} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.Chmod(d, 0o755))
+	}
+	recBody := fmt.Sprintf(`{"version":1,"path":%q,"hubProjectId":"550e8400-e29b-41d4-a716-446655440000","state":{"kind":"absent"}}`, ws)
+	require.NoError(t, os.WriteFile(filepath.Join(recDir, "0123456789abcdef.json"), []byte(recBody), 0o600))
+
+	// Matching state passes.
+	checks := checkDoctorBrokerLayout(globalDir)
+	wc := findDoctorCheck(t, checks, doctorBrokerWorkspaceConfigCheckName)
+	assert.Equal(t, "pass", wc.Status)
+
+	// Unexpected .scion directory fails with untrusted-discard + scion restart remediation.
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".scion"), 0o755))
+	before := snapshotDoctorTree(t, globalDir)
+	checks = checkDoctorBrokerLayout(globalDir)
+	after := snapshotDoctorTree(t, globalDir)
+	assert.Equal(t, before, after, "doctor must perform zero filesystem writes")
+
+	wc = findDoctorCheck(t, checks, doctorBrokerWorkspaceConfigCheckName)
+	assert.Equal(t, "fail", wc.Status)
+	assert.Contains(t, wc.Message, "proj-conflict")
+	assert.Contains(t, wc.Remediation, "recorded=absent")
+	assert.Contains(t, wc.Remediation, "found=directory")
+	assert.Contains(t, wc.Remediation, "without copying files from it")
+	assert.Contains(t, wc.Remediation, "scion delete")
+	assert.Contains(t, wc.Remediation, "scion start")
+	assert.NotContains(t, wc.Remediation, "scion restart")
+}

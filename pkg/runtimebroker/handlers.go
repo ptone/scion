@@ -2267,6 +2267,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if sce := s.verifyWorkspaceConfigRecordLocked(ctx, opts.ProjectPath, req.ProjectID, req.Name, false); sce != nil {
+			markAttemptFailed(sce.Status, sce.Message)
+			span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
+			s.writeStartContextError(w, sce, "provision agent", "agent_id", req.ID, "project_id", req.ProjectID)
+			return
+		}
 		if req.Reprovision {
 			opts.ResetHome = req.ResetHome
 			opts.ResetHomeID = req.ResetHomeID
@@ -2416,6 +2422,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Full start: provision and launch the container
+	if sce := s.verifyWorkspaceConfigRecordLocked(ctx, opts.ProjectPath, req.ProjectID, req.Name, false); sce != nil {
+		markAttemptFailed(sce.Status, sce.Message)
+		span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
+		s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "project_id", req.ProjectID)
+		return
+	}
 	startOpStart := time.Now()
 	ownedAbandon.markWriting()
 	agentInfo, err := sc.Manager.Start(ctx, opts)
@@ -2443,7 +2455,10 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
 		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
+		wsConfigErr, isWSConfigErr := workspaceConfigChangedFrom(err)
 		switch {
+		case isWSConfigErr:
+			markAttemptFailed(http.StatusConflict, wsConfigErr.Error())
 		case isPolicyErr:
 			markAttemptFailed(policyDecision.HTTPStatus, policyDecision.detail())
 		case isUnusable:
@@ -2550,6 +2565,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		span.SetStatus(codes.Error, spanErrorText(err))
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		switch {
+		case isWSConfigErr:
+			writeError(w, http.StatusConflict, ErrCodeValidationError, wsConfigErr.Error(), nil)
 		case isPolicyErr:
 			s.writeHarnessPolicyRefusal(w, policyDecision, "create agent", req.ID, nil)
 		case isUnusable:
@@ -2914,12 +2931,19 @@ func (s *Server) downloadWorkspaceFromGCS(ctx context.Context, req CreateAgentRe
 
 // finishWorkspaceBootstrap records a host-local workspace bootstrap that
 // completed: the broker workspace record for a project directory created by
-// it. It returns opts with the workspace set.
+// it, and the workspace-config state under the workspace lock already held by
+// downloadWorkspaceFromGCS. It returns opts with the workspace set.
 func (s *Server) finishWorkspaceBootstrap(req CreateAgentRequest, opts api.StartOptions, workspaceDir string) api.StartOptions {
 	if req.ProjectSlug != "" {
 		if recErr := recordBrokerWorkspaceCopy(req.ProjectSlug, req.ProjectID, !req.workspaceAbsentAtAdmission); recErr != nil {
 			s.agentLifecycleLog.Warn("Failed to write broker workspace record",
 				append([]any{"agent_id", req.ID, "project_id", req.ProjectID}, identityErrorAttrs(recErr)...)...)
+		}
+	}
+	if workspaceDir != "" && req.ProjectID != "" {
+		if checkErr := s.withCheckedWorkspaceConfig(workspaceDir, req.ProjectID, req.ProjectSlug, func() {}); checkErr != nil {
+			s.agentLifecycleLog.Warn("Workspace config state check failed after bootstrap",
+				"agent_id", req.ID, "project_id", req.ProjectID, "error", checkErr)
 		}
 	}
 
@@ -4787,15 +4811,16 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			// registration over and runs Manager.Start; the 202 carries the
 			// launch echo. A refusal has written its own answer.
 			ownedHandoff = s.beginAsyncStart(w, r, ctx, ss, span, opts, mgr, asyncStartInputs{
-				id:               id,
-				projectID:        projectID,
-				hubAgentID:       hubAgentID,
-				launchID:         startReq.LaunchID,
-				timeoutSeconds:   startReq.LaunchTimeoutSeconds,
-				keepaliveSeconds: startReq.LaunchKeepaliveSeconds,
-				receivedAt:       startReceivedAt,
-				runtimeName:      resolvedRuntimeType,
-				owned:            sc.ownedStart,
+				id:                       id,
+				projectID:                projectID,
+				hubAgentID:               hubAgentID,
+				launchID:                 startReq.LaunchID,
+				timeoutSeconds:           startReq.LaunchTimeoutSeconds,
+				keepaliveSeconds:         startReq.LaunchKeepaliveSeconds,
+				receivedAt:               startReceivedAt,
+				runtimeName:              resolvedRuntimeType,
+				owned:                    sc.ownedStart,
+				projectPathFromContainer: startProjectPathFromContainer,
 			})
 			return
 		}
@@ -4809,6 +4834,12 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			s.writeStartRegistrationError(w, span, id, projectID, opts.RunID, errCreateStartCancelled)
 			return
 		}
+	}
+	if sce := s.verifyWorkspaceConfigRecordLocked(ctx, opts.ProjectPath, projectID, opts.Name, startProjectPathFromContainer); sce != nil {
+		s.pendingResume.dropIfRun(prKey, opts.RunID)
+		span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
+		s.writeStartContextError(w, sce, "start agent", "agent_id", id, "project_id", projectID)
+		return
 	}
 	defer s.reportRuntimePanic(ctx, w, mgr, id, projectID, opts.RunID, "start agent")
 	agentInfo, err := mgr.Start(ctx, opts)
@@ -4849,7 +4880,10 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
 		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
+		wsConfigErr, isWSConfigErr := workspaceConfigChangedFrom(err)
 		switch {
+		case isWSConfigErr:
+			writeError(w, http.StatusConflict, ErrCodeValidationError, wsConfigErr.Error(), details)
 		case unusable:
 			s.writeUnusableProvisioner(w, ue, "start agent", id, details)
 		case isHostedRefusal:
@@ -5962,6 +5996,11 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// the stop refuses the cases visible without Start's resolution.
 	opts.PriorStatus = restartReq.PriorStatus
 	ctx = s.withHarnessConfigPolicy(ctx)
+	if sce := s.verifyWorkspaceConfigRecordLocked(ctx, opts.ProjectPath, projectID, agentName, projectPathFromContainer); sce != nil {
+		trace.SpanFromContext(ctx).SetStatus(codes.Error, "hub-managed workspace configuration check failed")
+		s.writeStartContextError(w, sce, "restart agent", "agent_id", id, "project_id", projectID)
+		return
+	}
 	agentInfo, err := mgr.Start(ctx, opts)
 	err = s.completeOwnedStart(ctx, mgr, opts.RunID, err, true)
 	if err != nil {
@@ -5985,6 +6024,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// The stop above and Manager.Start may have acted, so mark the
 		// failure for the hub, and report the run the runtime holds now.
 		details := s.startFailureDetails(ctx, mgr, id, projectID, opts.RunID)
+		if ce, ok := workspaceConfigChangedFrom(err); ok {
+			writeError(w, http.StatusConflict, ErrCodeValidationError, ce.Error(), details)
+			return
+		}
 		if ue, ok := unusableProvisionerFrom(err); ok {
 			s.writeUnusableProvisioner(w, ue, "restart agent", id, details)
 			return

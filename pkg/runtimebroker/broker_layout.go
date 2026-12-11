@@ -155,7 +155,7 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug, ag
 	}
 
 	repFindings := scopedRep.RepairableForLaunch(projectSlug, agentName)
-	unrepFindings := scopedRep.UnrepairableForLaunch(projectSlug, agentName)
+	unrepFindings := filterLaunchLayoutFindings(scopedRep.UnrepairableForLaunch(projectSlug, agentName))
 
 	// Fast path: no findings for this launch.
 	if len(repFindings) == 0 && len(unrepFindings) == 0 {
@@ -223,7 +223,7 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug, ag
 		s.updateLayoutState(fullRep)
 		scopedRep = fullRep
 		repFindings = scopedRep.RepairableForLaunch(projectSlug, agentName)
-		unrepFindings = scopedRep.UnrepairableForLaunch(projectSlug, agentName)
+		unrepFindings = filterLaunchLayoutFindings(scopedRep.UnrepairableForLaunch(projectSlug, agentName))
 	} else if s.layoutDegraded.Load() && !scopedRep.HasUnrepairableHost() {
 		if fullRep, fullErr := brokerlayout.Scan(globalDir); fullErr == nil {
 			s.updateLayoutState(fullRep)
@@ -245,6 +245,23 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug, ag
 		}
 	}
 	return nil
+}
+
+// filterLaunchLayoutFindings excludes workspace-config-record conflict findings
+// from brokerLayoutRefusal because checkWorkspaceConfigRecord enforces them
+// under the workspace lock with the canonical HTTP 409 validation_error.
+func filterLaunchLayoutFindings(findings []brokerlayout.Finding) []brokerlayout.Finding {
+	if len(findings) == 0 {
+		return nil
+	}
+	var out []brokerlayout.Finding
+	for _, f := range findings {
+		if f.Kind == brokerlayout.KindWorkspaceConfigConflict {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // brokerLayoutRefusal builds a path-free refusal error for layout findings.

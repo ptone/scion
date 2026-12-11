@@ -141,12 +141,13 @@ type launchCtx struct {
 	projectID string
 	// keepalive is the Hub's keepalive interval (LaunchKeepaliveSeconds);
 	// zero uses the sender's default.
-	keepalive       time.Duration
-	opts            api.StartOptions
-	mgr             agent.Manager
-	runtimeName     string
-	key             launchKey
-	sharedWorkspace bool
+	keepalive                time.Duration
+	opts                     api.StartOptions
+	mgr                      agent.Manager
+	runtimeName              string
+	key                      launchKey
+	sharedWorkspace          bool
+	projectPathFromContainer bool
 	// owned is the flat instance's ownership mirror for this run, handed
 	// over when the launch was accepted (nil on a legacy Runtime Broker).
 	owned *ownedStart
@@ -285,6 +286,14 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, sce.Message, "")
 		return
 	}
+	wsProjectID := lc.projectID
+	if wsProjectID == "" {
+		wsProjectID = lc.opts.HubProjectID
+	}
+	if sce := s.verifyWorkspaceConfigRecordLocked(ctx, lc.opts.ProjectPath, wsProjectID, layoutAgentName, lc.projectPathFromContainer); sce != nil {
+		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, sce.Message, "")
+		return
+	}
 
 	// Step 2: write the shared marker (create launches only). There is no
 	// superseded launch to wait for here: the create already registered
@@ -347,6 +356,10 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 		return
 	}
 	lc.opts = opts
+	if sce := s.verifyWorkspaceConfigRecordLocked(ctx, lc.opts.ProjectPath, wsProjectID, layoutAgentName, lc.projectPathFromContainer); sce != nil {
+		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, sce.Message, "")
+		return
+	}
 	// Runtime hooks (design §3.8.3, §3.8.4): a Hub-answered checkpoint
 	// immediately before each resource-creating call, and each created
 	// resource recorded for CleanupLaunch.
@@ -1117,6 +1130,9 @@ const projectPathNotInitializedLaunchText = "the project path on the Runtime Bro
 // matches. op names the operation in the template-not-found text (see
 // launchOp).
 func classifyStartErrorCode(err error, templateSlug, op string) (code, message string) {
+	if ce, ok := workspaceConfigChangedFrom(err); ok {
+		return api.LaunchCodeRuntimeError, ce.Error()
+	}
 	if errors.Is(err, appcache.ErrCacheFull) {
 		return api.LaunchCodeAppCacheFull, launchFailureText[api.LaunchCodeAppCacheFull]
 	}

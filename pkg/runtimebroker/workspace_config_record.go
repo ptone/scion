@@ -373,3 +373,39 @@ func (s *Server) workspaceConfigStartContextError(err error, agentName string) *
 	}
 	return &startContextError{Status: http.StatusConflict, Message: err.Error(), OriginalErr: err}
 }
+
+// verifyWorkspaceConfigRecordLocked re-checks the workspace-config record
+// under the workspace lock. Returns nil when projectPath is empty,
+// fromContainer is true, or workspaceConfigRecordFor does not apply.
+func (s *Server) verifyWorkspaceConfigRecordLocked(ctx context.Context, projectPath, projectID, agentName string, fromContainer bool) *startContextError {
+	if projectPath == "" || fromContainer {
+		return nil
+	}
+	if _, _, ok, err := workspaceConfigRecordFor(projectPath, projectID); err != nil {
+		return s.workspaceConfigStartContextError(&workspaceConfigChangedError{
+			Path:   projectPath,
+			Reason: "the workspace path cannot be resolved",
+		}, agentName)
+	} else if !ok {
+		return nil
+	}
+	var checkErr error
+	if err := s.withWorkspaceLock(ctx, func() {
+		checkErr = checkWorkspaceConfigRecord(projectPath, projectID)
+	}, projectPath); err != nil {
+		return &startContextError{Status: http.StatusInternalServerError, Message: "project workspace lock failed", OriginalErr: err}
+	}
+	if checkErr != nil {
+		return s.workspaceConfigStartContextError(checkErr, agentName)
+	}
+	return nil
+}
+
+// workspaceConfigChangedFrom extracts a *workspaceConfigChangedError from err.
+func workspaceConfigChangedFrom(err error) (*workspaceConfigChangedError, bool) {
+	var ce *workspaceConfigChangedError
+	if errors.As(err, &ce) {
+		return ce, true
+	}
+	return nil, false
+}
