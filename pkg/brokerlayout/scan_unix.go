@@ -955,6 +955,23 @@ func (s *scanner) auditWorkspaceConfigRecords() {
 		}
 
 		scionPath := filepath.Join(cleanPath, config.DotScion)
+		recordedDesc := describeWorkspaceConfigState(rec.State)
+		foundDesc := "unreadable"
+		if obsErr == nil {
+			foundDesc = describeWorkspaceConfigState(found)
+		}
+		var remediation string
+		if rec.State.Kind == "absent" {
+			remediation = fmt.Sprintf(
+				"recorded=%s, found=%s: stop running agents in project %s, remove unexpected entry %s without copying files from it (use unlink if it is a symlink), then resume unaffected agents ('scion resume <agent>') or delete and recreate affected agents ('scion delete <agent>' then 'scion start <agent>')",
+				recordedDesc, foundDesc, slug, shellQuote(scionPath),
+			)
+		} else {
+			remediation = fmt.Sprintf(
+				"recorded=%s, found=%s: stop running agents in project %s and restore the recorded .scion entry at %s or re-provision the project workspace",
+				recordedDesc, foundDesc, slug, shellQuote(scionPath),
+			)
+		}
 		s.report.Findings = append(s.report.Findings, Finding{
 			Kind:        KindWorkspaceConfigConflict,
 			Disposition: Unrepairable,
@@ -962,11 +979,28 @@ func (s *scanner) auditWorkspaceConfigRecords() {
 			Path:        scionPath,
 			Root:        recordsDirName,
 			Scope:       ScopeProject(slug),
-			Remediation: fmt.Sprintf(
-				"stop running agents in project %s, remove unexpected entry %s without copying files from it (use unlink if it is a symlink), then resume unaffected agents or run 'scion restart <agent>' to regenerate affected agents from Hub records",
-				slug, shellQuote(scionPath),
-			),
+			Remediation: remediation,
 		})
+	}
+}
+
+func describeWorkspaceConfigState(st workspaceConfigStateJSON) string {
+	switch st.Kind {
+	case "absent":
+		return "absent"
+	case "directory":
+		if st.Detail != "" {
+			return "directory(" + st.Detail + ")"
+		}
+		return "directory(no project-id)"
+	case "marker":
+		return "marker"
+	case "symlink":
+		return "symlink"
+	case "other":
+		return "other"
+	default:
+		return st.Kind
 	}
 }
 

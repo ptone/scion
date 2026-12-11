@@ -32,12 +32,12 @@ A `.scion` that is a symbolic link in such a workspace is refused at start, beca
 If a Hub-managed workspace refuses starts because its `.scion` entry no longer matches the state recorded by the Runtime Broker:
 
 1. **Stop running agents** in the affected project (`scion stop <agent>`).
-2. **Confirm the mismatch** on the Runtime Broker host by running `scion doctor` and inspecting the `broker-workspace-config` check.
-3. **Discard the unexpected `.scion` entry** on the Runtime Broker host without copying, moving, or importing any files or agent directories from inside it:
-   - If the entry is a symbolic link, remove the link with `unlink <workspace>/.scion`.
-   - If it is a directory or file (confirm `[ ! -L <workspace>/.scion ]` first), remove it with `rm -rf -- <workspace>/.scion`.
+2. **Confirm the mismatch** on the Runtime Broker host by running `scion doctor` and inspecting the `broker-workspace-config` check (which reports the recorded vs. found state).
+3. **Resolve the `.scion` mismatch** on the Runtime Broker host according to the recorded state:
+   - If the recorded state is `absent`, discard the unexpected `.scion` entry without copying, moving, or importing any files or agent directories from inside it: use `unlink <workspace>/.scion` if it is a symbolic link, or confirm `[ ! -L <workspace>/.scion ]` and run `rm -rf -- <workspace>/.scion` for a directory or file.
+   - If a recorded `.scion` directory was modified or removed, restore the recorded `.scion` entry or re-provision the project workspace.
 4. **Resume unaffected agents** (`scion resume <agent>`).
-5. **Regenerate affected agents from Hub records** by running `scion restart <agent>` (or deleting and recreating the agent) for any agent whose broker-side state is missing; `scion restart` re-hydrates the agent cleanly from Hub records.
+5. **Recreate affected agents** whose broker-side state is missing by running `scion delete <agent>` followed by `scion start <agent>` (or triggering a restart from the Hub Web UI / API to re-hydrate the agent cleanly from Hub records).
 
 When a `shared-plain` workspace is a git repository, Docker and Podman keep the `.git` root writable so agents can commit and switch branches, while mounting `.git` administrative paths (`hooks`, `info`, `worktrees`, `objects/info` and `config.worktree`) and a redacted per-agent copy of `.git/config` (with `credential.*`, `http.<url>.extraheader`, `http.<url>.cookiefile` and `sendemail.smtppass` removed and user names and passwords stripped from URLs) read-only. Before starting the agent, Scion checks `.git/config`, reachable `config.worktree` layers, and any reachable submodules against the repository git config allow-list. Settings that name a command or a hook location (such as `core.editor`, `core.hooksPath`, `core.fsmonitor`, `core.pager`, `core.sshCommand`, `alias.*` or `*.program`) are left out of the agent's copy of `.git/config`, and the agent's status message names them. Scion refuses the start if such a setting is in a raw layer (`config.worktree` or submodule config), or if any of these is present: another unallowed key, `include`/`includeIf`, a credential setting in a raw layer, a root-level `.git/commondir` or `.git/gitdir` file, or an unsafe submodule entry. Git-backed `shared-plain` workspaces are refused at start on the Apple `container` runtime (which cannot bind-mount single files) and on Kubernetes with NFS storage; see [Git that Scion runs on the host](/scion/local/workspace/#git-that-scion-runs-on-the-host).
 

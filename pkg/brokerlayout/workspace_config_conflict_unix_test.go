@@ -22,12 +22,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-func writeTestWorkspaceConfigRecord(t *testing.T, globalDir, wsPath, projectID, kind string) {
+func writeTestWorkspaceConfigRecord(t *testing.T, globalDir, wsPath, projectID, kind, detail string) {
 	t.Helper()
 	recDir := filepath.Join(globalDir, "workspace-config-records")
 	if err := os.MkdirAll(recDir, 0o700); err != nil {
@@ -40,7 +41,7 @@ func writeTestWorkspaceConfigRecord(t *testing.T, globalDir, wsPath, projectID, 
 		Version:      1,
 		Path:         canonical,
 		HubProjectID: projectID,
-		State:        workspaceConfigStateJSON{Kind: kind},
+		State:        workspaceConfigStateJSON{Kind: kind, Detail: detail},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,7 @@ func writeTestWorkspaceConfigRecord(t *testing.T, globalDir, wsPath, projectID, 
 
 func TestScan_WorkspaceConfigConflictDetectedAsUnrepairable(t *testing.T) {
 	const projID = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "660e8400-e29b-41d4-a716-446655440000"
 
 	t.Run("absent to directory and absent to symlink detected; matching record clean", func(t *testing.T) {
 		globalDir := filepath.Join(t.TempDir(), config.DotScion)
@@ -67,9 +69,9 @@ func TestScan_WorkspaceConfigConflictDetectedAsUnrepairable(t *testing.T) {
 			}
 		}
 
-		writeTestWorkspaceConfigRecord(t, globalDir, wsClean, projID, "absent")
-		writeTestWorkspaceConfigRecord(t, globalDir, wsDir, projID, "absent")
-		writeTestWorkspaceConfigRecord(t, globalDir, wsLink, projID, "absent")
+		writeTestWorkspaceConfigRecord(t, globalDir, wsClean, projID, "absent", "")
+		writeTestWorkspaceConfigRecord(t, globalDir, wsDir, projID, "absent", "")
+		writeTestWorkspaceConfigRecord(t, globalDir, wsLink, projID, "absent", "")
 
 		// Create unexpected entries on wsDir and wsLink.
 		dirScion := filepath.Join(wsDir, config.DotScion)
@@ -116,6 +118,15 @@ func TestScan_WorkspaceConfigConflictDetectedAsUnrepairable(t *testing.T) {
 			if f.Scope != ScopeProject(slug) {
 				t.Errorf("%s: Scope = %+v, want %+v", slug, f.Scope, ScopeProject(slug))
 			}
+			if !strings.Contains(f.Remediation, "recorded=absent") {
+				t.Errorf("%s: Remediation missing recorded=absent: %q", slug, f.Remediation)
+			}
+			if strings.Contains(f.Remediation, "scion restart") {
+				t.Errorf("%s: Remediation must not reference non-existent 'scion restart': %q", slug, f.Remediation)
+			}
+			if !strings.Contains(f.Remediation, "scion delete") || !strings.Contains(f.Remediation, "scion start") {
+				t.Errorf("%s: Remediation missing supported delete/start flow: %q", slug, f.Remediation)
+			}
 		}
 
 		// Apply must never mutate or remove <ws>/.scion.
@@ -127,6 +138,67 @@ func TestScan_WorkspaceConfigConflictDetectedAsUnrepairable(t *testing.T) {
 		}
 		if _, err := os.Lstat(linkScion); err != nil {
 			t.Errorf("Apply mutated symlink %s: %v", linkScion, err)
+		}
+	})
+
+	t.Run("non-absent recorded state directs restore rather than removal", func(t *testing.T) {
+		globalDir := filepath.Join(t.TempDir(), config.DotScion)
+		wsMissing := filepath.Join(globalDir, config.ProjectsDir, "proj-missing")
+		wsDrifted := filepath.Join(globalDir, config.ProjectsDir, "proj-drifted")
+		for _, d := range []string{globalDir, filepath.Join(globalDir, config.ProjectsDir), wsMissing, wsDrifted} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// directory -> absent
+		writeTestWorkspaceConfigRecord(t, globalDir, wsMissing, projID, "directory", projID)
+		// directory(projID) -> directory(otherID)
+		writeTestWorkspaceConfigRecord(t, globalDir, wsDrifted, projID, "directory", projID)
+		driftedScion := filepath.Join(wsDrifted, config.DotScion)
+		if err := os.MkdirAll(driftedScion, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteProjectID(driftedScion, otherID); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Scan(globalDir)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		if rep.HasUnrepairableHost() {
+			t.Fatal("HasUnrepairableHost() = true, want false")
+		}
+
+		conflicts := map[string]Finding{}
+		for _, f := range rep.Findings {
+			if f.Kind == KindWorkspaceConfigConflict {
+				conflicts[f.Scope.Slug] = f
+			}
+		}
+		if len(conflicts) != 2 {
+			t.Fatalf("got %d workspace_config_conflict findings (%+v), want 2", len(conflicts), conflicts)
+		}
+
+		fMissing := conflicts["proj-missing"]
+		if !strings.Contains(fMissing.Remediation, "recorded=directory("+projID+")") || !strings.Contains(fMissing.Remediation, "found=absent") {
+			t.Errorf("proj-missing remediation missing recorded/found state: %q", fMissing.Remediation)
+		}
+		fDrifted := conflicts["proj-drifted"]
+		if !strings.Contains(fDrifted.Remediation, "recorded=directory("+projID+")") || !strings.Contains(fDrifted.Remediation, "found=directory("+otherID+")") {
+			t.Errorf("proj-drifted remediation missing recorded/found state: %q", fDrifted.Remediation)
+		}
+		for _, f := range []Finding{fMissing, fDrifted} {
+			if strings.Contains(f.Remediation, "remove unexpected entry") || strings.Contains(f.Remediation, "rm -rf") {
+				t.Errorf("%s: non-absent remediation must not instruct deletion: %q", f.Scope.Slug, f.Remediation)
+			}
+			if !strings.Contains(f.Remediation, "restore the recorded .scion entry") {
+				t.Errorf("%s: non-absent remediation missing restore guidance: %q", f.Scope.Slug, f.Remediation)
+			}
 		}
 	})
 }

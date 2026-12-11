@@ -194,6 +194,10 @@ func TestCheckDoctorBrokerLayout_WorkspaceConfigConflict(t *testing.T) {
 	wc = findDoctorCheck(t, checks, doctorBrokerWorkspaceConfigCheckName)
 	assert.Equal(t, "fail", wc.Status)
 	assert.Contains(t, wc.Message, "proj-conflict")
+	assert.Contains(t, wc.Remediation, "recorded=absent")
+	assert.Contains(t, wc.Remediation, "found=directory")
 	assert.Contains(t, wc.Remediation, "without copying files from it")
-	assert.Contains(t, wc.Remediation, "scion restart")
+	assert.Contains(t, wc.Remediation, "scion delete")
+	assert.Contains(t, wc.Remediation, "scion start")
+	assert.NotContains(t, wc.Remediation, "scion restart")
 }
