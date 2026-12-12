@@ -79,7 +79,7 @@ func TestTriggerAuthoringAudit_AllWriteSitesUseHelper(t *testing.T) {
 
 	t.Run("negative_control_bypass_create_trigger", func(t *testing.T) {
 		dir := t.TempDir()
-		writeSyntheticHubFile(t, dir, "pkg/hub/rogue_create.go", `package hub
+		triggerAuditWriteSyntheticFile(t, dir, "pkg/hub/rogue_create.go", `package hub
 func rogueCreate(tx any) {
 	_ = tx.(interface{ CreateTrigger(any, any) error }).CreateTrigger(nil, nil)
 }
@@ -88,14 +88,14 @@ func rogueCreate(tx any) {
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "rogue_create.go:rogueCreate") || !containsSubstring(got, "CreateTrigger") {
+		if !triggerAuditContainsSubstring(got, "rogue_create.go:rogueCreate") || !triggerAuditContainsSubstring(got, "CreateTrigger") {
 			t.Fatalf("expected negative control to catch CreateTrigger bypass, got violations: %v", got)
 		}
 	})
 
 	t.Run("negative_control_bypass_update_trigger", func(t *testing.T) {
 		dir := t.TempDir()
-		writeSyntheticHubFile(t, dir, "pkg/hub/triggerhandlers/rogue_update.go", `package triggerhandlers
+		triggerAuditWriteSyntheticFile(t, dir, "pkg/hub/triggerhandlers/rogue_update.go", `package triggerhandlers
 func (svc Service) rogueUpdate(tx any) {
 	_ = tx.(interface{ UpdateTrigger(any, any, any, int64, any) error }).UpdateTrigger(nil, nil, nil, 1, nil)
 }
@@ -104,14 +104,14 @@ func (svc Service) rogueUpdate(tx any) {
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "rogue_update.go:(Service).rogueUpdate") || !containsSubstring(got, "UpdateTrigger") {
+		if !triggerAuditContainsSubstring(got, "rogue_update.go:(Service).rogueUpdate") || !triggerAuditContainsSubstring(got, "UpdateTrigger") {
 			t.Fatalf("expected negative control to catch UpdateTrigger bypass, got violations: %v", got)
 		}
 	})
 
 	t.Run("negative_control_bypass_update_trigger_status", func(t *testing.T) {
 		dir := t.TempDir()
-		writeSyntheticHubFile(t, dir, "pkg/hub/triggerhandlers/rogue_resume.go", `package triggerhandlers
+		triggerAuditWriteSyntheticFile(t, dir, "pkg/hub/triggerhandlers/rogue_resume.go", `package triggerhandlers
 func (svc Service) rogueResume(tx any) {
 	_, _ = tx.(interface{ UpdateTriggerStatus(any, string, string, string, int64) (int64, error) }).UpdateTriggerStatus(nil, "id", "active", "", 1)
 }
@@ -120,14 +120,14 @@ func (svc Service) rogueResume(tx any) {
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "rogue_resume.go:(Service).rogueResume") || !containsSubstring(got, "UpdateTriggerStatus") {
+		if !triggerAuditContainsSubstring(got, "rogue_resume.go:(Service).rogueResume") || !triggerAuditContainsSubstring(got, "UpdateTriggerStatus") {
 			t.Fatalf("expected negative control to catch UpdateTriggerStatus bypass, got violations: %v", got)
 		}
 	})
 
 	t.Run("negative_control_direct_audit_literal_outside_helper", func(t *testing.T) {
 		dir := t.TempDir()
-		writeSyntheticHubFile(t, dir, "pkg/hub/rogue_audit.go", `package hub
+		triggerAuditWriteSyntheticFile(t, dir, "pkg/hub/rogue_audit.go", `package hub
 type MutationAuditRecord struct { MutationType string }
 func rogueAudit() any {
 	return &MutationAuditRecord{MutationType: "trigger_create"}
@@ -137,14 +137,14 @@ func rogueAudit() any {
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "rogue_audit.go:rogueAudit") || !containsSubstring(got, "trigger_create") {
+		if !triggerAuditContainsSubstring(got, "rogue_audit.go:rogueAudit") || !triggerAuditContainsSubstring(got, "trigger_create") {
 			t.Fatalf("expected negative control to catch direct trigger_create audit outside helper, got violations: %v", got)
 		}
 	})
 
 	t.Run("negative_control_stale_allowlist_entry", func(t *testing.T) {
 		dir := t.TempDir()
-		writeSyntheticHubFile(t, dir, "pkg/hub/empty.go", `package hub
+		triggerAuditWriteSyntheticFile(t, dir, "pkg/hub/empty.go", `package hub
 func noop() {}
 `)
 		got, _, _, sErr := scanTreeForTriggerAuthoringAudit(dir, map[string]bool{
@@ -153,7 +153,7 @@ func noop() {}
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "stale allow-list entry") || !containsSubstring(got, "vanishedPause") {
+		if !triggerAuditContainsSubstring(got, "stale allow-list entry") || !triggerAuditContainsSubstring(got, "vanishedPause") {
 			t.Fatalf("expected negative control to catch stale allow-list entry, got violations: %v", got)
 		}
 	})
@@ -285,7 +285,7 @@ func scanTreeForTriggerAuthoringAudit(
 				continue
 			}
 			violations = append(violations, fmt.Sprintf("%s calls %s without calling WriteTriggerAuthoringAudit",
-				declKey, strings.Join(uniqueSortedStrings(mutatorCalls), ", ")))
+				declKey, strings.Join(triggerAuditUniqueSorted(mutatorCalls), ", ")))
 		}
 		return nil
 	})
@@ -406,7 +406,7 @@ func auditRecordAuthoringKind(lit *ast.CompositeLit) (string, bool) {
 	return "", false
 }
 
-func writeSyntheticHubFile(t *testing.T, root, rel, content string) {
+func triggerAuditWriteSyntheticFile(t *testing.T, root, rel, content string) {
 	t.Helper()
 	full := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -417,7 +417,7 @@ func writeSyntheticHubFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-func containsSubstring(lines []string, sub string) bool {
+func triggerAuditContainsSubstring(lines []string, sub string) bool {
 	for _, l := range lines {
 		if strings.Contains(l, sub) {
 			return true
@@ -426,7 +426,7 @@ func containsSubstring(lines []string, sub string) bool {
 	return false
 }
 
-func uniqueSortedStrings(in []string) []string {
+func triggerAuditUniqueSorted(in []string) []string {
 	m := make(map[string]struct{}, len(in))
 	for _, s := range in {
 		m[s] = struct{}{}
