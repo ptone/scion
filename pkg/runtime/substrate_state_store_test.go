@@ -1010,62 +1010,151 @@ func TestSubstrateStatePersistence_StaleNotFoundDeleteProtectsNewerIncarnation(t
 
 	t.Run("stale Delete with NotFound preserves concurrently recreated actor (with or without RunID)", func(t *testing.T) {
 		for _, staleRunID := range []string{"run-old", ""} {
-			name := "runID=" + staleRunID
-			if staleRunID == "" {
-				name = "empty-runID"
+			for _, sharedCache := range []bool{false, true} {
+				name := "runID=" + staleRunID
+				if staleRunID == "" {
+					name = "empty-runID"
+				}
+				if sharedCache {
+					name += "/shared-cache"
+				} else {
+					name += "/isolated-cache"
+				}
+				t.Run(name, func(t *testing.T) {
+					backend := newStatefulSubstrateTestBackend(t)
+					k8sClient := k8sfake.NewClientset()
+					const sharedActorName = "demo-proj--raced"
+					cacheA := newIsolatedSubstrateStateCache()
+					cacheB := cacheA
+					if !sharedCache {
+						cacheB = newIsolatedSubstrateStateCache()
+					}
+					rtCreator := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
+						StateNamespace: stateNS,
+						BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
+					})
+					rtCreator.stateCache = cacheA
+					// Pin the replacement actor name to exercise same-ID replacement
+					// protection (e.g. legacy actors or deterministic collisions).
+					rtCreator.newActorName = func() string { return sharedActorName }
+
+					var createdID string
+					racedClient := &raceDeleteControlClient{
+						statefulSubstrateTestBackend: backend,
+						// When staleRunID != "", Delete returns early on GetActor
+						// NotFound without calling DeleteActor; fire the concurrent
+						// recreate when GetActor returns NotFound in that path.
+						fireOnGet: staleRunID != "",
+						onNotFoundDelete: func() {
+							var err error
+							createdID, err = rtCreator.Run(ctx, persistentRunConfig(projectID, "raced", agentID, "run-new", "new-incarnation-secret-12345"))
+							if err != nil {
+								t.Errorf("concurrent Run() failed: %v", err)
+							}
+						},
+					}
+					rtDeleter := NewSubstrateRuntimeForTest(racedClient, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
+						StateNamespace: stateNS,
+						BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
+					})
+					rtDeleter.stateCache = cacheB
+
+					id := substrateAtespaceName(projectID) + "/" + sharedActorName
+					if err := rtDeleter.Delete(ctx, RunRef{ID: id, RunID: staleRunID}); err != nil {
+						t.Fatalf("stale Delete() error = %v", err)
+					}
+					if createdID != id {
+						t.Fatalf("concurrent Run created %q, want %q", createdID, id)
+					}
+
+					// The new incarnation's persisted Secret must remain intact.
+					store := newK8sSubstrateStateStore(k8sClient, stateNS)
+					loaded, err := store.LoadByID(ctx, id)
+					if err != nil || loaded == nil || loaded.ControlToken == "" {
+						t.Fatalf("new incarnation Secret wiped by stale Delete: (%+v, %v)", loaded, err)
+					}
+
+					// Immediately after Delete — BEFORE Exec or List can repopulate —
+					// verify the live replacement actor's control token and record
+					// remain intact in rtDeleter's local cache.
+					if tok, ok := rtDeleter.controlTokenFor(id); !ok || tok != loaded.ControlToken {
+						t.Fatalf("controlTokenFor(%q) immediately after stale Delete = (%q, %v), want (%q, true)", id, tok, ok, loaded.ControlToken)
+					}
+					if runID := rtDeleter.recordedRunIDForUID(loaded.ActorUID); runID != "run-new" {
+						t.Fatalf("recordedRunIDForUID(%q) immediately after stale Delete = %q, want %q", loaded.ActorUID, runID, "run-new")
+					}
+
+					if out, err := rtDeleter.Exec(ctx, id, []string{"still-alive"}); err != nil || out != "ok:still-alive" {
+						t.Fatalf("Exec on new incarnation after stale Delete = (%q, %v), want (ok:still-alive, nil)", out, err)
+					}
+				})
 			}
-			t.Run(name, func(t *testing.T) {
-				backend := newStatefulSubstrateTestBackend(t)
-				k8sClient := k8sfake.NewClientset()
-				const sharedActorName = "demo-proj--raced"
-				rtCreator := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
-					StateNamespace: stateNS,
-					BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
-				})
-				rtCreator.stateCache = newIsolatedSubstrateStateCache()
-				// Pin the replacement actor name to exercise same-ID replacement
-				// protection (e.g. legacy actors or deterministic collisions).
-				rtCreator.newActorName = func() string { return sharedActorName }
+		}
+	})
 
-				var createdID string
-				racedClient := &raceDeleteControlClient{
-					statefulSubstrateTestBackend: backend,
-					// When staleRunID != "", Delete returns early on GetActor
-					// NotFound without calling DeleteActor; fire the concurrent
-					// recreate when GetActor returns NotFound in that path.
-					fireOnGet: staleRunID != "",
-					onNotFoundDelete: func() {
-						var err error
-						createdID, err = rtCreator.Run(ctx, persistentRunConfig(projectID, "raced", agentID, "run-new", "new-incarnation-secret-12345"))
-						if err != nil {
-							t.Errorf("concurrent Run() failed: %v", err)
-						}
-					},
-				}
-				rtDeleter := NewSubstrateRuntimeForTest(racedClient, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
-					StateNamespace: stateNS,
-					BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
-				})
-				rtDeleter.stateCache = newIsolatedSubstrateStateCache()
+	t.Run("stale Delete with NotFound preserves live cache on store error during cleanup", func(t *testing.T) {
+		backend := newStatefulSubstrateTestBackend(t)
+		k8sClient := k8sfake.NewClientset()
+		const sharedActorName = "demo-proj--raced-err"
+		sharedCache := newIsolatedSubstrateStateCache()
 
-				id := substrateAtespaceName(projectID) + "/" + sharedActorName
-				if err := rtDeleter.Delete(ctx, RunRef{ID: id, RunID: staleRunID}); err != nil {
-					t.Fatalf("stale Delete() error = %v", err)
-				}
-				if createdID != id {
-					t.Fatalf("concurrent Run created %q, want %q", createdID, id)
-				}
+		rtCreator := NewSubstrateRuntimeForTest(backend, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
+			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
+		})
+		rtCreator.stateCache = sharedCache
+		rtCreator.newActorName = func() string { return sharedActorName }
 
-				// The new incarnation's persisted Secret must remain intact and Exec must work.
-				store := newK8sSubstrateStateStore(k8sClient, stateNS)
-				loaded, err := store.LoadByID(ctx, id)
-				if err != nil || loaded == nil || loaded.ControlToken == "" {
-					t.Fatalf("new incarnation Secret wiped by stale Delete: (%+v, %v)", loaded, err)
+		var failSecretGet atomic.Bool
+		k8sClient.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if failSecretGet.Load() {
+				return true, nil, errors.New("apiserver timeout")
+			}
+			return false, nil, nil
+		})
+
+		var createdID string
+		racedClient := &raceDeleteControlClient{
+			statefulSubstrateTestBackend: backend,
+			onNotFoundDelete: func() {
+				var err error
+				createdID, err = rtCreator.Run(ctx, persistentRunConfig(projectID, "raced-err", agentID, "run-new", "new-incarnation-secret-67890"))
+				if err != nil {
+					t.Errorf("concurrent Run() failed: %v", err)
 				}
-				if out, err := rtDeleter.Exec(ctx, id, []string{"still-alive"}); err != nil || out != "ok:still-alive" {
-					t.Fatalf("Exec on new incarnation after stale Delete = (%q, %v), want (ok:still-alive, nil)", out, err)
-				}
-			})
+				// Inject store failure after the replacement actor is saved,
+				// so cleanupDeletedActorState's deletePersistedState returns derr != nil.
+				failSecretGet.Store(true)
+			},
+		}
+		rtDeleter := NewSubstrateRuntimeForTest(racedClient, substrate.NewRouterClient(backend.srv.URL), k8sClient, config.V1SubstrateConfig{
+			StateNamespace: stateNS,
+			BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
+		})
+		rtDeleter.stateCache = sharedCache
+
+		id := substrateAtespaceName(projectID) + "/" + sharedActorName
+		if err := rtDeleter.Delete(ctx, RunRef{ID: id}); err != nil {
+			t.Fatalf("stale Delete() error = %v", err)
+		}
+		if createdID != id {
+			t.Fatalf("concurrent Run created %q, want %q", createdID, id)
+		}
+
+		failSecretGet.Store(false)
+		store := newK8sSubstrateStateStore(k8sClient, stateNS)
+		loaded, err := store.LoadByID(ctx, id)
+		if err != nil || loaded == nil || loaded.ControlToken == "" {
+			t.Fatalf("new incarnation Secret missing after store-error Delete: (%+v, %v)", loaded, err)
+		}
+
+		// Immediately after Delete — before Exec/List — live cache entries
+		// must remain intact instead of being blindly evicted on derr != nil.
+		if tok, ok := rtDeleter.controlTokenFor(id); !ok || tok != loaded.ControlToken {
+			t.Fatalf("controlTokenFor(%q) after store-error Delete = (%q, %v), want (%q, true)", id, tok, ok, loaded.ControlToken)
+		}
+		if runID := rtDeleter.recordedRunIDForUID(loaded.ActorUID); runID != "run-new" {
+			t.Fatalf("recordedRunIDForUID(%q) after store-error Delete = %q, want %q", loaded.ActorUID, runID, "run-new")
 		}
 	})
 

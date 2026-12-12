@@ -1689,18 +1689,20 @@ func (r *SubstrateRuntime) cleanupDeletedActorState(ctx context.Context, id, ate
 			if derr != nil {
 				runtimeLog().Warn("substrate: failed to delete persisted actor state secret after actor deletion",
 					"actor", id, "error", derr)
-			} else if deleted {
-				return r.clearDeletedLocalState(id, atespace, actorName, deletedUID, expectedRunID)
-			} else {
-				// Secret was either already absent or belongs to a different
-				// live incarnation/run; converge local cache to store without
-				// blind eviction.
-				if rerr := r.refreshStateByID(cleanupCtx, id); rerr != nil {
-					runtimeLog().Debug("substrate: post-delete persisted state refresh failed",
-						"actor", id, "error", rerr)
-				}
-				return r.clearDeletedLocalState(id, atespace, actorName, "", expectedRunID)
+				return false
 			}
+			if deleted {
+				return r.clearDeletedLocalState(id, atespace, actorName, deletedUID, expectedRunID)
+			}
+			// Secret was either already absent or belongs to a different
+			// live incarnation/run; converge local cache to store without
+			// blind eviction.
+			if rerr := r.refreshStateByID(cleanupCtx, id); rerr != nil {
+				runtimeLog().Debug("substrate: post-delete persisted state refresh failed",
+					"actor", id, "error", rerr)
+				return false
+			}
+			return !r.hasControlToken(id)
 		}
 	}
 	return r.clearDeletedLocalState(id, atespace, actorName, uid, expectedRunID)
