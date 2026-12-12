@@ -1804,8 +1804,8 @@ func (s *TriggerStore) UpdateTrigger(
 	// Reset consecutive error counters on any content edit or resume, while
 	// preserving them on status-only writes to paused (diagnostic value, e.g.
 	// PauseTriggerWithReason).
-	if fields != (store.TriggerFieldMask{}) &&
-		!(fields == (store.TriggerFieldMask{Status: true}) && tr.Status == store.TriggerStatusPaused) {
+	isStatusOnlyPause := fields == (store.TriggerFieldMask{Status: true}) && tr.Status == store.TriggerStatusPaused
+	if fields != (store.TriggerFieldMask{}) && !isStatusOnlyPause {
 		update = update.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
 	}
 
