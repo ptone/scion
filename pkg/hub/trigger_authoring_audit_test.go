@@ -137,18 +137,18 @@ func TestTriggerAuthoringAudit_AllActionTypesAndPathRegistry(t *testing.T) {
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
 		Name:          "audit-all-types-ep",
 		SignatureMode: store.WebhookSignatureModeScionV1,
-		DefaultTrigger: &CreateDefaultTriggerRequest{
-			Name:    "audit-default-tr",
+		DefaultTrigger: &WebhookEndpointDefaultTriggerSpec{
 			AgentID: f.targetAgent.ID,
+			Message: "default-trigger-msg",
 		},
 	})
 	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
 	var epResp WebhookEndpointCreatedResponse
 	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &epResp))
-	require.NotNil(t, epResp.DefaultTrigger)
+	require.NotEmpty(t, epResp.TriggerID)
 
-	// Site 2: default trigger creation emitted exactly 1 trigger.create audit.
-	defaultAudits := listTriggerAuthoringAuditsFor(t, f.store, epResp.DefaultTrigger.ID)
+	// Site 2: default trigger creation emitted exactly 1 trigger_create audit.
+	defaultAudits := listTriggerAuthoringAuditsFor(t, f.store, epResp.TriggerID)
 	require.Len(t, defaultAudits, 1)
 	defSum := decodeTriggerAuthoringSummary(t, defaultAudits[0])
 	assert.Equal(t, triggerhandlers.TriggerMutationTypeCreate, defSum.Kind)
@@ -561,16 +561,16 @@ func TestTriggerAuthoringAudit_ContentFreeAcrossAllSites(t *testing.T) {
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
 		Name:          "cf-ep",
 		SignatureMode: store.WebhookSignatureModeScionV1,
-		DefaultTrigger: &CreateDefaultTriggerRequest{
-			Name:      sentinelTrigName + "-def",
+		DefaultTrigger: &WebhookEndpointDefaultTriggerSpec{
 			AgentName: sentinelTargetName,
+			Message:   sentinelMsgBody,
 		},
 	})
 	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
 	var ep WebhookEndpointCreatedResponse
 	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
-	require.NotNil(t, ep.DefaultTrigger)
-	defAudits := listTriggerAuthoringAuditsFor(t, f.store, ep.DefaultTrigger.ID)
+	require.NotEmpty(t, ep.TriggerID)
+	defAudits := listTriggerAuthoringAuditsFor(t, f.store, ep.TriggerID)
 	require.Len(t, defAudits, 1)
 	assertRecordContentFree(t, "createWebhookEndpoint_defaultTrigger", defAudits[0])
 
