@@ -496,6 +496,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SCIMProvisioning:                     testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
 	experiments.RuleProposals:                        testAdminPolicyDeny,
+	experiments.TriggerAutoPause:                     testAdminPolicyDeny,
 	experiments.TriggerFireReclaim:                   testAdminPolicyDeny,
 	experiments.TriggersTargetAgentRead:              testAdminPolicyDeny,
 	experiments.MessagePolicies:                      testAdminPolicyDeny,

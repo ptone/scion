@@ -140,6 +140,9 @@ func (svc Service) pauseTriggerWithRetry(
 // projectID is empty, in every project (§5.6). Uses the same page size and
 // revision-CAS pattern as pauseSchedulesWithAuthority.
 func (svc Service) PauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
+	if principal.IsZero() {
+		return
+	}
 	if svc.d == nil {
 		return
 	}

@@ -1206,6 +1206,8 @@ func entTriggerToStore(e *ent.Trigger) *store.Trigger {
 		LastFireError:           e.LastFireError,
 		FireCount:               e.FireCount,
 		ErrorCount:              e.ErrorCount,
+		ConsecutiveErrorCount:   e.ConsecutiveErrorCount,
+		ConsecutiveErrorSince:   e.ConsecutiveErrorSince,
 		CreatedBy:               e.CreatedBy,
 		CreatedAt:               e.Created,
 		UpdatedAt:               e.Updated,
@@ -1466,8 +1468,13 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 		SetStatus(status).
 		SetFireCount(tr.FireCount).
 		SetErrorCount(tr.ErrorCount).
+		SetConsecutiveErrorCount(tr.ConsecutiveErrorCount).
 		SetCreated(createdAt).
 		SetUpdated(updatedAt)
+
+	if tr.ConsecutiveErrorSince != nil {
+		create.SetConsecutiveErrorSince(tr.ConsecutiveErrorSince.UTC().Truncate(time.Microsecond))
+	}
 
 	if tr.Description != "" {
 		create.SetDescription(tr.Description)
@@ -1794,6 +1801,13 @@ func (s *TriggerStore) UpdateTrigger(
 		update = setTriggerAttributionUpdate(update, *attribution)
 		update = setTriggerAuthorityCeilingUpdate(update, tr.AuthorityCeiling)
 	}
+	// Reset consecutive error counters on any content edit or resume, while
+	// preserving them on status-only writes to paused (diagnostic value, e.g.
+	// PauseTriggerWithReason).
+	if fields != (store.TriggerFieldMask{}) &&
+		!(fields == (store.TriggerFieldMask{Status: true}) && tr.Status == store.TriggerStatusPaused) {
+		update = update.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
+	}
 
 	affected, err := update.Save(ctx)
 	if err != nil {
@@ -1819,6 +1833,8 @@ func (s *TriggerStore) UpdateTrigger(
 	tr.Status = updated.Status
 	tr.StatusReason = updated.StatusReason
 	tr.Revision = updated.Revision
+	tr.ConsecutiveErrorCount = updated.ConsecutiveErrorCount
+	tr.ConsecutiveErrorSince = updated.ConsecutiveErrorSince
 	if fields.MatchRules {
 		tr.MatchRules, tr.MatchRulesCorrupt = unmarshalMatchRules(updated.MatchRules)
 	}
@@ -1850,6 +1866,9 @@ func (s *TriggerStore) UpdateTriggerStatus(ctx context.Context, id, status, reas
 		update = update.SetStatusReason(reason)
 	} else {
 		update = update.ClearStatusReason()
+	}
+	if status == store.TriggerStatusActive {
+		update = update.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
 	}
 	affected, err := update.Save(ctx)
 	if err != nil {
@@ -1902,6 +1921,29 @@ func isTriggerFireErrorStatus(status string) bool {
 	return status == store.TriggerFireStatusFailed ||
 		status == store.TriggerFireStatusRefused ||
 		status == store.TriggerFireStatusExpired
+}
+
+// isTriggerFireConsecutiveErrorStatus reports whether status counts toward the
+// consecutive-error auto-pause counter (ptone/scion#8587). Unlike
+// isTriggerFireErrorStatus, expired is neutral (it signals backlog, not a
+// broken action).
+func isTriggerFireConsecutiveErrorStatus(status string) bool {
+	return status == store.TriggerFireStatusFailed ||
+		status == store.TriggerFireStatusRefused
+}
+
+func applyConsecutiveErrorIncrement(ctx context.Context, c *ent.Client, tid uuid.UUID, effAt time.Time, counters *ent.TriggerUpdateOne) error {
+	cur, gErr := c.Trigger.Get(ctx, tid)
+	if gErr != nil {
+		return mapError(gErr)
+	}
+	effAtTrunc := effAt.UTC().Truncate(time.Microsecond)
+	if cur.ConsecutiveErrorSince == nil || cur.ConsecutiveErrorCount <= 0 || cur.ConsecutiveErrorSince.UTC().Before(effAtTrunc.Add(-store.TriggerAutoPauseWindow)) {
+		counters.SetConsecutiveErrorCount(1).SetConsecutiveErrorSince(effAtTrunc)
+	} else {
+		counters.AddConsecutiveErrorCount(1)
+	}
+	return nil
 }
 
 func isTriggerFireTerminalStatus(status string) bool {
@@ -2014,6 +2056,14 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 			if isTriggerFireErrorStatus(effStatus) {
 				counters.AddErrorCount(1)
 			}
+			switch {
+			case isTriggerFireConsecutiveErrorStatus(effStatus):
+				if aErr := applyConsecutiveErrorIncrement(ctx, c, tid, effAt, counters); aErr != nil {
+					return aErr
+				}
+			case effStatus == store.TriggerFireStatusFired:
+				counters.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
+			}
 			if uErr := counters.Exec(ctx); uErr != nil {
 				return mapError(uErr)
 			}
@@ -2031,7 +2081,13 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 				return mapError(uErr)
 			}
 		} else if isTriggerFireErrorStatus(effStatus) && !priorFlushedError {
-			if uErr := c.Trigger.UpdateOneID(tid).AddErrorCount(1).SetUpdated(now).Exec(ctx); uErr != nil {
+			counters := c.Trigger.UpdateOneID(tid).AddErrorCount(1).SetUpdated(now)
+			if isTriggerFireConsecutiveErrorStatus(effStatus) {
+				if aErr := applyConsecutiveErrorIncrement(ctx, c, tid, effAt, counters); aErr != nil {
+					return aErr
+				}
+			}
+			if uErr := counters.Exec(ctx); uErr != nil {
 				return mapError(uErr)
 			}
 			last := c.Trigger.Update().
