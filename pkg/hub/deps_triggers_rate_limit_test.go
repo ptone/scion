@@ -206,18 +206,8 @@ func TestAllowTriggerSimulate_PrincipalIsolationEmptyFallbackAndCeiling(t *testi
 	})
 
 	t.Run("slot_and_ceiling_namespaces_disjoint_for_nul_bearing_inputs", func(t *testing.T) {
-		srv := &Server{}
-		deps := triggerDeps{s: srv}
-		deps.SetTriggerSimulateRateWindow(time.Minute)
-
 		const targetProject = "proj-target"
-		for i := 1; i <= maxTriggerSimulatePerProjectPerWin; i++ {
-			require.True(t, deps.AllowTriggerSimulate(targetProject, fmt.Sprintf("user-%02d", i)))
-		}
 		ceilingKey := triggerSimulateProjectCeilingPrefix + targetProject
-		require.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count)
-		require.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
-			"target project must be at its per-project ceiling")
 
 		// Crafted NUL-bearing projectID/principalID pairs that would collide with
 		// a ceiling key if slot keys lacked a disjoint leading prefix.
@@ -249,12 +239,25 @@ func TestAllowTriggerSimulate_PrincipalIsolationEmptyFallbackAndCeiling(t *testi
 		}
 
 		for _, tc := range craftedInputs {
-			assert.True(t, deps.AllowTriggerSimulate(tc.projectID, tc.principalID),
-				"crafted input %s must use its own slot and not read target project ceiling", tc.name)
-			assert.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count,
-				"crafted input %s must not overwrite target project ceiling entry", tc.name)
-			assert.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
-				"target project ceiling must remain enforced after crafted input %s", tc.name)
+			t.Run(tc.name, func(t *testing.T) {
+				srv := &Server{}
+				deps := triggerDeps{s: srv}
+				deps.SetTriggerSimulateRateWindow(time.Minute)
+
+				for i := 1; i <= maxTriggerSimulatePerProjectPerWin; i++ {
+					require.True(t, deps.AllowTriggerSimulate(targetProject, fmt.Sprintf("user-%02d", i)))
+				}
+				require.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count)
+				require.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
+					"target project must be at its per-project ceiling")
+
+				assert.True(t, deps.AllowTriggerSimulate(tc.projectID, tc.principalID),
+					"crafted input must use its own slot and not read target project ceiling")
+				assert.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count,
+					"crafted input must not overwrite target project ceiling entry")
+				assert.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
+					"target project ceiling must remain enforced after crafted input")
+			})
 		}
 	})
 }
