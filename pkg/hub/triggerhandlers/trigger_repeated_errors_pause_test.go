@@ -134,13 +134,24 @@ func TestPauseTriggerForRepeatedErrors(t *testing.T) {
 	assert.False(t, (Service{}).PauseTriggerForRepeatedErrors(ctx, below.ID, TriggerAutoPauseThreshold, nil))
 }
 
-// TestPauseTriggersWithAuthority_ZeroPrincipalNoop verifies Addendum A1
-// fail-closed hardening: a zero principal pauses nothing, including legacy
-// triggers with no recorded authority.
+// TestPauseTriggersWithAuthority_ZeroPrincipalNoop verifies fail-closed
+// hardening: an empty or half-empty principal returns immediately without
+// scanning triggers and pauses nothing, including legacy triggers with no
+// recorded authority.
 func TestPauseTriggersWithAuthority_ZeroPrincipalNoop(t *testing.T) {
-	f := setupTriggersTestFixture(t)
+	var (
+		hook      *hubstorefakes.HookStore
+		rawStore  store.Store
+		listCalls int
+	)
+	f := setupTriggersTestFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		hook = h
+		rawStore = h.Store
+	}))
+	require.NotNil(t, hook)
+	require.NotNil(t, rawStore)
 	ctx := context.Background()
-	ts := f.store.(store.TriggerStore)
+	ts := rawStore.(store.TriggerStore)
 
 	// Legacy trigger with no recorded authority (zero InitiatorAttribution).
 	legacy := &store.Trigger{
@@ -177,11 +188,22 @@ func TestPauseTriggersWithAuthority_ZeroPrincipalNoop(t *testing.T) {
 	}
 	require.NoError(t, ts.CreateTrigger(ctx, attributed))
 
-	// Zero principal (empty struct, or half-empty) must be a no-op.
+	hook.OnListTriggers = func(c context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
+		listCalls++
+		return rawStore.ListTriggers(c, filter, opts)
+	}
+	defer func() { hook.OnListTriggers = nil }()
+
+	// Empty and half-empty principals (Kind only, ID only) must short-circuit
+	// before scanning triggers.
 	f.svc.PauseTriggersWithAuthority(ctx, f.projectID, store.ScheduleAuthorityPrincipal{}, nil)
 	f.svc.PauseTriggersWithAuthority(ctx, "", store.ScheduleAuthorityPrincipal{}, nil)
 	f.svc.PauseTriggersWithAuthority(ctx, f.projectID, store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser}, nil)
+	f.svc.PauseTriggersWithAuthority(ctx, "", store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser}, nil)
 	f.svc.PauseTriggersWithAuthority(ctx, f.projectID, store.ScheduleAuthorityPrincipal{ID: f.owner.ID}, nil)
+	f.svc.PauseTriggersWithAuthority(ctx, "", store.ScheduleAuthorityPrincipal{ID: f.owner.ID}, nil)
+
+	assert.Equal(t, 0, listCalls, "empty and half-empty principals must return before ListTriggers")
 
 	gotLegacy, err := ts.GetTrigger(ctx, legacy.ID)
 	require.NoError(t, err)
