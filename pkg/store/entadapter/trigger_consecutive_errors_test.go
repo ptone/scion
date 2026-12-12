@@ -236,4 +236,84 @@ func TestTriggerStore_ConsecutiveErrorCounters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, reloaded2.ConsecutiveErrorCount)
 	assert.Nil(t, reloaded2.ConsecutiveErrorSince)
+
+	// 12. Multi-action siblings: expired (flushed) then failed on the same event must
+	// still increment consecutive_error_count without double-counting error_count or
+	// overwriting last_fire_status.
+	errCountBefore = reloaded2.ErrorCount
+	tSib1 := t4.Add(2 * time.Minute)
+	evSib1 := mkEvent(tSib1)
+	claimAndFinish(evSib1, 0, tSib1, store.TriggerFireStatusExpired, "stale-sib")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evSib1, tSib1, store.TriggerFireStatusExpired, "stale-sib"))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, errCountBefore+1, got.ErrorCount)
+	assert.Equal(t, 0, got.ConsecutiveErrorCount, "expired alone is neutral for consecutive count")
+
+	tSib1Fail := tSib1.Add(5 * time.Second)
+	claimAndFinish(evSib1, 1, tSib1Fail, store.TriggerFireStatusFailed, "sib-fail")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evSib1, tSib1Fail, store.TriggerFireStatusFailed, "sib-fail"))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, errCountBefore+1, got.ErrorCount, "second error sibling must not double-count error_count")
+	assert.Equal(t, store.TriggerFireStatusExpired, got.LastFireStatus, "last_fire_status stays on first flushed error sibling")
+	assert.Equal(t, 1, got.ConsecutiveErrorCount, "failed sibling after expired sibling must increment consecutive count")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tSib1Fail))
+
+	// 13. Crash-recovery flush (status == "") with unflushed expired (idx 0) and failed (idx 1)
+	// siblings on the same event increments consecutive_error_count while keeping error_count
+	// and last_fire_status on the first error sibling.
+	tCrash := tSib1Fail.Add(time.Minute)
+	evCrash := mkEvent(tCrash)
+	errCountBefore = got.ErrorCount
+	claimAndFinish(evCrash, 0, tCrash, store.TriggerFireStatusExpired, "crash-expired")
+	tCrashFail := tCrash.Add(3 * time.Second)
+	claimAndFinish(evCrash, 1, tCrashFail, store.TriggerFireStatusFailed, "crash-failed")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evCrash, time.Time{}, "", ""))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, errCountBefore+1, got.ErrorCount)
+	assert.Equal(t, store.TriggerFireStatusExpired, got.LastFireStatus)
+	assert.Equal(t, 2, got.ConsecutiveErrorCount, "crash-recovery flush must see failed sibling behind expired sibling")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tSib1Fail))
+
+	// 14. Reverse order: failed (flushed) then expired on the same event increments once
+	// and does not double-count error_count or consecutive_error_count.
+	tReset := tCrashFail.Add(time.Minute)
+	recordAndFlush(mkEvent(tReset), tReset, store.TriggerFireStatusFired, "")
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	require.Equal(t, 0, got.ConsecutiveErrorCount)
+
+	errCountBefore = got.ErrorCount
+	tRev := tReset.Add(time.Minute)
+	evRev := mkEvent(tRev)
+	claimAndFinish(evRev, 0, tRev, store.TriggerFireStatusFailed, "rev-fail")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evRev, tRev, store.TriggerFireStatusFailed, "rev-fail"))
+	tRevExp := tRev.Add(5 * time.Second)
+	claimAndFinish(evRev, 1, tRevExp, store.TriggerFireStatusExpired, "rev-expired")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evRev, tRevExp, store.TriggerFireStatusExpired, "rev-expired"))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, errCountBefore+1, got.ErrorCount)
+	assert.Equal(t, 1, got.ConsecutiveErrorCount)
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tRev))
+
+	// 15. Failed (flushed) then fired sibling on the same event keeps consecutive_error_count
+	// at 1 (a sibling fired action does not reset an event that already failed).
+	tFailThenFired := tRevExp.Add(time.Minute)
+	evFailThenFired := mkEvent(tFailThenFired)
+	claimAndFinish(evFailThenFired, 0, tFailThenFired, store.TriggerFireStatusFailed, "fail-first")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evFailThenFired, tFailThenFired, store.TriggerFireStatusFailed, "fail-first"))
+	tSibFired := tFailThenFired.Add(5 * time.Second)
+	claimAndFinish(evFailThenFired, 1, tSibFired, store.TriggerFireStatusFired, "")
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evFailThenFired, tSibFired, store.TriggerFireStatusFired, ""))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, got.ConsecutiveErrorCount, "sibling fired on already-failed event must not reset consecutive count")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tRev))
 }
