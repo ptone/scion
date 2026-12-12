@@ -582,7 +582,7 @@ func TestTriggerAuthoringAudit_ContentFreeAcrossAllSites(t *testing.T) {
 		Description: sentinelDesc,
 		Source:      TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 		Match:       &TriggerMatchSpec{Types: []string{"webhook.received"}, Expr: rule1},
-		Actions: []TriggerActionSpec{
+		Actions: &[]TriggerActionSpec{
 			{Type: store.TriggerActionExec, AgentName: sentinelTargetName, Command: argv1},
 			{Type: store.TriggerActionMessage, AgentName: sentinelTargetName, Message: sentinelMsgBody},
 		},
