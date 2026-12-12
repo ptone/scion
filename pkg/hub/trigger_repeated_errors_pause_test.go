@@ -69,7 +69,7 @@ func TestTriggerRepeatedErrorsAutoPause_E2E(t *testing.T) {
 	trRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "auto-pause-trig",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
-		Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: "handle event", Offline: "skip"},
+		Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: "handle event", Offline: "queue"},
 	})
 	require.Equal(t, http.StatusCreated, trRec.Code, trRec.Body.String())
 	var trResp TriggerResponse
@@ -170,8 +170,8 @@ func TestTriggerRepeatedErrorsAutoPause_E2E(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusActive, got.Status)
 	assert.Equal(t, 4, got.ConsecutiveErrorCount)
 
-	// Skipped outcome (stopped target with offline=skip) is neutral -> still count=4, active.
-	setTargetPhase(state.PhaseStopped)
+	// Skipped outcome (error-phase target with offline=queue) is neutral -> still count=4, active.
+	setTargetPhase(state.PhaseError)
 	dispatchEvent("on-skipped-" + api.NewUUID())
 	setTargetPhase(state.PhaseRunning)
 	got, err = s.GetTrigger(ctx, trResp.ID)
