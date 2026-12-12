@@ -447,3 +447,410 @@ func TestTriggerAutoPause_ConflictRetryOracles(t *testing.T) {
 			"exhausting retry bound must log a Warn with trigger_id")
 	})
 }
+
+func (h *triggerPauseLogHandler) infosWithMessage(msg string) []triggerPauseLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []triggerPauseLogRecord
+	for _, r := range h.records {
+		if r.Level == slog.LevelInfo && r.Message == msg {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestPauseTriggersAuthoredByAgent_ReReasonsPRClosed verifies P3.5 for the
+// authority deletion cascade:
+//   - a paused(pr_closed) trigger authored by the deleted agent is re-reasoned
+//     to creator_deleted;
+//   - a user-paused (empty reason) and a paused(source_deleted) trigger by the
+//     same author are left unchanged (status, reason, revision);
+//   - active triggers by the same author still pause with creator_deleted;
+//   - the summary log line reports re_reasoned_pr_closed;
+//   - revision CAS conflicts during the pr_closed pass retry on metadata edits,
+//     skip when stillMatches no longer holds, and log Warn when exhausted.
+func TestPauseTriggersAuthoredByAgent_ReReasonsPRClosed(t *testing.T) {
+	var (
+		hook     *hubstorefakes.HookStore
+		rawStore store.Store
+	)
+	f := setupTriggersTestFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		hook = h
+		rawStore = h.Store
+	}))
+	require.NotNil(t, hook)
+	require.NotNil(t, rawStore)
+	ctx := context.Background()
+
+	ep := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           f.projectID,
+		Name:                "ep-author-rereason",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SecretVersion:       1,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		Status:              store.WebhookEndpointStatusActive,
+		CreatedBy:           f.owner.ID,
+	}
+	require.NoError(t, rawStore.CreateWebhookEndpoint(ctx, ep))
+
+	mkTrigger := func(name, authorKind, authorID, status, reason string) *store.Trigger {
+		t.Helper()
+		credKind := store.InitiatorCredentialKindSession
+		if authorKind == store.DelegationPrincipalAgent {
+			credKind = store.InitiatorCredentialKindAgent
+		}
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       ep.ID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchDialect:   store.TriggerDialectCEL,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"hi"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         status,
+			StatusReason:   reason,
+			CreatedBy:      authorID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  authorKind,
+				InitiatorPrincipalID:    authorID,
+				InitiatorCredentialKind: credKind,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, rawStore.CreateTrigger(ctx, tr))
+		got, err := rawStore.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		return got
+	}
+
+	t.Run("re-reasons pr_closed and preserves user-paused and source_deleted", func(t *testing.T) {
+		trPRClosed := mkTrigger("auth-pr-closed", store.DelegationPrincipalAgent, f.agentA.ID, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trUserPaused := mkTrigger("auth-user-paused", store.DelegationPrincipalAgent, f.agentA.ID, store.TriggerStatusPaused, store.TriggerStatusReasonNone)
+		trSourceDeleted := mkTrigger("auth-source-deleted", store.DelegationPrincipalAgent, f.agentA.ID, store.TriggerStatusPaused, store.TriggerStatusReasonSourceDeleted)
+		trActive := mkTrigger("auth-active", store.DelegationPrincipalAgent, f.agentA.ID, store.TriggerStatusActive, store.TriggerStatusReasonNone)
+		trOtherAuthorPRClosed := mkTrigger("auth-other-pr-closed", store.DelegationPrincipalUser, f.owner.ID, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+
+		logHandler := &triggerPauseLogHandler{}
+		prevLog := f.deps.logger
+		f.deps.logger = slog.New(logHandler)
+		defer func() { f.deps.logger = prevLog }()
+
+		f.svc.PauseTriggersAuthoredByAgent(ctx, f.agentA)
+
+		gotPRClosed, err := rawStore.GetTrigger(ctx, trPRClosed.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotPRClosed.Status)
+		assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotPRClosed.StatusReason)
+
+		gotActive, err := rawStore.GetTrigger(ctx, trActive.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotActive.Status)
+		assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotActive.StatusReason)
+
+		for _, tc := range []struct {
+			label string
+			orig  *store.Trigger
+		}{
+			{"user-paused trigger", trUserPaused},
+			{"source_deleted trigger", trSourceDeleted},
+			{"other author's pr_closed trigger", trOtherAuthorPRClosed},
+		} {
+			got, gErr := rawStore.GetTrigger(ctx, tc.orig.ID)
+			require.NoError(t, gErr, tc.label)
+			assert.Equal(t, tc.orig.Status, got.Status, tc.label)
+			assert.Equal(t, tc.orig.StatusReason, got.StatusReason, tc.label)
+			assert.Equal(t, tc.orig.Revision, got.Revision, "%s must not be modified", tc.label)
+		}
+
+		infos := logHandler.infosWithMessage("Paused triggers whose authority is a deleted principal")
+		require.Len(t, infos, 1)
+		assert.Equal(t, int64(1), infos[0].Attrs["paused"])
+		assert.Equal(t, int64(1), infos[0].Attrs["re_reasoned_pr_closed"])
+		assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, infos[0].Attrs["status_reason"])
+	})
+
+	t.Run("CAS conflict path on pr_closed re-reasoning", func(t *testing.T) {
+		trMeta := mkTrigger("auth-pr-cas-meta", store.DelegationPrincipalAgent, f.agentB.ID, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trUserPauseRace := mkTrigger("auth-pr-cas-user-pause", store.DelegationPrincipalAgent, f.agentB.ID, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trExhaust := mkTrigger("auth-pr-cas-exhaust", store.DelegationPrincipalAgent, f.agentB.ID, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+
+		attempts := map[string]int{}
+		hook.OnUpdateTrigger = func(callCtx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, expectedRev int64, attr *store.InitiatorAttribution) error {
+			attempts[tr.ID]++
+			n := attempts[tr.ID]
+			switch tr.ID {
+			case trMeta.ID:
+				if n == 1 {
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					cur.Description = "concurrent-pr-meta"
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+				}
+			case trUserPauseRace.ID:
+				if n == 1 {
+					// Concurrent user pause clears pr_closed reason -> stillMatches becomes false.
+					_, uErr := rawStore.UpdateTriggerStatus(callCtx, tr.ID, store.TriggerStatusPaused, store.TriggerStatusReasonNone, expectedRev)
+					require.NoError(t, uErr)
+				}
+			case trExhaust.ID:
+				cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+				require.NoError(t, gErr)
+				cur.Description = "concurrent-pr-exhaust-" + string(rune('0'+n))
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			}
+			return rawStore.UpdateTrigger(callCtx, tr, fields, expectedRev, attr)
+		}
+		defer func() { hook.OnUpdateTrigger = nil }()
+
+		logHandler := &triggerPauseLogHandler{}
+		prevLog := f.deps.logger
+		f.deps.logger = slog.New(logHandler)
+		defer func() { f.deps.logger = prevLog }()
+
+		f.svc.PauseTriggersAuthoredByAgent(ctx, f.agentB)
+
+		assert.Equal(t, 2, attempts[trMeta.ID], "metadata conflict must retry and succeed on attempt 2")
+		gotMeta, err := rawStore.GetTrigger(ctx, trMeta.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotMeta.Status)
+		assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotMeta.StatusReason)
+		assert.Equal(t, "concurrent-pr-meta", gotMeta.Description)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trMeta.ID))
+
+		assert.Equal(t, 1, attempts[trUserPauseRace.ID], "reason changed away from pr_closed must skip after re-read")
+		gotRace, err := rawStore.GetTrigger(ctx, trUserPauseRace.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotRace.Status)
+		assert.Equal(t, store.TriggerStatusReasonNone, gotRace.StatusReason)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trUserPauseRace.ID))
+
+		assert.Equal(t, TriggerAutoPauseMaxAttempts, attempts[trExhaust.ID])
+		gotExhaust, err := rawStore.GetTrigger(ctx, trExhaust.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusReasonPRClosed, gotExhaust.StatusReason)
+		require.NotEmpty(t, logHandler.warnsWithTriggerID(trExhaust.ID))
+	})
+}
+
+// TestPauseTriggersTargetingAgent_ReReasonsPRClosed verifies P3.5 for the
+// target deletion cascade:
+//   - a paused(pr_closed) trigger targeting the deleted agent (same-project and
+//     cross-project) is re-reasoned to target_deleted;
+//   - a self-targeted pr_closed trigger ends target_deleted when target cascade
+//     runs before authority cascade;
+//   - a user-paused (empty reason) and a paused(source_deleted) trigger
+//     targeting the same agent are left unchanged (status, reason, revision);
+//   - active triggers targeting the same agent still pause with target_deleted;
+//   - the summary log line reports re_reasoned_pr_closed;
+//   - revision CAS conflicts during the pr_closed pass retry on metadata edits,
+//     skip when stillMatches no longer holds, and log Warn when exhausted.
+func TestPauseTriggersTargetingAgent_ReReasonsPRClosed(t *testing.T) {
+	var (
+		hook     *hubstorefakes.HookStore
+		rawStore store.Store
+	)
+	f := setupTriggersTestFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		hook = h
+		rawStore = h.Store
+	}))
+	require.NotNil(t, hook)
+	require.NotNil(t, rawStore)
+	ctx := context.Background()
+
+	epMain := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           f.projectID,
+		Name:                "ep-target-rereason-main",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SecretVersion:       1,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		Status:              store.WebhookEndpointStatusActive,
+		CreatedBy:           f.owner.ID,
+	}
+	require.NoError(t, rawStore.CreateWebhookEndpoint(ctx, epMain))
+
+	epOther := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           f.otherProjID,
+		Name:                "ep-target-rereason-other",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SecretVersion:       1,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		Status:              store.WebhookEndpointStatusActive,
+		CreatedBy:           f.owner.ID,
+	}
+	require.NoError(t, rawStore.CreateWebhookEndpoint(ctx, epOther))
+
+	mkTrigger := func(projectID, epID, name, authorKind, authorID, targetID, targetSlug, status, reason string) *store.Trigger {
+		t.Helper()
+		credKind := store.InitiatorCredentialKindSession
+		if authorKind == store.DelegationPrincipalAgent {
+			credKind = store.InitiatorCredentialKindAgent
+		}
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       epID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchDialect:   store.TriggerDialectCEL,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + targetID + `","agentName":"` + targetSlug + `","message":"hi"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         status,
+			StatusReason:   reason,
+			CreatedBy:      authorID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  authorKind,
+				InitiatorPrincipalID:    authorID,
+				InitiatorCredentialKind: credKind,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, rawStore.CreateTrigger(ctx, tr))
+		got, err := rawStore.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		return got
+	}
+
+	t.Run("re-reasons pr_closed, self-targeted ends target_deleted, preserves user-paused and source_deleted", func(t *testing.T) {
+		trPRClosedSame := mkTrigger(f.projectID, epMain.ID, "tgt-pr-closed-same", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trPRClosedCross := mkTrigger(f.otherProjID, epOther.ID, "tgt-pr-closed-cross", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trSelfPRClosed := mkTrigger(f.projectID, epMain.ID, "tgt-self-pr-closed", store.DelegationPrincipalAgent, f.agentA.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trUserPaused := mkTrigger(f.projectID, epMain.ID, "tgt-user-paused", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonNone)
+		trSourceDeleted := mkTrigger(f.projectID, epMain.ID, "tgt-source-deleted", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonSourceDeleted)
+		trActive := mkTrigger(f.projectID, epMain.ID, "tgt-active", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug, store.TriggerStatusActive, store.TriggerStatusReasonNone)
+		trOtherTargetPRClosed := mkTrigger(f.projectID, epMain.ID, "tgt-other-pr-closed", store.DelegationPrincipalUser, f.owner.ID, f.targetAgent.ID, f.targetAgent.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+
+		logHandler := &triggerPauseLogHandler{}
+		prevLog := f.deps.logger
+		f.deps.logger = slog.New(logHandler)
+		defer func() { f.deps.logger = prevLog }()
+
+		// Run in production cascade order: target pause before authority pause.
+		f.svc.PauseTriggersTargetingAgent(ctx, f.agentA)
+		f.svc.PauseTriggersAuthoredByAgent(ctx, f.agentA)
+
+		for _, tc := range []struct {
+			label string
+			id    string
+		}{
+			{"same-project pr_closed trigger", trPRClosedSame.ID},
+			{"cross-project pr_closed trigger", trPRClosedCross.ID},
+			{"self-targeted pr_closed trigger", trSelfPRClosed.ID},
+			{"active trigger", trActive.ID},
+		} {
+			got, gErr := rawStore.GetTrigger(ctx, tc.id)
+			require.NoError(t, gErr, tc.label)
+			assert.Equal(t, store.TriggerStatusPaused, got.Status, tc.label)
+			assert.Equal(t, store.TriggerStatusReasonTargetDeleted, got.StatusReason, tc.label)
+		}
+
+		for _, tc := range []struct {
+			label string
+			orig  *store.Trigger
+		}{
+			{"user-paused trigger", trUserPaused},
+			{"source_deleted trigger", trSourceDeleted},
+			{"other target's pr_closed trigger", trOtherTargetPRClosed},
+		} {
+			got, gErr := rawStore.GetTrigger(ctx, tc.orig.ID)
+			require.NoError(t, gErr, tc.label)
+			assert.Equal(t, tc.orig.Status, got.Status, tc.label)
+			assert.Equal(t, tc.orig.StatusReason, got.StatusReason, tc.label)
+			assert.Equal(t, tc.orig.Revision, got.Revision, "%s must not be modified", tc.label)
+		}
+
+		infos := logHandler.infosWithMessage("Paused triggers targeting deleted agent")
+		require.Len(t, infos, 1)
+		assert.Equal(t, int64(1), infos[0].Attrs["paused"])
+		assert.Equal(t, int64(3), infos[0].Attrs["re_reasoned_pr_closed"])
+		assert.Equal(t, store.TriggerStatusReasonTargetDeleted, infos[0].Attrs["status_reason"])
+	})
+
+	t.Run("CAS conflict path on pr_closed re-reasoning", func(t *testing.T) {
+		trMeta := mkTrigger(f.projectID, epMain.ID, "tgt-pr-cas-meta", store.DelegationPrincipalUser, f.owner.ID, f.agentB.ID, f.agentB.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trSourceDelRace := mkTrigger(f.projectID, epMain.ID, "tgt-pr-cas-source-del", store.DelegationPrincipalUser, f.owner.ID, f.agentB.ID, f.agentB.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		trExhaust := mkTrigger(f.projectID, epMain.ID, "tgt-pr-cas-exhaust", store.DelegationPrincipalUser, f.owner.ID, f.agentB.ID, f.agentB.Slug, store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+
+		attempts := map[string]int{}
+		hook.OnUpdateTrigger = func(callCtx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, expectedRev int64, attr *store.InitiatorAttribution) error {
+			attempts[tr.ID]++
+			n := attempts[tr.ID]
+			switch tr.ID {
+			case trMeta.ID:
+				if n == 1 {
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					cur.Description = "concurrent-tgt-pr-meta"
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+				}
+			case trSourceDelRace.ID:
+				if n == 1 {
+					// Concurrent update changes reason to source_deleted -> stillMatches becomes false.
+					_, uErr := rawStore.UpdateTriggerStatus(callCtx, tr.ID, store.TriggerStatusPaused, store.TriggerStatusReasonSourceDeleted, expectedRev)
+					require.NoError(t, uErr)
+				}
+			case trExhaust.ID:
+				cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+				require.NoError(t, gErr)
+				cur.Description = "concurrent-tgt-pr-exhaust-" + string(rune('0'+n))
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			}
+			return rawStore.UpdateTrigger(callCtx, tr, fields, expectedRev, attr)
+		}
+		defer func() { hook.OnUpdateTrigger = nil }()
+
+		logHandler := &triggerPauseLogHandler{}
+		prevLog := f.deps.logger
+		f.deps.logger = slog.New(logHandler)
+		defer func() { f.deps.logger = prevLog }()
+
+		f.svc.PauseTriggersTargetingAgent(ctx, f.agentB)
+
+		assert.Equal(t, 2, attempts[trMeta.ID], "metadata conflict must retry and succeed on attempt 2")
+		gotMeta, err := rawStore.GetTrigger(ctx, trMeta.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotMeta.Status)
+		assert.Equal(t, store.TriggerStatusReasonTargetDeleted, gotMeta.StatusReason)
+		assert.Equal(t, "concurrent-tgt-pr-meta", gotMeta.Description)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trMeta.ID))
+
+		assert.Equal(t, 1, attempts[trSourceDelRace.ID], "reason changed away from pr_closed must skip after re-read")
+		gotRace, err := rawStore.GetTrigger(ctx, trSourceDelRace.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotRace.Status)
+		assert.Equal(t, store.TriggerStatusReasonSourceDeleted, gotRace.StatusReason)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trSourceDelRace.ID))
+
+		assert.Equal(t, TriggerAutoPauseMaxAttempts, attempts[trExhaust.ID])
+		gotExhaust, err := rawStore.GetTrigger(ctx, trExhaust.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusReasonPRClosed, gotExhaust.StatusReason)
+		require.NotEmpty(t, logHandler.warnsWithTriggerID(trExhaust.ID))
+	})
+}
