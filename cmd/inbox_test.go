@@ -861,6 +861,6 @@ func TestInboxCmd_SanitisesUntrustedPreviewText(t *testing.T) {
 		}
 	}
 	require.Len(t, previewLines, 1, "expected exactly one preview line in output:\n%s", out)
-	assert.Contains(t, previewLines[0], "\uFFFD[2JNeed creds\uFFFDsecond line", "control chars and newlines must be replaced with U+FFFD on one line")
+	assert.Contains(t, previewLines[0], "\uFFFD[2JNeed creds second line", "control chars must be replaced with U+FFFD and newlines folded to spaces on one line")
 	assert.NotContains(t, out, "\nsecond line", "embedded newline must not split output onto a second line")
 }

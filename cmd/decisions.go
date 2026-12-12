@@ -137,7 +137,7 @@ func decisionAnswererDisplay(a *hubclient.DecisionAnswerView) string {
 }
 
 func collapseSingleLine(s string) string {
-	return strings.Join(strings.Fields(safeText(s)), " ")
+	return strings.Join(strings.Fields(safeTableCell(s)), " ")
 }
 
 func formatDecisionListAnswer(choiceID, label, otherText string) string {

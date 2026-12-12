@@ -106,3 +106,16 @@ func TestSafeTableCell(t *testing.T) {
 		assert.Equal(t, s, safeTableCell(s), "%q", s)
 	}
 }
+
+func TestCollapseSingleLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"  hello   world  ":               "hello world",
+		"line1\nline2":                    "line1 line2",
+		"line1\r\n\tline2\n":              "line1 line2",
+		"a\tb\vc\fd\u0085e\u2028f\u2029g": "a b c d e f g",
+		"\x1b[2JNeed creds\nsecond line":  "\uFFFD[2JNeed creds second line",
+		"  \n\t\r  ":                      "",
+	} {
+		assert.Equal(t, want, collapseSingleLine(in), "%q", in)
+	}
+}
