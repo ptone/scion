@@ -732,7 +732,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			// no started status, and hand the claim to the launch, whose
 			// end settles it.
 			sd.settle()
-			if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+			if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
 			}
 			accepted = true
@@ -749,7 +749,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			if err := opts.AfterStart(ctx, st); err != nil {
 				return false, err
 			}
-			if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+			if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
 			}
 			return false, nil
@@ -757,7 +757,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		if err := s.writeStartedStatus(ctx, agent, st.ClearRemnants); err != nil {
 			return false, err
 		}
-		if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+		if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 			s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
 		}
 		return false, nil
@@ -775,7 +775,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		}
 		s.addEphemeralWorkspaceStartWarning(ctx, agent, hadEphemeral)
 		s.noteStartPendingOutcome(ctx, agent, stillPending)
-		if !accepted && (resumedFromSuspended || (hasDeliveryHold && canRebindHeld)) {
+		if !accepted && (resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned))) {
 			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
 			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
 		}
