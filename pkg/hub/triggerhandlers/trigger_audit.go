@@ -33,10 +33,10 @@ import (
 // ("trigger_agent_role_change"), and backfill detail
 // ("trigger_installation_role_backfill") keep their existing records.
 const (
-	TriggerMutationTypeCreate    = "trigger.create"
-	TriggerMutationTypeUpdate    = "trigger.update"
-	TriggerMutationTypeResume    = "trigger.resume"
-	TriggerMutationTypeNormalise = "trigger.normalise"
+	TriggerMutationTypeCreate    = "trigger_create"
+	TriggerMutationTypeUpdate    = "trigger_update"
+	TriggerMutationTypeResume    = "trigger_resume"
+	TriggerMutationTypeNormalise = "trigger_normalise"
 )
 
 // Content-free field classes recorded in TriggerAuthoringAuditSummary.ChangedFields.
@@ -75,8 +75,8 @@ type TriggerExecActionAuditSummary struct {
 }
 
 // TriggerAuthoringAuditSummary is the canonical content-free JSON payload
-// stored in MutationAuditRecord.AfterSummary for trigger.create,
-// trigger.update, trigger.resume, and trigger.normalise records.
+// stored in MutationAuditRecord.AfterSummary for trigger_create,
+// trigger_update, trigger_resume, and trigger_normalise records.
 //
 // Never include trigger name, description, rule text, match.form, action
 // payloads/templates/tasks/messages, target agent names, secrets, error text,
@@ -102,7 +102,6 @@ type TriggerAuthoringAuditSummary struct {
 // TriggerAuthoringAuditInput describes one trigger authoring or system
 // normalisation mutation to audit via WriteTriggerAuthoringAudit.
 type TriggerAuthoringAuditInput struct {
-	Kind           string
 	Trigger        *store.Trigger
 	ChangedFields  []string
 	RevisionBefore int64
@@ -112,17 +111,19 @@ type TriggerAuthoringAuditInput struct {
 	AuditCause     *TriggerAuditCause
 }
 
-// WriteTriggerAuthoringAudit is the sole writer for trigger.create,
-// trigger.update, trigger.resume, and trigger.normalise mutation audit records
+// WriteTriggerAuthoringAudit is the sole writer for trigger_create,
+// trigger_update, trigger_resume, and trigger_normalise mutation audit records
 // (ptone/scion#9827). Every trigger create, PATCH, resume, and system
-// normalisation site calls this helper inside its mutation transaction
-// immediately after the store write.
+// normalisation site calls this helper directly inside its mutation transaction
+// immediately after the store write, passing kind as a direct parameter so
+// authzop's catalog event-type scanner resolves the written mutation types.
 //
 // WriteTriggerAuthoringAudit never calls any trigger-mutating store method; it
 // only writes the content-free MutationAuditRecord via tx.CreateMutationAudit.
 func WriteTriggerAuthoringAudit(
 	ctx context.Context,
 	tx store.Store,
+	kind string,
 	applyActor func(context.Context, *store.MutationAuditRecord),
 	input TriggerAuthoringAuditInput,
 ) error {
@@ -132,13 +133,13 @@ func WriteTriggerAuthoringAudit(
 	if input.Trigger == nil || input.Trigger.ID == "" {
 		return errors.New("trigger authoring audit: trigger is nil or missing ID")
 	}
-	switch input.Kind {
+	switch kind {
 	case TriggerMutationTypeCreate,
 		TriggerMutationTypeUpdate,
 		TriggerMutationTypeResume,
 		TriggerMutationTypeNormalise:
 	default:
-		return fmt.Errorf("trigger authoring audit: unsupported kind %q", input.Kind)
+		return fmt.Errorf("trigger authoring audit: unsupported kind %q", kind)
 	}
 
 	actorLabel := triggerAuditActorPrincipal
@@ -151,7 +152,7 @@ func WriteTriggerAuthoringAudit(
 	summary := TriggerAuthoringAuditSummary{
 		TriggerID:      input.Trigger.ID,
 		ProjectID:      input.Trigger.ProjectID,
-		Kind:           input.Kind,
+		Kind:           kind,
 		ChangedFields:  normalizeAuditFieldClasses(input.ChangedFields),
 		RevisionBefore: input.RevisionBefore,
 		RevisionAfter:  input.RevisionAfter,
@@ -174,7 +175,7 @@ func WriteTriggerAuthoringAudit(
 	}
 
 	rec := &store.MutationAuditRecord{
-		MutationType:      input.Kind,
+		MutationType:      kind,
 		TargetType:        permissions.ResourceTrigger,
 		TargetID:          input.Trigger.ID,
 		Timestamp:         time.Now(),
@@ -197,12 +198,11 @@ func WriteTriggerAuthoringAudit(
 	return tx.CreateMutationAudit(ctx, rec)
 }
 
-func (svc Service) writeTriggerAuthoringAudit(ctx context.Context, tx store.Store, input TriggerAuthoringAuditInput) error {
-	var applyActor func(context.Context, *store.MutationAuditRecord)
-	if svc.d != nil {
-		applyActor = svc.d.ApplyAuditActor
+func (svc Service) auditActorApplier() func(context.Context, *store.MutationAuditRecord) {
+	if svc.d == nil {
+		return nil
 	}
-	return WriteTriggerAuthoringAudit(ctx, tx, applyActor, input)
+	return svc.d.ApplyAuditActor
 }
 
 // ChangedFieldsFromMask maps a store.TriggerFieldMask to sorted, deduplicated

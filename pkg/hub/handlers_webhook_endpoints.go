@@ -772,11 +772,10 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 						}
 						return cErr
 					}
-					if aErr := triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, func(ctx context.Context, rec *store.MutationAuditRecord) {
+					if aErr := triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, triggerhandlers.TriggerMutationTypeCreate, func(ctx context.Context, rec *store.MutationAuditRecord) {
 						auditActorFromContext(ctx).ApplyActor(rec)
 						applyHubActorFallback(rec)
 					}, triggerhandlers.TriggerAuthoringAuditInput{
-						Kind:           triggerhandlers.TriggerMutationTypeCreate,
 						Trigger:        defaultTr,
 						ChangedFields:  triggerhandlers.ChangedFieldsForCreate(defaultTr),
 						RevisionBefore: 0,

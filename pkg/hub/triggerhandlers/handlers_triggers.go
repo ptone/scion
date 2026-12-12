@@ -1326,8 +1326,7 @@ func (svc Service) CreateTriggerCore(
 		if hooks != nil {
 			auditCause = hooks.AuditCause
 		}
-		if aErr := svc.writeTriggerAuthoringAudit(ctx, tx, TriggerAuthoringAuditInput{
-			Kind:           TriggerMutationTypeCreate,
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeCreate, svc.auditActorApplier(), TriggerAuthoringAuditInput{
 			Trigger:        &tr,
 			ChangedFields:  ChangedFieldsForCreate(&tr),
 			RevisionBefore: 0,
@@ -2173,8 +2172,7 @@ func (svc Service) UpdateTriggerCore(
 		if hooks != nil {
 			auditCause = hooks.AuditCause
 		}
-		if aErr := svc.writeTriggerAuthoringAudit(ctx, tx, TriggerAuthoringAuditInput{
-			Kind:           TriggerMutationTypeUpdate,
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeUpdate, svc.auditActorApplier(), TriggerAuthoringAuditInput{
 			Trigger:        tr,
 			ChangedFields:  ChangedFieldsFromMask(fields),
 			RevisionBefore: expectedRevision,
@@ -2602,8 +2600,7 @@ func (svc Service) ResumeTriggerCore(
 		if hooks != nil {
 			auditCause = hooks.AuditCause
 		}
-		if aErr := svc.writeTriggerAuthoringAudit(ctx, tx, TriggerAuthoringAuditInput{
-			Kind:           TriggerMutationTypeResume,
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeResume, svc.auditActorApplier(), TriggerAuthoringAuditInput{
 			Trigger:        tr,
 			ChangedFields:  ChangedFieldsFromMask(fields),
 			RevisionBefore: expectedRevision,

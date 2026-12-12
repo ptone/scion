@@ -161,8 +161,7 @@ func (svc Service) resumePRClosedTrigger(ctx context.Context, ts store.TriggerSt
 		tr.Status = store.TriggerStatusActive
 		tr.StatusReason = store.TriggerStatusReasonNone
 		tr.Revision = newRev
-		return WriteTriggerAuthoringAudit(ctx, tx, nil, TriggerAuthoringAuditInput{
-			Kind:           TriggerMutationTypeResume,
+		return WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeResume, nil, TriggerAuthoringAuditInput{
 			Trigger:        &tr,
 			ChangedFields:  []string{TriggerAuditFieldStatus},
 			RevisionBefore: prevRev,

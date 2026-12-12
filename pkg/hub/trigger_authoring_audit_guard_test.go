@@ -38,8 +38,8 @@ import (
 //     OR be listed in the explicit, stale-checked pause/cascade/purge
 //     allow-list.
 //  2. No production code outside pkg/hub/triggerhandlers/trigger_audit.go
-//     may construct a MutationAuditRecord with kind trigger.create,
-//     trigger.update, trigger.resume, or trigger.normalise.
+//     may construct a MutationAuditRecord with kind trigger_create,
+//     trigger_update, trigger_resume, or trigger_normalise.
 //  3. WriteTriggerAuthoringAudit itself must never call any trigger-mutating
 //     store method (CreateTrigger, UpdateTrigger, UpdateTriggerStatus,
 //     DeleteTrigger, DeleteTriggersByProject).
@@ -130,15 +130,15 @@ func (svc Service) rogueResume(tx any) {
 		writeSyntheticHubFile(t, dir, "pkg/hub/rogue_audit.go", `package hub
 type MutationAuditRecord struct { MutationType string }
 func rogueAudit() any {
-	return &MutationAuditRecord{MutationType: "trigger.create"}
+	return &MutationAuditRecord{MutationType: "trigger_create"}
 }
 `)
 		got, _, _, sErr := scanTreeForTriggerAuthoringAudit(dir, map[string]bool{}, false)
 		if sErr != nil {
 			t.Fatalf("scan synthetic tree: %v", sErr)
 		}
-		if !containsSubstring(got, "rogue_audit.go:rogueAudit") || !containsSubstring(got, "trigger.create") {
-			t.Fatalf("expected negative control to catch direct trigger.create audit outside helper, got violations: %v", got)
+		if !containsSubstring(got, "rogue_audit.go:rogueAudit") || !containsSubstring(got, "trigger_create") {
+			t.Fatalf("expected negative control to catch direct trigger_create audit outside helper, got violations: %v", got)
 		}
 	})
 
@@ -185,10 +185,10 @@ var (
 		"DeleteTriggersByProject": true,
 	}
 	triggerAuditKindLiterals = map[string]bool{
-		"trigger.create":    true,
-		"trigger.update":    true,
-		"trigger.resume":    true,
-		"trigger.normalise": true,
+		"trigger_create":    true,
+		"trigger_update":    true,
+		"trigger_resume":    true,
+		"trigger_normalise": true,
 	}
 	triggerAuditKindIdents = map[string]bool{
 		"TriggerMutationTypeCreate":    true,
@@ -247,7 +247,7 @@ func scanTreeForTriggerAuthoringAudit(
 				switch node := n.(type) {
 				case *ast.CallExpr:
 					name := triggerAuditCalleeName(node.Fun)
-					if name == "WriteTriggerAuthoringAudit" || name == "writeTriggerAuthoringAudit" {
+					if name == "WriteTriggerAuthoringAudit" {
 						hasAuditHelperCall = true
 					}
 					if rel == "pkg/hub/triggerhandlers/trigger_audit.go" && triggerAuditForbiddenInHelper[name] {

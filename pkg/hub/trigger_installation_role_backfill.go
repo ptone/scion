@@ -313,8 +313,7 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 				if uErr := tx.UpdateTrigger(ctx, &tr, mask, prevRev, nil); uErr != nil {
 					return uErr
 				}
-				return triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, nil, triggerhandlers.TriggerAuthoringAuditInput{
-					Kind:           triggerhandlers.TriggerMutationTypeNormalise,
+				return triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, triggerhandlers.TriggerMutationTypeNormalise, nil, triggerhandlers.TriggerAuthoringAuditInput{
 					Trigger:        &tr,
 					ChangedFields:  triggerhandlers.ChangedFieldsFromMask(mask),
 					RevisionBefore: prevRev,
