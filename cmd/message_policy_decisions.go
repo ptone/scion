@@ -101,30 +101,30 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 				if !dec.CreatedAt.IsZero() {
 					when = clitime.Ago(dec.CreatedAt)
 				}
-				polLabel := safeText(dec.PolicyName)
+				polLabel := safeTableCell(dec.PolicyName)
 				if polLabel == "" {
-					polLabel = safeText(dec.PolicyID)
+					polLabel = safeTableCell(dec.PolicyID)
 				}
 				msgID := "-"
 				if dec.MessageID != "" {
-					msgID = safeText(dec.MessageID)
+					msgID = safeTableCell(dec.MessageID)
 				}
 				reason := "-"
 				if dec.Reason != "" {
 					reason = collapseSingleLine(dec.Reason)
 				} else if dec.CELErrorReason != "" {
-					reason = "cel_error:" + safeText(dec.CELErrorReason)
+					reason = "cel_error:" + safeTableCell(dec.CELErrorReason)
 				}
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s:%s\t%s\t%dms\t%s\n",
 					when,
 					polLabel,
-					safeText(dec.Mode),
-					safeText(dec.Surface),
-					safeText(dec.Class),
-					safeText(dec.Action),
-					safeText(dec.SenderID),
-					safeText(dec.RecipientKind),
-					safeText(dec.RecipientID),
+					safeTableCell(dec.Mode),
+					safeTableCell(dec.Surface),
+					safeTableCell(dec.Class),
+					safeTableCell(dec.Action),
+					safeTableCell(dec.SenderID),
+					safeTableCell(dec.RecipientKind),
+					safeTableCell(dec.RecipientID),
 					msgID,
 					dec.ElapsedMs,
 					reason,

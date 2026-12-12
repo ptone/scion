@@ -417,11 +417,11 @@ func writeWaitingDecisionsTable(out io.Writer, resp *hubclient.ProjectDecisionsR
 				continue
 			}
 			rows = append(rows, []string{
-				safeText(d.Key),
+				safeTableCell(d.Key),
 				fmt.Sprintf("v%d", d.Version),
 				truncateRunes(collapseSingleLine(d.Question), decisionQuestionMaxWidth, true),
-				orDash(safeText(p.AskerAgentName)),
-				orDash(safeText(p.ConversationLabel)),
+				orDash(safeTableCell(p.AskerAgentName)),
+				orDash(safeTableCell(p.ConversationLabel)),
 				clitime.Ago(p.CreatedAt),
 			})
 		}
@@ -463,20 +463,20 @@ func writeMadeDecisionsTable(out io.Writer, resp *hubclient.ProjectDecisionsResp
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "WHEN\tKEY\tVER\tQUESTION\tANSWER\tANSWERED BY\tPROVENANCE\tAGENT\tCONVERSATION")
 	for _, e := range resp.Entries {
-		answeredBy := orDash(safeText(e.AnsweredByName))
+		answeredBy := orDash(safeTableCell(e.AnsweredByName))
 		if meID != "" && e.AnsweredByUserID == meID {
 			answeredBy = "you"
 		}
 		_, _ = fmt.Fprintln(tw, strings.Join([]string{
 			clitime.Format(e.At, clitime.Date),
-			safeText(e.Decision.Key),
+			safeTableCell(e.Decision.Key),
 			fmt.Sprintf("v%d", e.Decision.Version),
 			truncateRunes(collapseSingleLine(e.Decision.Question), decisionQuestionMaxWidth, true),
 			orDash(formatDecisionListAnswer(e.ChoiceID, e.Label, e.OtherText)),
 			answeredBy,
 			decisionProvenanceDisplay(&hubclient.DecisionAnswerView{Provenance: e.Provenance, Outcome: e.Outcome}),
-			orDash(safeText(e.Decision.AskerAgentName)),
-			orDash(safeText(e.ConversationLabel)),
+			orDash(safeTableCell(e.Decision.AskerAgentName)),
+			orDash(safeTableCell(e.ConversationLabel)),
 		}, "\t"))
 	}
 	_ = tw.Flush()
@@ -736,13 +736,13 @@ func lookupHubDecisionProjects(ctx context.Context, client hubclient.Client, val
 
 func decisionProjectDisplay(ref hubclient.ProjectDecisionProjectRef) string {
 	if ref.Slug != "" {
-		return safeText(ref.Slug)
+		return safeTableCell(ref.Slug)
 	}
 	if ref.Name != "" {
-		return safeText(ref.Name)
+		return safeTableCell(ref.Name)
 	}
 	if ref.ID != "" {
-		return safeText(ref.ID)
+		return safeTableCell(ref.ID)
 	}
 	return "-"
 }
@@ -809,11 +809,11 @@ func writeAllProjectsWaitingDecisionsTable(out io.Writer, resp *hubclient.MyDeci
 			}
 			rows = append(rows, []string{
 				projLabel,
-				safeText(d.Key),
+				safeTableCell(d.Key),
 				fmt.Sprintf("v%d", d.Version),
 				truncateRunes(collapseSingleLine(d.Question), decisionQuestionMaxWidth, true),
-				orDash(safeText(p.AskerAgentName)),
-				orDash(safeText(p.ConversationLabel)),
+				orDash(safeTableCell(p.AskerAgentName)),
+				orDash(safeTableCell(p.ConversationLabel)),
 				clitime.Ago(p.CreatedAt),
 			})
 		}
@@ -868,21 +868,21 @@ func writeAllProjectsMadeDecisionsTable(out io.Writer, resp *hubclient.MyDecisio
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "PROJECT\tWHEN\tKEY\tVER\tQUESTION\tANSWER\tANSWERED BY\tPROVENANCE\tAGENT\tCONVERSATION")
 	for _, e := range entries {
-		answeredBy := orDash(safeText(e.AnsweredByName))
+		answeredBy := orDash(safeTableCell(e.AnsweredByName))
 		if meID != "" && e.AnsweredByUserID == meID {
 			answeredBy = "you"
 		}
 		_, _ = fmt.Fprintln(tw, strings.Join([]string{
 			decisionProjectDisplay(e.Project),
 			clitime.Format(e.At, clitime.Date),
-			safeText(e.Decision.Key),
+			safeTableCell(e.Decision.Key),
 			fmt.Sprintf("v%d", e.Decision.Version),
 			truncateRunes(collapseSingleLine(e.Decision.Question), decisionQuestionMaxWidth, true),
 			orDash(formatDecisionListAnswer(e.ChoiceID, e.Label, e.OtherText)),
 			answeredBy,
 			decisionProvenanceDisplay(&hubclient.DecisionAnswerView{Provenance: e.Provenance, Outcome: e.Outcome}),
-			orDash(safeText(e.Decision.AskerAgentName)),
-			orDash(safeText(e.ConversationLabel)),
+			orDash(safeTableCell(e.Decision.AskerAgentName)),
+			orDash(safeTableCell(e.ConversationLabel)),
 		}, "\t"))
 	}
 	_ = tw.Flush()

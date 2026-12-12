@@ -210,19 +210,19 @@ func writeCommandRequestsListTable(out io.Writer, items []messages.CommandReques
 		runStatus := "-"
 		exitStr := "-"
 		if it.Run != nil {
-			runStatus = safeText(it.Run.Status)
+			runStatus = safeTableCell(it.Run.Status)
 			if it.Run.Reason != "" {
-				runStatus += " (" + safeText(it.Run.Reason) + ")"
+				runStatus += " (" + safeTableCell(it.Run.Reason) + ")"
 			}
 			if it.Run.ExitCode != nil {
 				exitStr = fmt.Sprintf("%d", *it.Run.ExitCode)
 			}
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\tv%d\t%s\t%s\t%s\t%s\n",
-			safeText(it.RowID),
-			safeText(it.Key),
+			safeTableCell(it.RowID),
+			safeTableCell(it.Key),
 			it.Version,
-			safeText(it.Status),
+			safeTableCell(it.Status),
 			runStatus,
 			exitStr,
 			clitime.Ago(it.CreatedAt),

@@ -2724,7 +2724,7 @@ func TestFormatAgentLastActivity(t *testing.T) {
 		{
 			name:     "harness_error reason with terminal control characters is made safe",
 			agent:    api.AgentInfo{Activity: "harness_error", Detail: &api.AgentDetail{Message: "model API: \x1b[31mbad\nrequest"}},
-			expected: "harness error: model API: \ufffd[31mbad\ufffdrequest, 2m ago",
+			expected: "harness error: model API: \ufffd[31mbad request, 2m ago",
 		},
 		{
 			name:     "harness_error without a reason",

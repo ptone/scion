@@ -375,6 +375,60 @@ func TestListArtifactReviewRequestsCLIEmptyOutput(t *testing.T) {
 	}
 }
 
+func TestListArtifactReviewRequestsCLI_MultilineNote(t *testing.T) {
+	const artID = "5f1c2d3e-1111-2222-3333-444455556666"
+	svc := &stubReviewRequestArtifactService{
+		listReqResp: &hubclient.ArtifactListReviewRequestsResponse{
+			Requests: []hubclient.ArtifactReviewRequest{
+				{
+					ID:           "req-1",
+					Reviewer:     hubclient.ArtifactReviewRequestPrincipal{Ref: "u-bob", DisplayName: "Bob\tSmith"},
+					Requester:    hubclient.ArtifactReviewRequestPrincipal{Kind: "user", Ref: "u-alice", DisplayName: "Alice"},
+					RequestedSeq: 1,
+					Note:         "Please check:\n\t- section 2\r\n  - section 3\n",
+					State:        artifacts.ReviewRequestStateOpen,
+				},
+				{
+					ID:           "req-2",
+					Reviewer:     hubclient.ArtifactReviewRequestPrincipal{Ref: "u-carol", DisplayName: "Carol"},
+					Requester:    hubclient.ArtifactReviewRequestPrincipal{Kind: "user", Ref: "u-alice", DisplayName: "Alice"},
+					RequestedSeq: 1,
+					ResponseNote: "Needs\x1b[31mfix\nnow",
+					State:        artifacts.ReviewRequestStateFulfilled,
+				},
+			},
+		},
+	}
+
+	var out bytes.Buffer
+	if err := listArtifactReviewRequests(context.Background(), svc, &out, "scion://artifact/"+artID, false); err != nil {
+		t.Fatalf("listArtifactReviewRequests: %v", err)
+	}
+	got := out.String()
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3 (header + 2 rows):\n%q", len(lines), got)
+	}
+	if !strings.Contains(lines[1], "Bob Smith") {
+		t.Errorf("row 1 should fold tab in display name to space:\n%q", lines[1])
+	}
+	if !strings.Contains(lines[1], "Please check: - section 2 - section 3") {
+		t.Errorf("row 1 should fold multiline note whitespace to spaces:\n%q", lines[1])
+	}
+	if strings.ContainsRune(lines[1], '\uFFFD') {
+		t.Errorf("row 1 must not contain U+FFFD for whitespace controls:\n%q", lines[1])
+	}
+	if strings.HasSuffix(lines[1], " ") {
+		t.Errorf("row 1 must not end with trailing space from trailing newline:\n%q", lines[1])
+	}
+	if strings.Contains(lines[2], "\x1b") {
+		t.Errorf("row 2 must strip/replace ESC:\n%q", lines[2])
+	}
+	if !strings.Contains(lines[2], "Needs\uFFFD[31mfix now") {
+		t.Errorf("row 2 should replace ESC with U+FFFD and fold newline to space:\n%q", lines[2])
+	}
+}
+
 func TestWithdrawArtifactReviewRequestCLI(t *testing.T) {
 	const artID = "5f1c2d3e-1111-2222-3333-444455556666"
 	svc := &stubReviewRequestArtifactService{

@@ -273,7 +273,7 @@ func TestListArtifactsSafeOutput(t *testing.T) {
 	assert.NotContains(t, got, "\x1b")
 	assert.NotContains(t, got, "\x07")
 	assert.Equal(t, 2, strings.Count(got, "\n"), "one header and one row: %q", got)
-	assert.Contains(t, got, "Report\uFFFD]52;c;aGk=\uFFFD\uFFFDb1")
+	assert.Contains(t, got, "Report\uFFFD]52;c;aGk=\uFFFD b1")
 }
 
 // TestArtifactGrantsSafeOutput: grant ids and subjects from the hub are

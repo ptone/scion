@@ -151,7 +151,7 @@ func listArtifacts(ctx context.Context, svc hubclient.ArtifactService, out io.Wr
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "REF\tTITLE\tVERSION\tACCESS\tSTATE\tUPDATED")
 	for _, a := range items {
-		access := safeText(a.Access)
+		access := safeTableCell(a.Access)
 		if access == "" {
 			access = "-"
 		}
@@ -169,7 +169,7 @@ func listArtifacts(ctx context.Context, svc hubclient.ArtifactService, out io.Wr
 		if len(states) > 0 {
 			state = strings.Join(states, ", ")
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\tv%d\t%s\t%s\t%s\n", safeText(artifacts.FormatRef(a.ID, 0)), safeText(a.Title), a.CurrentSeq, access, state,
+		_, _ = fmt.Fprintf(tw, "%s\t%s\tv%d\t%s\t%s\t%s\n", safeTableCell(artifacts.FormatRef(a.ID, 0)), safeTableCell(a.Title), a.CurrentSeq, access, state,
 			clitime.Format(a.UpdatedAt, clitime.Minute))
 	}
 	if err := tw.Flush(); err != nil {
