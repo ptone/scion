@@ -145,7 +145,7 @@ func printAgentShowText(w io.Writer, info api.AgentInfo, showAuthority bool) err
 		_, _ = fmt.Fprintf(tw, "Activity:\t%s\n", act)
 	}
 	if info.Detail != nil && info.Detail.Message != "" {
-		_, _ = fmt.Fprintf(tw, "Message:\t%s\n", safeText(info.Detail.Message))
+		_, _ = fmt.Fprintf(tw, "Message:\t%s\n", safeTableCell(info.Detail.Message))
 	}
 	if info.ContainerStatus != "" {
 		_, _ = fmt.Fprintf(tw, "Container:\t%s\n", info.ContainerStatus)
@@ -198,7 +198,7 @@ func printAgentShowText(w io.Writer, info api.AgentInfo, showAuthority bool) err
 	_, _ = fmt.Fprintf(tw, "Labels:\t%s\n", labelsStr)
 
 	if info.TaskSummary != "" {
-		_, _ = fmt.Fprintf(tw, "Task:\t%s\n", safeText(info.TaskSummary))
+		_, _ = fmt.Fprintf(tw, "Task:\t%s\n", safeTableCell(info.TaskSummary))
 	}
 	if !info.Created.IsZero() {
 		_, _ = fmt.Fprintf(tw, "Created:\t%s\n", clitime.Format(info.Created, clitime.Full))
@@ -247,7 +247,7 @@ func formatShowDeletion(info api.AgentInfo) string {
 		out += " (" + info.DeletionCode + ")"
 	}
 	if info.DeletionError != "" {
-		out += ": " + safeText(info.DeletionError)
+		out += ": " + safeTableCell(info.DeletionError)
 	}
 	return out
 }

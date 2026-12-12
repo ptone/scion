@@ -240,15 +240,15 @@ func writeDecisionsListTable(out io.Writer, items []hubclient.AgentDecisionListI
 			}
 			answer = detail
 		}
-		conv := safeText(it.ConversationID)
+		conv := safeTableCell(it.ConversationID)
 		if conv == "" {
 			conv = "-"
 		}
 		age := clitime.Ago(it.CreatedAt)
 		_, _ = fmt.Fprintf(tw, "%s\tv%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			safeText(it.Key),
+			safeTableCell(it.Key),
 			it.Version,
-			safeText(it.Status),
+			safeTableCell(it.Status),
 			question,
 			answer,
 			answeredBy,

@@ -285,7 +285,7 @@ const notificationMessageWidth = 60
 
 // writeNotificationsTable writes notifs as the table runNotificationsList
 // prints. Message and status text can come from other principals (a user's
-// display name in an artifact grant notice), so both go through safeText.
+// display name in an artifact grant notice), so both go through safeTableCell.
 // The message of a notification with a Kind is printed whole, and one about
 // an artifact gets a second line with its scion://artifact/ reference,
 // built from ResourceID, so the reference is never cut off. Other messages
@@ -293,7 +293,7 @@ const notificationMessageWidth = 60
 // for a notification that names no agent (the nil UUID). A review summary
 // notification (ptone/scion#6853) gets its excerpt, the reviewer's own
 // words, on a line of its own in quotes under the message that attributes
-// it, also through safeText; no other kind prints an excerpt.
+// it, also through safeTableCell; no other kind prints an excerpt.
 func writeNotificationsTable(w io.Writer, notifs []hubclient.Notification) {
 	_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", "ID", "AGENT", "STATUS", "TIME", "MESSAGE")
 	_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", "------------", "--------------", "--------------------", "----------------------", "-------")
@@ -309,14 +309,14 @@ func writeNotificationsTable(w io.Writer, notifs []hubclient.Notification) {
 			agentDisplay = agentDisplay[:11] + "..."
 		}
 		timeStr := clitime.Format(n.CreatedAt, clitime.Minute)
-		msg := safeText(n.Message)
+		msg := safeTableCell(n.Message)
 		if n.Kind == "" {
 			msg = truncateRunes(msg, notificationMessageWidth, true)
 		}
-		status := truncateRunes(safeText(n.Status), 20, true)
+		status := truncateRunes(safeTableCell(n.Status), 20, true)
 		_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", shortID, agentDisplay, status, timeStr, msg)
 		if n.Kind == store.NotificationKindArtifactReviewSummary && n.Excerpt != "" {
-			_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", "", "", "", "", "“"+safeText(n.Excerpt)+"”")
+			_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", "", "", "", "", "“"+safeTableCell(n.Excerpt)+"”")
 		}
 		if ref := notificationArtifactRef(n); ref != "" {
 			_, _ = fmt.Fprintf(w, "%-12s  %-14s  %-20s  %-22s  %s\n", "", "", "", "", ref)
@@ -670,7 +670,7 @@ func writeSubscriptionsTable(w io.Writer, subs []hubclient.Subscription) {
 		if s.Scope == store.SubscriptionScopeAgent {
 			target = s.AgentID
 			if s.AgentSlug != "" {
-				target = safeText(s.AgentSlug)
+				target = safeTableCell(s.AgentSlug)
 			}
 			if len(target) > 16 {
 				target = target[:13] + "..."

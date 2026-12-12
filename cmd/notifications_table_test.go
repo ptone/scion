@@ -157,7 +157,7 @@ func TestWriteNotificationsTable_SanitisesOtherPrincipalsText(t *testing.T) {
 
 // TestWriteNotificationsTable_ReviewSummaryExcerpt pins the review summary
 // row (ptone/scion#6853): the message, then the excerpt in quotes on its
-// own line, through safeText, then the reference built from ResourceID.
+// own line, through safeTableCell, then the reference built from ResourceID.
 // A URL or reference inside the excerpt changes neither the reference line
 // nor the line count, and no other kind prints an excerpt.
 func TestWriteNotificationsTable_ReviewSummaryExcerpt(t *testing.T) {
@@ -187,7 +187,7 @@ func TestWriteNotificationsTable_ReviewSummaryExcerpt(t *testing.T) {
 	if want := tableLine("0123456789ab", "-", "ARTIFACT_REVIEW_S...", "-", msg); lines[2]+"\n" != want {
 		t.Errorf("row:\n got %q\nwant %q", lines[2], want)
 	}
-	wantExcerpt := tableLine("", "", "", "", "\u201c"+safeText(excerpt)+"\u201d")
+	wantExcerpt := tableLine("", "", "", "", "\u201c"+safeTableCell(excerpt)+"\u201d")
 	if lines[3]+"\n" != wantExcerpt {
 		t.Errorf("excerpt line:\n got %q\nwant %q", lines[3], wantExcerpt)
 	}

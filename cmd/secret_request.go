@@ -221,11 +221,11 @@ func writeSecretRequestsListTable(out io.Writer, items []messages.SecretRequestV
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "KEY\tVER\tTYPE\tSTATUS\tDETAIL\tBY\tMESSAGE\tAGE")
 	for _, it := range items {
-		secretType := safeText(it.SecretType)
+		secretType := safeTableCell(it.SecretType)
 		if secretType == "" {
 			secretType = messages.SecretRequestTypeEnvironment
 		}
-		status := safeText(it.Status)
+		status := safeTableCell(it.Status)
 		if it.Submitting {
 			status = "submitting"
 		}
@@ -257,13 +257,13 @@ func writeSecretRequestsListTable(out io.Writer, items []messages.SecretRequestV
 		case it.Description != "":
 			detail = truncateRunes(collapseSingleLine(it.Description), secretRequestDetailMaxWidth, true)
 		}
-		msgID := safeText(it.MessageID)
+		msgID := safeTableCell(it.MessageID)
 		if msgID == "" {
 			msgID = "-"
 		}
 		age := clitime.Ago(it.CreatedAt)
 		_, _ = fmt.Fprintf(tw, "%s\tv%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			safeText(it.Key),
+			safeTableCell(it.Key),
 			it.Version,
 			secretType,
 			status,

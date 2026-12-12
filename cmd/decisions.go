@@ -94,7 +94,7 @@ func decisionProvenanceDisplay(a *hubclient.DecisionAnswerView) string {
 		return "interpreted"
 	default:
 		if a.Provenance != "" {
-			return safeText(a.Provenance)
+			return safeTableCell(a.Provenance)
 		}
 		return "-"
 	}
@@ -125,13 +125,13 @@ func decisionAnswererDisplay(a *hubclient.DecisionAnswerView) string {
 		return "-"
 	}
 	if a.AnsweredByName != "" {
-		return safeText(a.AnsweredByName)
+		return safeTableCell(a.AnsweredByName)
 	}
 	if a.AnsweredByEmail != "" {
-		return safeText(a.AnsweredByEmail)
+		return safeTableCell(a.AnsweredByEmail)
 	}
 	if a.AnsweredByUserID != "" {
-		return safeText(a.AnsweredByUserID)
+		return safeTableCell(a.AnsweredByUserID)
 	}
 	return "-"
 }

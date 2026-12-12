@@ -1100,7 +1100,7 @@ func provisionedOnlyListHint(agents []api.AgentInfo, all bool) string {
 const lastActivityReasonMaxRunes = 40
 
 // formatAgentLastActivity is formatLastActivity with the context a few
-// activities carry (the agent-controlled reason goes through safeText): harness_error shows its reason ("harness error:
+// activities carry (the agent-controlled reason goes through safeTableCell): harness_error shows its reason ("harness error:
 // model API: APIError (status 400), 2m ago") and stalled the activity it
 // was stalled from ("stalled (was executing), 6m ago").
 func formatAgentLastActivity(a api.AgentInfo, t time.Time) string {
@@ -1109,7 +1109,7 @@ func formatAgentLastActivity(a api.AgentInfo, t time.Time) string {
 	case state.ActivityHarnessError, state.ActivityQuotaExhausted, state.ActivityDegenerateOutput:
 		label = state.Activity(a.Activity).DisplayLabel()
 		if a.Detail != nil && a.Detail.Message != "" {
-			label += ": " + truncateRunes(safeText(a.Detail.Message), lastActivityReasonMaxRunes, true)
+			label += ": " + truncateRunes(safeTableCell(a.Detail.Message), lastActivityReasonMaxRunes, true)
 		}
 	case state.ActivityStalled:
 		if a.StalledFromActivity != "" {

@@ -99,7 +99,7 @@ func listArtifactReviewDrafts(ctx context.Context, svc hubclient.ArtifactService
 		if d.CurrentSeq > d.Base {
 			base = fmt.Sprintf("v%d (latest v%d)", d.Base, d.CurrentSeq)
 		}
-		title := safeText(d.Title)
+		title := safeTableCell(d.Title)
 		if title == "" {
 			title = "-"
 		}
@@ -110,7 +110,7 @@ func listArtifactReviewDrafts(ctx context.Context, svc hubclient.ArtifactService
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
 			artifacts.FormatRef(d.ArtifactID, 0),
 			title,
-			safeText(d.Entry),
+			safeTableCell(d.Entry),
 			base,
 			d.Rev,
 			saved,

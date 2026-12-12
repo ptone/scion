@@ -86,12 +86,12 @@ Available in both human mode and agent mode (read-only).`,
 					updated = clitime.Ago(pol.UpdatedAt)
 				}
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\t%d\t%s\n",
-					safeText(pol.Name),
-					safeText(pol.ID),
-					safeText(pol.Mode),
+					safeTableCell(pol.Name),
+					safeTableCell(pol.ID),
+					safeTableCell(pol.Mode),
 					pol.Enabled,
 					safeListOrNone(pol.Scope.Surfaces),
-					safeText(pol.OnFailed),
+					safeTableCell(pol.OnFailed),
 					pol.Revision,
 					updated,
 				)

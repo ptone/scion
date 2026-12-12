@@ -56,20 +56,20 @@ func init() {
 
 func formatReviewRequestPrincipal(p hubclient.ArtifactReviewRequestPrincipal, defaultKind string) string {
 	if p.DisplayName != "" {
-		return safeText(p.DisplayName)
+		return safeTableCell(p.DisplayName)
 	}
 	kind := p.Kind
 	if kind == "" {
 		kind = defaultKind
 	}
 	if kind != "" && p.Ref != "" {
-		return safeText(kind + ":" + p.Ref)
+		return safeTableCell(kind + ":" + p.Ref)
 	}
-	return safeText(p.Ref)
+	return safeTableCell(p.Ref)
 }
 
 func formatReviewRequestState(r hubclient.ArtifactReviewRequest) string {
-	parts := []string{safeText(r.State)}
+	parts := []string{safeTableCell(r.State)}
 	if r.InDraft {
 		parts = append(parts, "in draft")
 	}
@@ -118,7 +118,7 @@ func listArtifactReviewRequests(ctx context.Context, svc hubclient.ArtifactServi
 			formatReviewRequestState(r),
 			requested,
 			formatReviewRequestPrincipal(r.Requester, ""),
-			safeText(noteText),
+			safeTableCell(noteText),
 		)
 	}
 	return tw.Flush()

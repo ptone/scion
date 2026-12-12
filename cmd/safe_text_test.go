@@ -68,3 +68,41 @@ func TestSafeMultilineText(t *testing.T) {
 		assert.Equal(t, want, safeMultilineText(in), "%q", in)
 	}
 }
+
+func TestSafeTableCell(t *testing.T) {
+	for in, want := range map[string]string{
+		"Report":                            "Report",
+		"Bericht über Größe — 日本":           "Bericht über Größe — 日本",
+		"line1\nline2":                      "line1 line2",
+		"line1\r\nline2":                    "line1 line2",
+		"line1\rline2":                      "line1 line2",
+		"col1\tcol2":                        "col1 col2",
+		"a\v\fb":                            "a b",
+		"a\u0085b\u2028c\u2029d":            "a b c d",
+		"row\nfake\trow\r":                  "row fake row",
+		"a  \n  b":                          "a b",
+		"  \n  a\n  ":                       "a",
+		"\n\t\r":                            "",
+		"  \n  ":                            "",
+		"a  b\nc":                           "a  b c",
+		"  a\x1b[31mb  ":                    "  a\uFFFD[31mb  ",
+		"a\x1b]52;c;aGk=\x07b":              "a\uFFFD]52;c;aGk=\uFFFDb",
+		"a\x1b]52;c;aGk=\x07\nb1":           "a\uFFFD]52;c;aGk=\uFFFD b1",
+		"ctrl\x00\x08\x1f\x7f\u009b":        "ctrl\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD",
+		"\u202eevil\u202c\u2066i\u2069":     "\uFFFDevil\uFFFD\uFFFDi\uFFFD",
+		"a\u200eb\u200fc\u061cd":            "a\uFFFDb\uFFFDc\uFFFDd",
+		"zw\u200bs\ufeffp":                  "zw\uFFFDs\uFFFDp",
+		"Please check:\n\t- s2\r\n  - s3\n": "Please check: - s2 - s3",
+	} {
+		assert.Equal(t, want, safeTableCell(in), "%q", in)
+	}
+	for _, s := range []string{
+		"e\u0301 n\u0303",                       // combining marks
+		"\U0001F600 \U0001F469\u200d\U0001F4BB", // emoji, with a zero-width joiner sequence
+		"\u05e9\u05dc\u05d5\u05dd",              // Hebrew letters
+		"\u0645\u0631\u062d\u0628\u0627",        // Arabic letters
+		"\u0928\u094d\u200c\u0928",              // Devanagari with a zero-width non-joiner
+	} {
+		assert.Equal(t, s, safeTableCell(s), "%q", s)
+	}
+}

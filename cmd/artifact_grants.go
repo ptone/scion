@@ -218,7 +218,7 @@ func artifactGrants(ctx context.Context, svc hubclient.ArtifactService, out io.W
 		if g.Home {
 			subject += " (home project)"
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", safeText(g.ID), safeText(subject), safeText(g.Permission), clitime.Format(g.CreatedAt, clitime.Minute))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", safeTableCell(g.ID), safeTableCell(subject), safeTableCell(g.Permission), clitime.Format(g.CreatedAt, clitime.Minute))
 	}
 	return tw.Flush()
 }

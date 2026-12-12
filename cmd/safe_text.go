@@ -40,6 +40,67 @@ func safeText(s string) string {
 	}, s)
 }
 
+// safeTableCell returns s for a single-line table cell of terminal output:
+// whitespace control and line-separator characters ('\t', '\n', '\v', '\f',
+// '\r', U+0085, U+2028, U+2029) and any immediately adjacent ASCII spaces are
+// folded to a single space (omitted at the start or end of the cell), while
+// every other control and format character rejected by safeText is replaced
+// with U+FFFD.
+func safeTableCell(s string) string {
+	if strings.IndexFunc(s, unsafeTextRune) < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	pendingSpaces := 0
+	folded := false
+	for _, r := range s {
+		if r == ' ' {
+			if !folded {
+				pendingSpaces++
+			}
+			continue
+		}
+		if tableCellWhitespaceRune(r) {
+			pendingSpaces = 0
+			folded = true
+			continue
+		}
+		if folded {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			folded = false
+		} else if pendingSpaces > 0 {
+			for range pendingSpaces {
+				b.WriteByte(' ')
+			}
+			pendingSpaces = 0
+		}
+		if unsafeTextRune(r) {
+			b.WriteRune(unicode.ReplacementChar)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	if !folded && pendingSpaces > 0 {
+		for range pendingSpaces {
+			b.WriteByte(' ')
+		}
+	}
+	return b.String()
+}
+
+// tableCellWhitespaceRune reports whether r is a whitespace control or line
+// separator character folded to a space by safeTableCell.
+func tableCellWhitespaceRune(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
+}
+
 // safeMultilineText returns s with CRLF ("\r\n") line endings normalized to
 // LF ('\n') and every remaining rune that safeText replaces, except newline
 // ('\n') and horizontal tab ('\t'), replaced with U+FFFD. Standalone carriage
