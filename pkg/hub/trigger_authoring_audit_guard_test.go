@@ -208,6 +208,8 @@ func scanTreeForTriggerAuthoringAudit(
 	hubDir := filepath.Join(root, "pkg", "hub")
 
 	fset := token.NewFileSet()
+	// pkgmove:scan-covers pkg/hub/...
+	// Reason: recursively walks every subdirectory of pkg/hub (skipping only testsupport internal/hubstorefakes) to enforce single-writer trigger authoring audit coverage.
 	walkErr := filepath.WalkDir(hubDir, func(path string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
