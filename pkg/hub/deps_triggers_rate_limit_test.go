@@ -59,7 +59,7 @@ func TestAllowTriggerSimulate_MapBounded(t *testing.T) {
 		now := time.Now()
 		srv.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry, mapCap-1)
 		for i := 0; i < mapCap-1; i++ {
-			srv.triggers.simulateLastAt[fmt.Sprintf("active-project-%04d\x00user-1", i)] = triggerSimulateRateEntry{windowStart: now}
+			srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+fmt.Sprintf("active-project-%04d\x00user-1", i)] = triggerSimulateRateEntry{windowStart: now}
 		}
 		require.Len(t, srv.triggers.simulateLastAt, mapCap-1)
 
@@ -78,7 +78,7 @@ func TestAllowTriggerSimulate_MapBounded(t *testing.T) {
 		srv.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry, mapCap)
 		for i := 0; i < mapCap/2; i++ {
 			p := fmt.Sprintf("old-project-%04d", i)
-			srv.triggers.simulateLastAt[p+"\x00user-1"] = triggerSimulateRateEntry{windowStart: expired}
+			srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+p+"\x00user-1"] = triggerSimulateRateEntry{windowStart: expired}
 			srv.triggers.simulateLastAt[triggerSimulateProjectCeilingPrefix+p] = triggerSimulateRateEntry{windowStart: expired, count: 1}
 		}
 
@@ -96,9 +96,9 @@ func TestAllowTriggerSimulate_MapBounded(t *testing.T) {
 		expired := now.Add(-2 * time.Minute)
 		srv.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry, mapCap)
 		for i := 0; i < mapCap-2; i++ {
-			srv.triggers.simulateLastAt[fmt.Sprintf("active-project-%04d\x00user-1", i)] = triggerSimulateRateEntry{windowStart: now}
+			srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+fmt.Sprintf("active-project-%04d\x00user-1", i)] = triggerSimulateRateEntry{windowStart: now}
 		}
-		srv.triggers.simulateLastAt["existing-project\x00user-1"] = triggerSimulateRateEntry{windowStart: expired}
+		srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+"existing-project\x00user-1"] = triggerSimulateRateEntry{windowStart: expired}
 		srv.triggers.simulateLastAt[triggerSimulateProjectCeilingPrefix+"existing-project"] = triggerSimulateRateEntry{windowStart: expired, count: 10}
 
 		assert.True(t, deps.AllowTriggerSimulate("existing-project", "user-1"),
@@ -117,17 +117,17 @@ func TestAllowTriggerSimulate_MapBounded(t *testing.T) {
 		// Mix active principal keys, active project-only (empty principal) keys,
 		// active ceiling keys, and a few expired entries of each kind.
 		for i := 0; i < 330; i++ {
-			srv.triggers.simulateLastAt[fmt.Sprintf("proj-%04d\x00user-a", i)] = triggerSimulateRateEntry{windowStart: now}
+			srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+fmt.Sprintf("proj-%04d\x00user-a", i)] = triggerSimulateRateEntry{windowStart: now}
 		}
 		for i := 0; i < 330; i++ {
-			srv.triggers.simulateLastAt[fmt.Sprintf("anon-proj-%04d", i)] = triggerSimulateRateEntry{windowStart: now}
+			srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+fmt.Sprintf("anon-proj-%04d", i)] = triggerSimulateRateEntry{windowStart: now}
 		}
 		for i := 0; i < 336; i++ {
 			srv.triggers.simulateLastAt[triggerSimulateProjectCeilingPrefix+fmt.Sprintf("proj-%04d", i)] = triggerSimulateRateEntry{windowStart: now, count: 1}
 		}
 		// 4 expired entries across all three key kinds.
-		srv.triggers.simulateLastAt["stale-proj\x00user-x"] = triggerSimulateRateEntry{windowStart: expired}
-		srv.triggers.simulateLastAt["stale-anon-proj"] = triggerSimulateRateEntry{windowStart: expired}
+		srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+"stale-proj\x00user-x"] = triggerSimulateRateEntry{windowStart: expired}
+		srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+"stale-anon-proj"] = triggerSimulateRateEntry{windowStart: expired}
 		srv.triggers.simulateLastAt[triggerSimulateProjectCeilingPrefix+"stale-proj"] = triggerSimulateRateEntry{windowStart: expired, count: 3}
 		srv.triggers.simulateLastAt[triggerSimulateProjectCeilingPrefix+"stale-anon-proj"] = triggerSimulateRateEntry{windowStart: expired, count: 1}
 		require.Len(t, srv.triggers.simulateLastAt, mapCap)
@@ -168,9 +168,9 @@ func TestAllowTriggerSimulate_PrincipalIsolationEmptyFallbackAndCeiling(t *testi
 		assert.False(t, deps.AllowTriggerSimulate("proj-a", ""), "second empty-principal call in same project must be limited")
 		// Authenticated principal in same project is not blocked by the empty-principal slot.
 		assert.True(t, deps.AllowTriggerSimulate("proj-a", "user-1"))
-		// Verify exact project-only key is stored.
-		_, hasProjectOnly := srv.triggers.simulateLastAt["proj-a"]
-		assert.True(t, hasProjectOnly, "empty principal must use project-only key")
+		// Verify exact prefixed project-only key is stored.
+		_, hasProjectOnly := srv.triggers.simulateLastAt[triggerSimulateSlotPrefix+"proj-a"]
+		assert.True(t, hasProjectOnly, "empty principal must use prefixed project-only key")
 	})
 
 	t.Run("per_project_ceiling_10_per_window_11th_rejected", func(t *testing.T) {
@@ -203,5 +203,58 @@ func TestAllowTriggerSimulate_PrincipalIsolationEmptyFallbackAndCeiling(t *testi
 		assert.True(t, deps.AllowTriggerSimulate("proj-busy", "user-11"),
 			"after fixed window expires, new requests must be allowed")
 		assert.Equal(t, 1, srv.triggers.simulateLastAt[ceilingKey].count)
+	})
+
+	t.Run("slot_and_ceiling_namespaces_disjoint_for_nul_bearing_inputs", func(t *testing.T) {
+		srv := &Server{}
+		deps := triggerDeps{s: srv}
+		deps.SetTriggerSimulateRateWindow(time.Minute)
+
+		const targetProject = "proj-target"
+		for i := 1; i <= maxTriggerSimulatePerProjectPerWin; i++ {
+			require.True(t, deps.AllowTriggerSimulate(targetProject, fmt.Sprintf("user-%02d", i)))
+		}
+		ceilingKey := triggerSimulateProjectCeilingPrefix + targetProject
+		require.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count)
+		require.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
+			"target project must be at its per-project ceiling")
+
+		// Crafted NUL-bearing projectID/principalID pairs that would collide with
+		// a ceiling key if slot keys lacked a disjoint leading prefix.
+		craftedInputs := []struct {
+			name        string
+			projectID   string
+			principalID string
+		}{
+			{
+				name:        "project_matches_ceiling_prefix_char_principal_is_target",
+				projectID:   "c",
+				principalID: targetProject,
+			},
+			{
+				name:        "empty_principal_project_equals_ceiling_key",
+				projectID:   ceilingKey,
+				principalID: "",
+			},
+			{
+				name:        "legacy_ceiling_prefix_with_principal_target",
+				projectID:   "\x00project-ceiling",
+				principalID: targetProject,
+			},
+			{
+				name:        "legacy_ceiling_prefix_with_empty_principal",
+				projectID:   "\x00project-ceiling\x00" + targetProject,
+				principalID: "",
+			},
+		}
+
+		for _, tc := range craftedInputs {
+			assert.True(t, deps.AllowTriggerSimulate(tc.projectID, tc.principalID),
+				"crafted input %s must use its own slot and not read target project ceiling", tc.name)
+			assert.Equal(t, maxTriggerSimulatePerProjectPerWin, srv.triggers.simulateLastAt[ceilingKey].count,
+				"crafted input %s must not overwrite target project ceiling entry", tc.name)
+			assert.False(t, deps.AllowTriggerSimulate(targetProject, "user-11"),
+				"target project ceiling must remain enforced after crafted input %s", tc.name)
+		}
 	})
 }

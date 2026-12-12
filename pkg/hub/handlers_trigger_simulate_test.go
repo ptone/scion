@@ -2272,7 +2272,7 @@ func TestTriggerSimulate_RateLimitByProjectAndPrincipal(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, recMemberAgain.Code, recMemberAgain.Body.String())
 		assert.Equal(t, "1", recMemberAgain.Header().Get("Retry-After"))
 		assert.Contains(t, recMemberAgain.Body.String(), ErrCodeRateLimited)
-		assert.Contains(t, recMemberAgain.Body.String(), "per project")
+		assert.Contains(t, recMemberAgain.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, recMemberAgain.Body.String(), f.memberAuth.ID(), "429 text must never leak principal ID")
 		assert.NotContains(t, recMemberAgain.Body.String(), f.ownerAuth.ID(), "429 text must never leak other principal ID")
 
@@ -2281,7 +2281,7 @@ func TestTriggerSimulate_RateLimitByProjectAndPrincipal(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, recAgentAgain.Code, recAgentAgain.Body.String())
 		assert.Equal(t, "1", recAgentAgain.Header().Get("Retry-After"))
 		assert.Contains(t, recAgentAgain.Body.String(), ErrCodeRateLimited)
-		assert.Contains(t, recAgentAgain.Body.String(), "per project")
+		assert.Contains(t, recAgentAgain.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, recAgentAgain.Body.String(), f.agentAAuth.ID(), "429 text must never leak agent principal ID")
 
 		// Spoofed headers or query parameters must not bypass the authenticated principal's slot.
@@ -2415,7 +2415,7 @@ func TestTriggerSimulate_RateLimitByProjectAndPrincipal(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, rec11.Code, "11th request in window must hit per-project ceiling: %s", rec11.Body.String())
 		assert.Equal(t, "1", rec11.Header().Get("Retry-After"))
 		assert.Contains(t, rec11.Body.String(), ErrCodeRateLimited)
-		assert.Contains(t, rec11.Body.String(), "per project")
+		assert.Contains(t, rec11.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, rec11.Body.String(), eleventh.ID(), "429 ceiling response must not contain principal ID")
 	})
 }

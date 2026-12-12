@@ -304,7 +304,7 @@ func TestTriggerValidate(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, rec2.Code, "second immediate call for same principal must be rate limited: %s", rec2.Body.String())
 		assert.Equal(t, "1", rec2.Header().Get("Retry-After"))
 		assert.Contains(t, rec2.Body.String(), "rate_limited")
-		assert.Contains(t, rec2.Body.String(), "per project")
+		assert.Contains(t, rec2.Body.String(), "trigger validate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, rec2.Body.String(), f.memberAuth.ID(), "429 text must never contain principal ID")
 
 		// Validate and simulate share ONE dry-run slot per (project, principal):
@@ -315,6 +315,7 @@ func TestTriggerValidate(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, recSim.Code, "simulate must share dry-run slot with validate for same principal: %s", recSim.Body.String())
 		assert.Equal(t, "1", recSim.Header().Get("Retry-After"))
 		assert.Contains(t, recSim.Body.String(), "rate_limited")
+		assert.Contains(t, recSim.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
 		assert.NotContains(t, recSim.Body.String(), f.ownerAuth.ID())
 	})
 

@@ -65,7 +65,7 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 	if !svc.allowTriggerSimulate(r.Context(), projectID) {
 		w.Header().Set("Retry-After", "1")
 		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
-			"trigger validate rate limit exceeded (max 1 request per 250ms per project)", nil)
+			"trigger validate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)", nil)
 		return
 	}
 

@@ -425,7 +425,8 @@ func (d triggerDeps) SetTriggerSimulateRateWindow(dur time.Duration) {
 const (
 	maxTriggerSimulateRateEntries       = 1000
 	maxTriggerSimulatePerProjectPerWin  = 10
-	triggerSimulateProjectCeilingPrefix = "\x00project-ceiling\x00"
+	triggerSimulateSlotPrefix           = "s\x00"
+	triggerSimulateProjectCeilingPrefix = "c\x00"
 )
 
 func (d triggerDeps) AllowTriggerSimulate(projectID, principalID string) bool {
@@ -450,13 +451,14 @@ func (d triggerDeps) AllowTriggerSimulate(projectID, principalID string) bool {
 		d.s.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry)
 	}
 
-	slotKey := projectID
+	slotKey := triggerSimulateSlotPrefix + projectID
 	if principalID != "" {
-		slotKey = projectID + "\x00" + principalID
+		slotKey = triggerSimulateSlotPrefix + projectID + "\x00" + principalID
 	}
 	ceilingKey := triggerSimulateProjectCeilingPrefix + projectID
 
-	if slot, ok := d.s.triggers.simulateLastAt[slotKey]; ok && now.Sub(slot.windowStart) < win {
+	slot, slotExists := d.s.triggers.simulateLastAt[slotKey]
+	if slotExists && now.Sub(slot.windowStart) < win {
 		return false
 	}
 	ceiling, ceilingExists := d.s.triggers.simulateLastAt[ceilingKey]
@@ -465,7 +467,6 @@ func (d triggerDeps) AllowTriggerSimulate(projectID, principalID string) bool {
 		return false
 	}
 
-	_, slotExists := d.s.triggers.simulateLastAt[slotKey]
 	needed := 0
 	if !slotExists {
 		needed++
