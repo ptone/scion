@@ -136,9 +136,10 @@ func (svc Service) pauseTriggerWithRetry(
 }
 
 // PauseTriggersWithAuthority pauses, with status reason creator_deleted, every
-// active trigger whose recorded authority is principal, in projectID or, when
-// projectID is empty, in every project (§5.6). Uses the same page size and
-// revision-CAS pattern as pauseSchedulesWithAuthority.
+// active trigger whose recorded authority is principal, and re-reasons any
+// trigger already paused with pr_closed to creator_deleted, in projectID or,
+// when projectID is empty, in every project (§5.6). Uses the same page size
+// and revision-CAS pattern as pauseSchedulesWithAuthority.
 func (svc Service) PauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
 	if svc.d == nil {
 		return
@@ -190,9 +191,60 @@ func (svc Service) PauseTriggersWithAuthority(ctx context.Context, projectID str
 			paused++
 		}
 	}
-	if paused > 0 {
+
+	// Second paged pass: re-reason paused(pr_closed) rows to creator_deleted so
+	// a later pull_request.reopened never resumes an orphaned trigger.
+	stillMatchesPRClosed := func(cur store.Trigger) bool {
+		return cur.Status == store.TriggerStatusPaused &&
+			cur.StatusReason == store.TriggerStatusReasonPRClosed &&
+			svc.TriggerAuthorityPrincipal(cur) == principal
+	}
+
+	var prClosedMatches []store.Trigger
+	prClosedOpts := store.ListOptions{Limit: triggerCreatorPausePageSize, SkipTotalCount: true}
+	for {
+		if err := ctx.Err(); err != nil {
+			log.Warn("Stopped listing pr_closed triggers whose authority is a deleted principal: context done",
+				"error", err)
+			break
+		}
+		page, err := ts.ListTriggers(ctx, store.TriggerFilter{
+			ProjectID:          projectID,
+			Status:             store.TriggerStatusPaused,
+			SystemPausedOnly:   true,
+			AuthorityPrincipal: principal,
+		}, prClosedOpts)
+		if err != nil {
+			log.Warn("Failed to list pr_closed triggers whose authority is a deleted principal", "error", err)
+			break
+		}
+		for _, tr := range page.Items {
+			if stillMatchesPRClosed(tr) {
+				prClosedMatches = append(prClosedMatches, tr)
+			}
+		}
+		if page.NextCursor == "" || page.NextCursor == prClosedOpts.Cursor {
+			break
+		}
+		prClosedOpts.Cursor = page.NextCursor
+	}
+
+	reReasoned := 0
+	for i, tr := range prClosedMatches {
+		if err := ctx.Err(); err != nil {
+			log.Warn("Stopped re-reasoning pr_closed triggers whose authority is a deleted principal: context done",
+				"remaining", len(prClosedMatches)-i, "error", err)
+			break
+		}
+		if svc.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonCreatorDeleted, stillMatchesPRClosed, log,
+			"Failed to re-reason pr_closed trigger whose authority is a deleted principal") {
+			reReasoned++
+		}
+	}
+
+	if paused > 0 || reReasoned > 0 {
 		log.Info("Paused triggers whose authority is a deleted principal",
-			"paused", paused, "status_reason", store.TriggerStatusReasonCreatorDeleted)
+			"paused", paused, "re_reasoned_pr_closed", reReasoned, "status_reason", store.TriggerStatusReasonCreatorDeleted)
 	}
 }
 
@@ -290,8 +342,57 @@ func (svc Service) PauseTriggersTargetingAgent(ctx context.Context, agent *store
 		opts.Cursor = page.NextCursor
 	}
 
-	if paused > 0 {
+	// Second paged pass: re-reason paused(pr_closed) rows to target_deleted so
+	// a later pull_request.reopened never resumes an orphaned trigger.
+	stillMatchesPRClosed := func(cur store.Trigger) bool {
+		return cur.Status == store.TriggerStatusPaused &&
+			cur.StatusReason == store.TriggerStatusReasonPRClosed &&
+			triggerTargetsAgent(cur, agent.ID)
+	}
+
+	reReasoned := 0
+	prClosedOpts := store.ListOptions{Limit: triggerCreatorPausePageSize, SkipTotalCount: true}
+	prClosedFilter := store.TriggerFilter{
+		Status:           store.TriggerStatusPaused,
+		SystemPausedOnly: true,
+		ActionTypes:      []string{store.TriggerActionMessage, store.TriggerActionExec},
+		TargetAgentID:    agent.ID,
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			log.Warn("Stopped re-reasoning pr_closed triggers targeting deleted agent: context done",
+				"re_reasoned_pr_closed", reReasoned, "error", err)
+			break
+		}
+		page, err := ts.ListTriggers(ctx, prClosedFilter, prClosedOpts)
+		if err != nil {
+			log.Warn("Failed to list pr_closed triggers targeting deleted agent", "error", err)
+			break
+		}
+		stopped := false
+		for _, tr := range page.Items {
+			if !stillMatchesPRClosed(tr) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				log.Warn("Stopped re-reasoning pr_closed triggers targeting deleted agent: context done",
+					"re_reasoned_pr_closed", reReasoned, "error", err)
+				stopped = true
+				break
+			}
+			if svc.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonTargetDeleted, stillMatchesPRClosed, log,
+				"Failed to re-reason pr_closed trigger targeting deleted agent") {
+				reReasoned++
+			}
+		}
+		if stopped || page.NextCursor == "" || page.NextCursor == prClosedOpts.Cursor {
+			break
+		}
+		prClosedOpts.Cursor = page.NextCursor
+	}
+
+	if paused > 0 || reReasoned > 0 {
 		log.Info("Paused triggers targeting deleted agent",
-			"paused", paused, "status_reason", store.TriggerStatusReasonTargetDeleted)
+			"paused", paused, "re_reasoned_pr_closed", reReasoned, "status_reason", store.TriggerStatusReasonTargetDeleted)
 	}
 }

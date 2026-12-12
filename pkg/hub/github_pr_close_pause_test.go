@@ -800,6 +800,382 @@ func TestGitHubPRReopened_ResumesOnlyPRClosedTriggers(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusReasonPRClosed, gotAfterFault.StatusReason)
 }
 
+// TestGitHubPRReopened_DoesNotResumeOrphanedTrigger verifies P3.5 end-to-end:
+//   - a github.ci_completed preset trigger paused with pr_closed whose target
+//     or owning agent is deleted is re-reasoned to target_deleted /
+//     creator_deleted (with a self-targeted row recording target_deleted);
+//   - a subsequent pull_request.reopened webhook does not resume the orphaned
+//     triggers;
+//   - a sibling pr_closed trigger for the same PR with a live agent IS resumed.
+func TestGitHubPRReopened_DoesNotResumeOrphanedTrigger(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	baseNow := time.Now().UTC().Truncate(time.Second)
+
+	ghAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ghAPI.Close)
+
+	const (
+		appID         int64 = 4242
+		instID        int64 = 987654
+		webhookSecret       = "whsec_pr_reopen_orphaned_test"
+	)
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.APIBaseURL = ghAPI.URL
+	srv.config.GitHubAppConfig.AppID = appID
+	srv.config.GitHubAppConfig.AppSlug = "octo-app"
+	srv.config.GitHubAppConfig.WebhookSecret = webhookSecret
+	srv.config.GitHubAppConfig.WebhooksEnabled = true
+	srv.mu.Unlock()
+
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		switch e.Name {
+		case experiments.Triggers, experiments.GitHubTriggers:
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, srv.experimentRegistry().Retired())
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.experiments = reg
+	srv.mu.Unlock()
+
+	owner := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "pr-orphan-owner@example.com",
+		DisplayName: "PR Orphan Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+		Created:     baseNow,
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	superAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: superAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      owner.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   "octo-org",
+		AccountType:    "Organization",
+		AppID:          appID,
+		Status:         store.GitHubInstallationStatusActive,
+		Repositories:   []string{"octo-org/octo-repo"},
+	}))
+
+	gitRemote := ghAPI.URL + "/octo-org/octo-repo.git"
+	ic := instID
+	bindingRaw, err := json.Marshal(githubInstallationBinding{
+		InstallationID: instID,
+		Remote:         util.NormalizeGitRemote(gitRemote),
+		BoundBy:        owner.ID,
+		BoundAt:        baseNow,
+	})
+	require.NoError(t, err)
+	projMain := &store.Project{
+		ID:                   uuid.NewString(),
+		Name:                 "pr-orphan-main",
+		Slug:                 "pr-orphan-main",
+		GitRemote:            gitRemote,
+		GitHubInstallationID: &ic,
+		Annotations: map[string]string{
+			githubInstallationBindingAnnotation: string(bindingRaw),
+		},
+		CreatedBy: owner.ID,
+		Created:   baseNow,
+		Updated:   baseNow,
+	}
+	require.NoError(t, s.CreateProject(ctx, projMain))
+	require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, projMain.ID, owner.ID))
+	srv.invalidateGitHubAssociation(projMain.ID)
+
+	mkAgent := func(slug string) *store.Agent {
+		t.Helper()
+		ag := &store.Agent{
+			ID:        uuid.NewString(),
+			Slug:      slug,
+			Name:      slug,
+			ProjectID: projMain.ID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: owner.ID,
+			OwnerID:   owner.ID,
+			Ancestry:  []string{owner.ID},
+			Created:   baseNow,
+			Updated:   baseNow,
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	agentTarget := mkAgent("orphan-target-agent")
+	agentCreator := mkAgent("orphan-creator-agent")
+	agentLive := mkAgent("live-sibling-agent")
+
+	createCIPresetTrigger := func(agentID, name string) string {
+		t.Helper()
+		compileBody, mErr := json.Marshal(map[string]any{
+			"preset":     triggithub.PresetCICompleted,
+			"fields":     map[string]any{"pr": "octo-org/octo-repo#42"},
+			"project_id": projMain.ID,
+		})
+		require.NoError(t, mErr)
+
+		compileReq := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(compileBody))
+		compileReq.Header.Set("Content-Type", "application/json")
+		compileReq.Header.Set("Authorization", "Bearer "+testDevToken)
+		compileRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(compileRec, compileReq)
+		require.Equal(t, http.StatusOK, compileRec.Code, "compile %s: %s", name, compileRec.Body.String())
+
+		var compiled struct {
+			Match   map[string]any `json:"match"`
+			Subject map[string]any `json:"subject"`
+			Form    map[string]any `json:"form"`
+		}
+		require.NoError(t, json.Unmarshal(compileRec.Body.Bytes(), &compiled))
+		compiled.Match["form"] = compiled.Form
+
+		createBody, mErr := json.Marshal(map[string]any{
+			"name":    name,
+			"source":  map[string]any{"kind": "github", "id": ""},
+			"match":   compiled.Match,
+			"subject": compiled.Subject,
+			"action": map[string]any{
+				"type":    "message",
+				"agentId": agentID,
+				"message": "CI completed",
+				"wake":    true,
+			},
+		})
+		require.NoError(t, mErr)
+
+		createReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projMain.ID+"/triggers", bytes.NewReader(createBody))
+		createReq.Header.Set("Content-Type", "application/json")
+		createReq.Header.Set("Authorization", "Bearer "+testDevToken)
+		createRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(createRec, createReq)
+		require.Equal(t, http.StatusCreated, createRec.Code, "create %s: %s", name, createRec.Body.String())
+
+		var created struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+		require.NotEmpty(t, created.ID)
+		return created.ID
+	}
+
+	// 1. Target-orphaned preset trigger (authored by owner, targeting agentTarget).
+	trTargetOrphan := createCIPresetTrigger(agentTarget.ID, "orphan-target-pr-42")
+	// 2. Live sibling preset trigger (authored by owner, targeting agentLive).
+	trLiveSibling := createCIPresetTrigger(agentLive.ID, "live-sibling-pr-42")
+
+	// Copy the compiled MatchForm from trLiveSibling for agent-authored preset triggers.
+	liveRec, err := s.GetTrigger(ctx, trLiveSibling)
+	require.NoError(t, err)
+	require.NotEmpty(t, liveRec.MatchForm)
+
+	mkAgentAuthoredPresetTrigger := func(name string, author *store.Agent, target *store.Agent) string {
+		t.Helper()
+		tr := &store.Trigger{
+			ID:             uuid.NewString(),
+			ProjectID:      projMain.ID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindGitHub,
+			SourceID:       "",
+			MatchTypes:     liveRec.MatchTypes,
+			MatchDialect:   liveRec.MatchDialect,
+			MatchRule:      liveRec.MatchRule,
+			MatchRules:     liveRec.MatchRules,
+			MatchForm:      liveRec.MatchForm,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + target.ID + `","agentName":"` + target.Slug + `","message":"CI completed"}`,
+			SubjectDialect: liveRec.SubjectDialect,
+			SubjectRule:    liveRec.SubjectRule,
+			SubjectMode:    liveRec.SubjectMode,
+			Status:         store.TriggerStatusActive,
+			CreatedBy:      author.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    author.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, s.CreateTrigger(ctx, tr))
+		return tr.ID
+	}
+
+	// 3. Creator-orphaned preset trigger (authored by agentCreator, targeting agentLive).
+	trCreatorOrphan := mkAgentAuthoredPresetTrigger("orphan-creator-pr-42", agentCreator, agentLive)
+	// 4. Self-targeted preset trigger (authored by agentCreator, targeting agentCreator -> target_deleted wins).
+	trSelfOrphan := mkAgentAuthoredPresetTrigger("orphan-self-pr-42", agentCreator, agentCreator)
+
+	// Active sentinels to deterministically observe completion of the delete engine's
+	// target and authority cascade tail steps.
+	trSentinelTarget := &store.Trigger{
+		ID:             uuid.NewString(),
+		ProjectID:      projMain.ID,
+		Name:           "sentinel-target-active",
+		SourceKind:     store.TriggerSourceKindGitHub,
+		SourceID:       "",
+		MatchTypes:     []string{"github.check_suite"},
+		MatchDialect:   store.TriggerDialectCEL,
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + agentTarget.ID + `","agentName":"` + agentTarget.Slug + `","message":"sentinel"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedBy:      owner.ID,
+	}
+	require.NoError(t, s.CreateTrigger(ctx, trSentinelTarget))
+
+	trSentinelCreator := &store.Trigger{
+		ID:             uuid.NewString(),
+		ProjectID:      projMain.ID,
+		Name:           "sentinel-creator-active",
+		SourceKind:     store.TriggerSourceKindGitHub,
+		SourceID:       "",
+		MatchTypes:     []string{"github.check_suite"},
+		MatchDialect:   store.TriggerDialectCEL,
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + agentLive.ID + `","agentName":"` + agentLive.Slug + `","message":"sentinel"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedBy:      agentCreator.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    agentCreator.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{
+			Version: 1,
+			Kind:    store.EffectCeilingPrincipal,
+		},
+	}
+	require.NoError(t, s.CreateTrigger(ctx, trSentinelCreator))
+
+	deliverGitHubWebhook := func(deliveryID string, payload []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		mac := hmac.New(sha256.New, []byte(webhookSecret))
+		_, _ = mac.Write(payload)
+		sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-GitHub-Delivery", deliveryID)
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", fmt.Sprintf("%d", appID))
+		req.Header.Set("X-Hub-Signature-256", sig)
+
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	closedPayload, err := os.ReadFile(filepath.Join("trigger", "github", "testdata", "pull_request__closed.payload.json"))
+	require.NoError(t, err)
+	reopenedPayload, err := os.ReadFile(filepath.Join("trigger", "github", "testdata", "pull_request__reopened.payload.json"))
+	require.NoError(t, err)
+
+	// Step 1: Close PR #42 -> all four preset triggers transition to paused/pr_closed.
+	recClose := deliverGitHubWebhook("00000000-0000-4000-8000-200000000001", closedPayload)
+	require.Equal(t, http.StatusAccepted, recClose.Code, recClose.Body.String())
+
+	for _, id := range []string{trTargetOrphan, trCreatorOrphan, trSelfOrphan, trLiveSibling} {
+		got, gErr := s.GetTrigger(ctx, id)
+		require.NoError(t, gErr)
+		require.Equal(t, store.TriggerStatusPaused, got.Status, "trigger %s must be paused after PR close", id)
+		require.Equal(t, store.TriggerStatusReasonPRClosed, got.StatusReason, "trigger %s must have pr_closed reason", id)
+	}
+
+	// Step 2: Delete agentTarget and agentCreator through the HTTP delete endpoint.
+	for _, agID := range []string{agentTarget.ID, agentCreator.ID} {
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+agID, nil)
+		delReq.Header.Set("Authorization", "Bearer "+testDevToken)
+		delRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(delRec, delReq)
+		require.Equal(t, http.StatusNoContent, delRec.Code, "delete agent %s: %s", agID, delRec.Body.String())
+	}
+
+	// Wait for the delete engine's target and authority cascade tail steps to complete.
+	require.Eventually(t, func() bool {
+		tGot, tErr := s.GetTrigger(ctx, trSentinelTarget.ID)
+		cGot, cErr := s.GetTrigger(ctx, trSentinelCreator.ID)
+		return tErr == nil && cErr == nil &&
+			tGot.Status == store.TriggerStatusPaused && tGot.StatusReason == store.TriggerStatusReasonTargetDeleted &&
+			cGot.Status == store.TriggerStatusPaused && cGot.StatusReason == store.TriggerStatusReasonCreatorDeleted
+	}, 5*time.Second, 10*time.Millisecond, "delete cascade sentinels must pause with target_deleted / creator_deleted")
+
+	// Verify orphaned pr_closed triggers were re-reasoned before reopen.
+	gotTargetAfterDel, err := s.GetTrigger(ctx, trTargetOrphan)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotTargetAfterDel.Status)
+	assert.Equal(t, store.TriggerStatusReasonTargetDeleted, gotTargetAfterDel.StatusReason,
+		"target deletion must re-reason pr_closed trigger to target_deleted")
+
+	gotCreatorAfterDel, err := s.GetTrigger(ctx, trCreatorOrphan)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotCreatorAfterDel.Status)
+	assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotCreatorAfterDel.StatusReason,
+		"creator deletion must re-reason pr_closed trigger to creator_deleted")
+
+	gotSelfAfterDel, err := s.GetTrigger(ctx, trSelfOrphan)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotSelfAfterDel.Status)
+	assert.Equal(t, store.TriggerStatusReasonTargetDeleted, gotSelfAfterDel.StatusReason,
+		"self-targeted pr_closed trigger must end target_deleted")
+
+	gotLiveAfterDel, err := s.GetTrigger(ctx, trLiveSibling)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotLiveAfterDel.Status)
+	assert.Equal(t, store.TriggerStatusReasonPRClosed, gotLiveAfterDel.StatusReason,
+		"sibling with live agent must remain pr_closed")
+
+	// Step 3: Reopen PR #42 -> orphaned triggers stay paused; live sibling is resumed.
+	recReopen := deliverGitHubWebhook("00000000-0000-4000-8000-200000000002", reopenedPayload)
+	require.Equal(t, http.StatusAccepted, recReopen.Code, recReopen.Body.String())
+
+	for _, tc := range []struct {
+		label      string
+		id         string
+		wantReason string
+	}{
+		{"target-orphaned trigger", trTargetOrphan, store.TriggerStatusReasonTargetDeleted},
+		{"creator-orphaned trigger", trCreatorOrphan, store.TriggerStatusReasonCreatorDeleted},
+		{"self-targeted orphaned trigger", trSelfOrphan, store.TriggerStatusReasonTargetDeleted},
+	} {
+		got, gErr := s.GetTrigger(ctx, tc.id)
+		require.NoError(t, gErr, tc.label)
+		assert.Equal(t, store.TriggerStatusPaused, got.Status, "%s must stay paused on reopen", tc.label)
+		assert.Equal(t, tc.wantReason, got.StatusReason, "%s must preserve %s on reopen", tc.label, tc.wantReason)
+	}
+
+	gotLiveResumed, err := s.GetTrigger(ctx, trLiveSibling)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, gotLiveResumed.Status, "sibling with live agent must be resumed on reopen")
+	assert.Empty(t, gotLiveResumed.StatusReason, "resumed sibling must clear status_reason")
+}
+
 func TestDeriveGitHubPRRefFromAttributes(t *testing.T) {
 	cases := []struct {
 		name  string
