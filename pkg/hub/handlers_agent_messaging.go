@@ -2903,6 +2903,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	userWake := req.Wake || autoWakeUser
 	wakeStillInitializing := false
 	holdSuspended := false
+	holdStarting := false
 	if autoWakeUser && !senderIsAgent && !delegatedSender && !deferDelivery {
 		if ctx.Err() != nil {
 			WriteAgentDMError(w, requestEndedRefusal().dmError())
@@ -2968,11 +2969,14 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	}
 
 	// Reject messages to non-running agents when --wake is not set, except
-	// suspended agents which durably queue messages until resume (ptone/scion#8363).
+	// suspended agents which durably queue messages until resume (ptone/scion#8363)
+	// and starting/provisioning agents which hold messages until ready (ptone/scion#11698).
 	// For agent-to-agent DMs, phase validation is handled by ExecuteAgentDM.
 	if !userWake && !senderIsAgent && !delegatedSender && !deferDelivery {
 		if s.canQueueForSuspendedAgent(ctx, agent) {
 			holdSuspended = true
+		} else if canQueueForStartingAgent(ctx, s, agent) {
+			holdStarting = true
 		} else if s.isHubAutoSuspending(agent) {
 			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
 				fmt.Sprintf("Agent %q is suspending. Use --wake to resume and deliver.", agent.Slug), nil)
@@ -3871,7 +3875,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			var dispatchErr error
 			if holdSuspended && persistedMsgID != "" {
 				heldDelivery, dispatchErr = s.holdMessageAwaitingResume(retryCtx, agent, persistedMsgID, nil)
-			} else if wakeStillInitializing && persistedMsgID != "" {
+			} else if (wakeStillInitializing || holdStarting) && persistedMsgID != "" {
 				heldDelivery, dispatchErr = s.holdMessageAwaitingReady(retryCtx, agent, persistedMsgID, nil)
 			}
 			if !heldDelivery && dispatchErr == nil {
@@ -4296,9 +4300,13 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 			// hub-generated, so they are safe to return to the caller.
 			var gateReason *string
 			recipHoldSuspended := false
+			recipHoldStarting := false
 			if !recipDeferred {
 				if s.canQueueForSuspendedAgent(ctx, agent) {
 					recipHoldSuspended = true
+					recipDispatchState = store.MessageDispatchPending
+				} else if canQueueForStartingAgent(ctx, s, agent) {
+					recipHoldStarting = true
 					recipDispatchState = store.MessageDispatchPending
 				} else {
 					var reason string
@@ -4443,14 +4451,24 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 				continue
 			}
 
-			// ptone/scion#8363: durably queue for suspended group member until resume.
-			if recipHoldSuspended {
+			// ptone/scion#8363 / #11698: durably queue for suspended or starting group member.
+			if recipHoldSuspended || recipHoldStarting {
 				if !persisted {
+					stateWord := "suspended"
+					if recipHoldStarting {
+						stateWord = "starting"
+					}
 					results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed",
-						Error: "failed to persist message; agent is suspended, retry"}
+						Error: fmt.Sprintf("failed to persist message; agent is %s, retry", stateWord)}
 					continue
 				}
-				held, holdErr := s.holdMessageAwaitingResume(ctx, agent, storeMsg.ID, storeMsg)
+				var held bool
+				var holdErr error
+				if recipHoldSuspended {
+					held, holdErr = s.holdMessageAwaitingResume(ctx, agent, storeMsg.ID, storeMsg)
+				} else {
+					held, holdErr = s.holdMessageAwaitingReady(ctx, agent, storeMsg.ID, storeMsg)
+				}
 				if holdErr != nil {
 					reason := holdErr.Error()
 					if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
