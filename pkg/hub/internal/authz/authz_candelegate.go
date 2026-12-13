@@ -982,14 +982,6 @@ func (a *AuthzService) actorHoldsAllPermissions(ctx context.Context, actor princ
 		return Decision{Allowed: false, Reason: "failed to resolve actor permissions"}
 	}
 
-	// Also include system-scoped permissions (they apply everywhere).
-	if scopeType == store.RoleScopeProject {
-		systemPerms, err := a.GetEffectivePermissions(ctx, actor.Type(), actor.ID(), store.RoleScopeSystem, "")
-		if err == nil {
-			actorPerms = append(actorPerms, systemPerms...)
-		}
-	}
-
 	// R4 gap (b): Intersect resolved permissions with credential caveats.
 	// This mirrors the restrictions built in CheckAccess (steps 7a/7b) so
 	// that delegation checks honour the same credential scope boundaries.
