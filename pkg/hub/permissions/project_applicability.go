@@ -302,7 +302,7 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"harness_config.update": {BoundaryKindProject, BoundaryKindHub}, "harness_config.delete": {BoundaryKindProject, BoundaryKindHub},
 	"harness_config.list":          {BoundaryKindProject, BoundaryKindHub},
 	"harness_config.create_global": {BoundaryKindHub}, "harness_config.update_global": {BoundaryKindHub}, "harness_config.delete_global": {BoundaryKindHub},
-	"group.create":        {BoundaryKindHub}, "group.read": {BoundaryKindHub}, "group.update": {BoundaryKindHub},
+	"group.create": {BoundaryKindHub}, "group.read": {BoundaryKindHub}, "group.update": {BoundaryKindHub},
 	"group.delete": {BoundaryKindHub}, "group.list": {BoundaryKindHub}, "group.addMember": {BoundaryKindHub},
 	"group.removeMember": {BoundaryKindHub},
 	"user.read":          {BoundaryKindHub}, "user.invite": {BoundaryKindHub}, "user.list": {BoundaryKindHub},

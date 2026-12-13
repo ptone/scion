@@ -1898,18 +1898,11 @@ func TestRolesAPI_DuplicateCustomRole(t *testing.T) {
 func TestRolesAPI_DuplicateSystemRole(t *testing.T) {
 	srv, st := testServer(t)
 
-	// Find a system role.
-	defs, err := st.ListRoleDefinitions(t.Context())
+	// Duplicate an eligible built-in system role (hub-member carries no plain
+	// catalog write permissions).
+	systemRole, err := st.GetRoleDefinitionByName(t.Context(), store.SystemRoleHubMember, store.RoleScopeSystem)
 	require.NoError(t, err)
-
-	var systemRole *store.RoleDefinition
-	for _, d := range defs {
-		if d.System {
-			systemRole = d
-			break
-		}
-	}
-	require.NotNil(t, systemRole, "expected at least one system role")
+	require.True(t, systemRole.System)
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/"+systemRole.ID+"/duplicate", duplicateRoleDefinitionRequest{
 		Name: "my-custom-" + systemRole.Name,
@@ -1922,6 +1915,132 @@ func TestRolesAPI_DuplicateSystemRole(t *testing.T) {
 	assert.Equal(t, systemRole.ScopeType, dup.ScopeType)
 	assert.Equal(t, systemRole.Permissions, dup.Permissions)
 	assert.False(t, dup.System, "duplicated system role must become a custom role")
+}
+
+func TestRolesAPI_CustomSystemRole_RejectsPlainCatalogWrites(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := t.Context()
+
+	plainWrites := []string{
+		"skill.create", "skill.update", "skill.delete",
+		"template.create", "template.update", "template.delete",
+		"harness_config.create", "harness_config.update", "harness_config.delete",
+	}
+	globalTwins := []string{
+		"skill.create_global", "skill.update_global", "skill.delete_global",
+		"template.create_global", "template.update_global", "template.delete_global",
+		"harness_config.create_global", "harness_config.update_global", "harness_config.delete_global",
+	}
+
+	// 1. Create: reject each plain catalog write on custom system-scope roles.
+	for _, perm := range plainWrites {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles", createRoleDefinitionRequest{
+			Name:        "sys-reject-" + perm,
+			ScopeType:   store.RoleScopeSystem,
+			Permissions: []string{"user.read", perm},
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "create system role with %s: %s", perm, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), perm)
+		assert.Contains(t, rec.Body.String(), "*_global")
+	}
+
+	// Create: accept *_global twins on custom system-scope role.
+	sysGlobal := createRoleViaAPI(t, srv, createRoleDefinitionRequest{
+		Name:        "sys-global-twins",
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: globalTwins,
+	})
+	assert.Equal(t, store.RoleScopeSystem, sysGlobal.ScopeType)
+
+	// Create: accept plain catalog writes on custom project-scope role.
+	projRole := createRoleViaAPI(t, srv, createRoleDefinitionRequest{
+		Name:        "proj-plain-writes",
+		ScopeType:   store.RoleScopeProject,
+		Permissions: plainWrites,
+	})
+	assert.Equal(t, store.RoleScopeProject, projRole.ScopeType)
+
+	// 2. Update: reject plain catalog writes on custom system-scope role; accept on project-scope role.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+sysGlobal.ID, updateRoleDefinitionRequest{
+		Name:        sysGlobal.Name,
+		Permissions: []string{"template.create"},
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "template.create")
+	assert.Contains(t, rec.Body.String(), "*_global")
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+projRole.ID, updateRoleDefinitionRequest{
+		Name:        projRole.Name,
+		Permissions: []string{"skill.create", "template.update", "harness_config.delete"},
+	})
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 3. Duplicate: reject built-in system roles carrying plain catalog writes (super-admin, hub-admin);
+	// accept eligible built-in roles (global-catalog-author, project-owner).
+	for _, blockedName := range []string{store.SystemRoleSuperAdmin, store.SystemRoleHubAdmin} {
+		rd, err := st.GetRoleDefinitionByName(ctx, blockedName, store.RoleScopeSystem)
+		require.NoError(t, err)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/"+rd.ID+"/duplicate", duplicateRoleDefinitionRequest{
+			Name: "dup-blocked-" + blockedName,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "duplicate %s: %s", blockedName, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "*_global")
+	}
+
+	gcaRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleGlobalCatalogAuthor, store.RoleScopeSystem)
+	require.NoError(t, err)
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/"+gcaRD.ID+"/duplicate", duplicateRoleDefinitionRequest{
+		Name: "dup-global-catalog-author",
+	})
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	projOwnerRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/"+projOwnerRD.ID+"/duplicate", duplicateRoleDefinitionRequest{
+		Name: "dup-project-owner",
+	})
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// 4. Import: per-item error for system-scope role with plain catalog write;
+	// succeeds for system-scope *_global twins and project-scope plain writes.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/import", map[string]any{
+		"roles": []map[string]any{
+			{
+				"name":        "imp-sys-plain",
+				"scopeType":   store.RoleScopeSystem,
+				"permissions": []string{"harness_config.create"},
+			},
+			{
+				"name":        "imp-sys-global",
+				"scopeType":   store.RoleScopeSystem,
+				"permissions": []string{"harness_config.create_global"},
+			},
+			{
+				"name":        "imp-proj-plain",
+				"scopeType":   store.RoleScopeProject,
+				"permissions": []string{"harness_config.create"},
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var importResp struct {
+		Created int `json:"created"`
+		Errors  int `json:"errors"`
+		Items   []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&importResp))
+	assert.Equal(t, 2, importResp.Created)
+	assert.Equal(t, 1, importResp.Errors)
+	require.Len(t, importResp.Items, 3)
+	assert.Equal(t, "error", importResp.Items[0].Status)
+	assert.Contains(t, importResp.Items[0].Reason, "harness_config.create")
+	assert.Contains(t, importResp.Items[0].Reason, "*_global")
+	assert.Equal(t, "created", importResp.Items[1].Status)
+	assert.Equal(t, "created", importResp.Items[2].Status)
 }
 
 func TestRolesAPI_DuplicateRole_MissingName(t *testing.T) {

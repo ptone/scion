@@ -496,24 +496,26 @@ func TestUpdateRoleDefinition_GuardsActiveDefaultUserRole(t *testing.T) {
 		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "server.auth.default_user_role")
+	assert.Contains(t, rec.Body.String(), "*_global")
 	assert.Contains(t, rec.Body.String(), "skill.create")
 
 	// Updating the active default_user_role with eligible permissions (including catalog read/list and *_global) succeeds.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+activeRole.ID, updateRoleDefinitionRequest{
 		Name:        "active-default",
 		Description: "eligible update",
-		Permissions: []string{"user.read", "skill.read", "template.read", "harness_config.read", "template.create_global"},
+		Permissions: []string{"user.read", "skill.read", "template.read", "harness_config.read", "template.create_global", "harness_config.create_global"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	// Adding skill.create to an unrelated custom role still succeeds.
+	// Adding plain skill.create to any custom system-scope role is also rejected with 400.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+otherRole.ID, updateRoleDefinitionRequest{
 		Name:        "other-custom",
 		Description: "not the default role",
 		Permissions: []string{"user.read", "skill.create"},
 	})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "skill.create")
+	assert.Contains(t, rec.Body.String(), "*_global")
 }
 
 func TestApplySnapshot_DefaultUserRole_PreservedWhenExperimentEnabled(t *testing.T) {
