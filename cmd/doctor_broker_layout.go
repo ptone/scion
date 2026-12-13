@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	doctorBrokerPrivateStateCheckName   = "broker-private-state"
-	doctorBrokerRetiredMarkersCheckName = "broker-retired-markers"
+	doctorBrokerPrivateStateCheckName    = "broker-private-state"
+	doctorBrokerRetiredMarkersCheckName  = "broker-retired-markers"
+	doctorBrokerWorkspaceConfigCheckName = "broker-workspace-config"
 
 	doctorBrokerRepairableRemediation = "repaired automatically on the next launch while experiment broker.layout_repair is on; restart the Runtime Broker (the 'scion server' process or the broker's service unit) if needed"
 )
@@ -60,11 +61,13 @@ func checkDoctorBrokerLayout(globalDir string) []scionruntime.CheckResult {
 		return []scionruntime.CheckResult{
 			{Name: doctorBrokerPrivateStateCheckName, Status: "fail", Message: msg},
 			{Name: doctorBrokerRetiredMarkersCheckName, Status: "fail", Message: msg},
+			{Name: doctorBrokerWorkspaceConfigCheckName, Status: "fail", Message: msg},
 		}
 	}
 	return []scionruntime.CheckResult{
 		doctorPrivateStateResult(globalDir, rep),
 		doctorRetiredMarkersResult(globalDir, rep),
+		doctorWorkspaceConfigResult(globalDir, rep),
 	}
 }
 
@@ -178,6 +181,47 @@ func doctorRetiredMarkersResult(globalDir string, rep *brokerlayout.Report) scio
 		Name:    doctorBrokerRetiredMarkersCheckName,
 		Status:  "pass",
 		Message: "No retired project markers or bare-root debris found",
+	}
+}
+
+func doctorWorkspaceConfigResult(globalDir string, rep *brokerlayout.Report) scionruntime.CheckResult {
+	var conflicts []brokerlayout.Finding
+	if rep != nil {
+		for _, f := range rep.Findings {
+			if f.Kind == brokerlayout.KindWorkspaceConfigConflict {
+				conflicts = append(conflicts, f)
+			}
+		}
+	}
+
+	if len(conflicts) > 0 {
+		seen := make(map[string]struct{}, len(conflicts))
+		var slugs []string
+		for _, f := range conflicts {
+			if f.Scope.Slug != "" {
+				if _, ok := seen[f.Scope.Slug]; !ok {
+					seen[f.Scope.Slug] = struct{}{}
+					slugs = append(slugs, f.Scope.Slug)
+				}
+			}
+		}
+		sort.Strings(slugs)
+		msg := fmt.Sprintf("%d workspace configuration mismatch(es) under %s", len(conflicts), globalDir)
+		if len(slugs) > 0 {
+			msg += fmt.Sprintf(" (projects: %s)", strings.Join(slugs, ", "))
+		}
+		return scionruntime.CheckResult{
+			Name:        doctorBrokerWorkspaceConfigCheckName,
+			Status:      "fail",
+			Message:     msg,
+			Remediation: joinUniqueDoctorRemediations(conflicts),
+		}
+	}
+
+	return scionruntime.CheckResult{
+		Name:    doctorBrokerWorkspaceConfigCheckName,
+		Status:  "pass",
+		Message: "Workspace configuration records match on-disk state",
 	}
 }
 

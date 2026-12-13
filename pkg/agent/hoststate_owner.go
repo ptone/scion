@@ -175,6 +175,10 @@ func isRealDir(path string) bool {
 // HubProjectID, or a slug or ID outside the dir-name grammar
 // (config.ProjectMarker.HasCanonicalDirName), there is no E.
 //
+//   - root has a broker workspace record (config.BrokerWorkspaceProjectID):
+//     the root is E, taking precedence over any <root>/.scion entry. The
+//     recorded project ID must equal HubProjectID, and E and E/.scion must
+//     be real directories.
 //   - <root>/.scion is a symlink, missing, or not a file or directory:
 //     refused.
 //   - <root>/.scion is a marker file (a hub-managed or non-git project):
@@ -206,20 +210,6 @@ func HostStateRootFor(t RunOwnerTarget) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	scionPath := filepath.Join(root, config.DotScion)
-	fi, err := os.Lstat(scionPath)
-	if err != nil && !os.IsNotExist(err) {
-		return "", refuseHostStateRoot("%s: %v", scionPath, err)
-	}
-	if err == nil {
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			return "", refuseHostStateRoot("%s is a symlink", scionPath)
-		}
-		if !fi.Mode().IsDir() {
-			return "", refuseHostStateRoot("%s is not a directory", scionPath)
-		}
-	}
-
 	slug := api.Slugify(config.GetProjectName(configDir))
 	ext, extMissing := "", ""
 	switch t.HubProjectID {
@@ -238,11 +228,7 @@ func HostStateRootFor(t RunOwnerTarget) (string, error) {
 		ext = filepath.Join(globalDir, config.ProjectConfigsDir, m.DirName())
 	}
 
-	if os.IsNotExist(err) {
-		recordedID, ok := config.BrokerWorkspaceProjectID(root)
-		if !ok {
-			return "", refuseHostStateRoot("%s: %v", scionPath, err)
-		}
+	if recordedID, ok := config.BrokerWorkspaceProjectID(root); ok {
 		if ext == "" {
 			return "", refuseHostStateRoot("%s is a broker workspace and %s", root, extMissing)
 		}
@@ -253,6 +239,18 @@ func HostStateRootFor(t RunOwnerTarget) (string, error) {
 			return "", refuseHostStateRoot("%s or its .scion is not a real directory", ext)
 		}
 		return ext, nil
+	}
+
+	scionPath := filepath.Join(root, config.DotScion)
+	fi, err := os.Lstat(scionPath)
+	if err != nil {
+		return "", refuseHostStateRoot("%s: %v", scionPath, err)
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return "", refuseHostStateRoot("%s is a symlink", scionPath)
+	}
+	if !fi.Mode().IsDir() {
+		return "", refuseHostStateRoot("%s is not a directory", scionPath)
 	}
 
 	// A shared project configuration (config.IsSharedProjectConfigDir: the

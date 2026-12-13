@@ -350,7 +350,8 @@ type asyncStartInputs struct {
 	runtimeName string
 	// owned is the flat instance's ownership mirror for this run (nil on a
 	// legacy Runtime Broker), handed over to the launch.
-	owned *ownedStart
+	owned                    *ownedStart
+	projectPathFromContainer bool
 }
 
 // beginAsyncStart is an async start of an existing agent (design wave 3 §2
@@ -377,14 +378,15 @@ func (s *Server) beginAsyncStart(w http.ResponseWriter, r *http.Request, ctx con
 		status:         http.StatusAccepted,
 		runtimeName:    in.runtimeName,
 		lc: launchCtx{
-			projectID:       in.projectID,
-			keepalive:       time.Duration(in.keepaliveSeconds) * time.Second,
-			opts:            opts,
-			mgr:             mgr,
-			runtimeName:     in.runtimeName,
-			key:             ss.key,
-			sharedWorkspace: opts.SharedWorkspace,
-			owned:           in.owned,
+			projectID:                in.projectID,
+			keepalive:                time.Duration(in.keepaliveSeconds) * time.Second,
+			opts:                     opts,
+			mgr:                      mgr,
+			runtimeName:              in.runtimeName,
+			key:                      ss.key,
+			sharedWorkspace:          opts.SharedWorkspace,
+			owned:                    in.owned,
+			projectPathFromContainer: in.projectPathFromContainer,
 		},
 		writeCancelled: func() {
 			s.writeStartRegistrationError(w, span, in.id, in.projectID, opts.RunID, errCreateStartCancelled)

@@ -416,6 +416,9 @@ func GetGitProjectExternalAgentsDir(projectDir string) (string, error) {
 // For non-git projects (projectDir already resolved to external via marker),
 // or git projects without split storage, returns the in-repo path.
 func GetAgentHomePath(projectDir, agentName string) string {
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+		return filepath.Join(extDir, "agents", agentName, "home")
+	}
 	if externalDir, err := GetGitProjectExternalAgentsDir(projectDir); err == nil && externalDir != "" {
 		return filepath.Join(externalDir, agentName, "home")
 	}
@@ -438,6 +441,9 @@ func SelectAgentsRoot(projectDir string, sharedWorkspace bool) string {
 		// Never the in-project agents root, which is on the share; on an
 		// error root is the unused empty-slug broker-local root.
 		return root
+	}
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+		return filepath.Join(extDir, "agents")
 	}
 	if sharedWorkspace {
 		if externalDir, err := GetGitProjectExternalAgentsDir(projectDir); err == nil && externalDir != "" {
@@ -482,6 +488,9 @@ func GetAgentDir(projectDir, agentName string, sharedWorkspace bool) string {
 func ResolveAgentDir(projectDir, agentName string) string {
 	if dir, ok, _ := sharedProjectAgentDir(projectDir, agentName); ok {
 		return dir
+	}
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+		return filepath.Join(extDir, "agents", agentName)
 	}
 	if externalDir, err := GetGitProjectExternalAgentsDir(projectDir); err == nil && externalDir != "" {
 		ext := filepath.Join(externalDir, agentName)
@@ -571,6 +580,16 @@ func AgentsRootForProject(projectDir string, sharedWorkspace bool, hubProjectID 
 			return "", fmt.Errorf("%w: %v", ErrAgentStateDirUnavailable, err)
 		}
 		return root, nil
+	}
+	if recordedID, ok := BrokerWorkspaceProjectID(projectDir); ok {
+		if hubProjectID != "" && hubProjectID != recordedID {
+			return "", fmt.Errorf("%w: the broker workspace record names another project", ErrAgentStateDirUnavailable)
+		}
+		extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir)
+		if !ok {
+			return "", fmt.Errorf("%w: broker workspace external config dir unavailable", ErrAgentStateDirUnavailable)
+		}
+		return filepath.Join(extDir, "agents"), nil
 	}
 	if !sharedWorkspace {
 		return filepath.Join(projectDir, "agents"), nil

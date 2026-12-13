@@ -225,3 +225,56 @@ func TestLaunchMarker_EmptyProjectPathRefused(t *testing.T) {
 		t.Fatal("a marker was written for an empty project path")
 	}
 }
+
+func TestLaunchMarkersDirForProject_BrokerWorkspaceWinsOverInWorkspaceScionDir(t *testing.T) {
+	const projectID = "550e8400-e29b-41d4-a716-446655440000"
+	const otherID = "660e8400-e29b-41d4-a716-446655440000"
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	ws := filepath.Join(tmpHome, ".scion", "projects", "demo")
+	if err := os.MkdirAll(filepath.Join(ws, config.DotScion), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recPath, err := config.BrokerWorkspaceRecordPath("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteWorkspaceRecord(recPath, projectID); err != nil {
+		t.Fatal(err)
+	}
+	extRoot, ok := config.ConfinedProjectConfigRoot("demo", projectID)
+	if !ok {
+		t.Fatal("ConfinedProjectConfigRoot failed")
+	}
+	wantDir := filepath.Join(extRoot, config.DotScion, "launch-markers")
+
+	for _, input := range []string{ws, filepath.Join(ws, config.DotScion)} {
+		gotDir, err := launchMarkersDirForProject(input, projectID, false)
+		if err != nil {
+			t.Fatalf("launchMarkersDirForProject(%q): %v", input, err)
+		}
+		if gotDir != wantDir {
+			t.Fatalf("launchMarkersDirForProject(%q) = %q, want %q", input, gotDir, wantDir)
+		}
+		if _, err := launchMarkersDirForProject(input, otherID, false); err == nil {
+			t.Fatalf("expected error for mismatched projectID on %q, got nil", input)
+		}
+	}
+
+	if err := writeLaunchMarkerForProject(filepath.Join(ws, config.DotScion), projectID, false, "agent-1", "L-1"); err != nil {
+		t.Fatalf("writeLaunchMarkerForProject(.scion): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wantDir, "agent-1")); err != nil {
+		t.Fatalf("expected external launch marker: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, config.DotScion, "launch-markers")); !os.IsNotExist(err) {
+		t.Fatalf("expected no launch-markers inside workspace .scion, stat err = %v", err)
+	}
+	if bogusRoot, ok := config.ConfinedProjectConfigRoot(config.DotScion, projectID); ok {
+		if _, err := os.Stat(bogusRoot); !os.IsNotExist(err) {
+			t.Fatalf("unexpected bogus project-configs entry at %s", bogusRoot)
+		}
+	}
+}
