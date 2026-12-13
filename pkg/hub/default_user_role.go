@@ -104,11 +104,6 @@ var plainCatalogWritePermissions = map[string]struct{}{
 	"harness_config.delete": {},
 }
 
-// unsupportedDefaultUserRolePermissions aliases plainCatalogWritePermissions
-// for defense-in-depth eligibility checks on pre-existing custom system-scope
-// roles stored prior to scope-aware role validation.
-var unsupportedDefaultUserRolePermissions = plainCatalogWritePermissions
-
 // isBuiltinDefaultUserRole reports whether value is empty or one of the
 // canonical built-in default user roles ("member" or "viewer").
 func isBuiltinDefaultUserRole(value string) bool {

@@ -163,7 +163,7 @@ func TestValidateDefaultUserRoleSetting_CatalogPermissionEligibility(t *testing.
 		"template.create", "template.update", "template.delete",
 		"harness_config.create", "harness_config.update", "harness_config.delete",
 	}
-	assert.Len(t, unsupportedDefaultUserRolePermissions, len(unsupported))
+	assert.Len(t, plainCatalogWritePermissions, len(unsupported))
 
 	for _, perm := range unsupported {
 		t.Run("reject_"+perm, func(t *testing.T) {
