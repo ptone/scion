@@ -78,6 +78,8 @@ type idFixtures struct {
 	projectTemplateDel      string
 	harnessConfig           string
 	harnessConfigDel        string
+	projectHarnessConfig    string
+	projectHarnessConfigDel string
 	schedule                string
 	scheduledEvent          string
 	webhookEndpoint         string
@@ -174,8 +176,9 @@ type idFixtures struct {
 	projectSkillFiles    string
 	projectSkillVersion  string
 	templateFiles        string
-	projectTemplateFiles string
-	harnessConfigFiles   string
+	projectTemplateFiles      string
+	harnessConfigFiles        string
+	projectHarnessConfigFiles string
 	// delegation holds an agent delegation grant bound to agent, a
 	// disposable twin grant for the revoke entry, and an active delegated
 	// credential of the first grant (seedLiveInventoryDelegation).
@@ -419,8 +422,10 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		templateDel:          tid("li-template-del"),
 		projectTemplate:      tid("li-project-template"),
 		projectTemplateDel:   tid("li-project-template-del"),
-		harnessConfig:        tid("li-hc"),
-		harnessConfigDel:     tid("li-hc-del"),
+		harnessConfig:           tid("li-hc"),
+		harnessConfigDel:        tid("li-hc-del"),
+		projectHarnessConfig:    tid("li-project-hc"),
+		projectHarnessConfigDel: tid("li-project-hc-del"),
 		schedule:             tid("li-schedule"),
 		scheduledEvent:       tid("li-sched-event"),
 		webhookEndpoint:      tid("li-webhook-ep"),
@@ -544,6 +549,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfig, Name: "li-hc", Slug: "li-hc", Harness: "claude", Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfigDel, Name: "li-hc-del", Slug: "li-hc-del", Harness: "claude", Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfig, Name: "li-project-hc-rec", Slug: "li-project-hc-rec", Harness: "claude", Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfigDel, Name: "li-project-hc-del", Slug: "li-project-hc-del", Harness: "claude", Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
 
 	require.NoError(t, s.CreateSchedule(ctx, &store.Schedule{ID: f.schedule, ProjectID: f.project, Name: "li-schedule", CronExpr: "0 0 * * *", EventType: "message", Payload: `{"agentId":"` + f.agent + `","message":"ping"}`, Status: store.ScheduleStatusActive, CreatedAt: now, UpdatedAt: now}))
 	require.NoError(t, s.CreateScheduledEvent(ctx, &store.ScheduledEvent{ID: f.scheduledEvent, ProjectID: f.project, EventType: "message", FireAt: now.Add(time.Hour), Payload: `{"agentId":"` + f.agent + `","message":"ping"}`, Status: store.ScheduledEventPending, CreatedAt: now}))
@@ -1244,6 +1251,12 @@ func seedLiveInventoryCatalogFiles(t *testing.T, ctx context.Context, s store.St
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfigFiles, Name: "li-hc-files", Slug: "li-hc-files", Harness: "claude",
 		Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, StoragePath: hcPath, Files: file("README.md"), Created: now, Updated: now}))
 	put(hcPath + "/README.md")
+
+	f.projectHarnessConfigFiles = tid("li-project-hc-files")
+	projectHCPath := "li-catalog/harness-configs/li-project-hc-files"
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfigFiles, Name: "li-project-hc-files", Slug: "li-project-hc-files", Harness: "claude",
+		Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, StoragePath: projectHCPath, Files: file("README.md"), Created: now, Updated: now}))
+	put(projectHCPath + "/README.md")
 }
 
 // seedUserSkillInjection adds a user-scope injected skill for userID and
@@ -1328,7 +1341,15 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 		{"template.delete", "/api/v1/templates/{id}"}:                                   {"id": f.projectTemplateDel},
 		{"template.global.delete", "/api/v1/templates/{id}"}:                            {"id": f.templateDel},
 		{"template.reimport", "/api/v1/templates/{id}/reimport"}:                        {"id": f.projectTemplate},
-		{"harnessconfig.delete", "/api/v1/harness-configs/{id}"}:                        {"id": f.harnessConfigDel},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}"}:                        {"id": f.projectHarnessConfig},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/upload"}:                 {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/finalize"}:               {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/check-image"}:            {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/files"}:                  {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/files/{path}"}:           {"id": f.projectHarnessConfigFiles, "path": "README.md"},
+		{"harnessconfig.delete", "/api/v1/harness-configs/{id}"}:                        {"id": f.projectHarnessConfigDel},
+		{"harnessconfig.global.delete", "/api/v1/harness-configs/{id}"}:                 {"id": f.harnessConfigDel},
+		{"harnessconfig.reimport", "/api/v1/harness-configs/{id}/reimport"}:             {"id": f.projectHarnessConfig},
 		// User-scope branches address the caller's user-scope records; a
 		// clone copies the global fixture into the caller's user scope.
 		{"template.user.delete", "/api/v1/users/me/templates/{id}"}:               {"id": f.userTemplateDel},
@@ -1947,7 +1968,10 @@ func bodyOverrides(f idFixtures) map[overrideKey]map[string]interface{} {
 		{"template.global.create", "/api/v1/templates"}:                 {"name": "li-global-template", "harness": "claude", "scope": "global"},
 		{"template.clone", "/api/v1/templates/{id}/clone"}:              {"name": "li-project-template-clone", "scope": "project", "scopeId": f.project},
 		{"template.global.clone", "/api/v1/templates/{id}/clone"}:       {"name": "li-global-template-clone", "scope": "global"},
-		{"harnessconfig.create", "/api/v1/harness-configs"}:             {"name": "li-created-hc", "harness": "claude", "scope": "global"},
+		{"harnessconfig.create", "/api/v1/harness-configs"}:             {"name": "li-project-hc", "harness": "claude", "scope": "project", "scopeId": f.project},
+		{"harnessconfig.global.create", "/api/v1/harness-configs"}:      {"name": "li-global-hc", "harness": "claude", "scope": "global"},
+		{"harnessconfig.clone", "/api/v1/harness-configs/{id}/clone"}:   {"name": "li-project-hc-clone", "scope": "project", "scopeId": f.project},
+		{"harnessconfig.global.clone", "/api/v1/harness-configs/{id}/clone"}: {"name": "li-global-hc-clone", "scope": "global"},
 		{"template.import.global", "/api/v1/resources/import"}:          {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
 		{"template.import.global", "/api/v1/resources/discover"}:        {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
 		{"template.import.project", "/api/v1/resources/import"}:         {"kind": "template", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},

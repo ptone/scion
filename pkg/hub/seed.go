@@ -105,26 +105,26 @@ func BuiltInRoles() []BuiltInRole {
 			Name:        store.SystemRoleSuperAdmin,
 			Description: "Full platform administrator with all permissions",
 			ScopeType:   store.RoleScopeSystem,
-			Revision:    27, // R27: hub.scim.read, hub.scim.update (GoogleCloudPlatform/scion#6159); R26: project.trajectory.force_delete (ptone/scion#9254); R25: rule.author_direct (ptone/scion#10464); R24: project.export, project.import (ptone/scion#10269); R23: system_one.evaluate (ptone/scion#10138); R22: project.trajectory.read (ptone/scion#9250); R21: project.manage_pre_start_hooks (ptone/scion#9355); R20: project.manage_system_one_instances (ptone/scion#8045); R19: webhook_endpoint.send (ptone/scion#8061); R18: webhook_endpoint.update (ptone/scion#8060); R17: broker.manage (ptone/scion#7829); R16: project.manage_message_policies, project.read_message_policies (ptone/scion#8047); R15: trigger.*, webhook_endpoint.* (ptone/scion#8028); R14: github_trigger.{comment,configure} (ptone/scion#8090); R13: system_one_instance.{read,create,delete,execute} (ptone/scion#8044); R12: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R11: skill.update_global, skill.delete_global (ptone/scion#1713); R10: agent.delegation.revoke_all (ptone/scion#2132); R9: project.chat_post (ptone/scion#5518); R8: drop Reserved project.register (ptone/scion#2124); R7: add user.list, which the user list checks (ptone/scion#2124); R6: artifact.steward (ptone/scion#5144); R5: drop Reserved agent.log_append (ptone/scion#4230); R4: drop Reserved hub.federation.read, hub.federation.update, hub.teams_manifest.update, user.list (ptone/scion#4229); R3: drop Reserved permissions (ptone/scion#3652); R2: add broker.auto_provide (ptone/scion#2104)
+			Revision:    28, // R28: harness_config.create_global, harness_config.update_global, harness_config.delete_global (ptone/scion#7779); R27: hub.scim.read, hub.scim.update (GoogleCloudPlatform/scion#6159); R26: project.trajectory.force_delete (ptone/scion#9254); R25: rule.author_direct (ptone/scion#10464); R24: project.export, project.import (ptone/scion#10269); R23: system_one.evaluate (ptone/scion#10138); R22: project.trajectory.read (ptone/scion#9250); R21: project.manage_pre_start_hooks (ptone/scion#9355); R20: project.manage_system_one_instances (ptone/scion#8045); R19: webhook_endpoint.send (ptone/scion#8061); R18: webhook_endpoint.update (ptone/scion#8060); R17: broker.manage (ptone/scion#7829); R16: project.manage_message_policies, project.read_message_policies (ptone/scion#8047); R15: trigger.*, webhook_endpoint.* (ptone/scion#8028); R14: github_trigger.{comment,configure} (ptone/scion#8090); R13: system_one_instance.{read,create,delete,execute} (ptone/scion#8044); R12: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R11: skill.update_global, skill.delete_global (ptone/scion#1713); R10: agent.delegation.revoke_all (ptone/scion#2132); R9: project.chat_post (ptone/scion#5518); R8: drop Reserved project.register (ptone/scion#2124); R7: add user.list, which the user list checks (ptone/scion#2124); R6: artifact.steward (ptone/scion#5144); R5: drop Reserved agent.log_append (ptone/scion#4230); R4: drop Reserved hub.federation.read, hub.federation.update, hub.teams_manifest.update, user.list (ptone/scion#4229); R3: drop Reserved permissions (ptone/scion#3652); R2: add broker.auto_provide (ptone/scion#2104)
 			Permissions: allPermissionIDs(),
 		},
 		{
 			Name:        store.SystemRoleHubAdmin,
 			Description: "Hub administrator with scopeable admin permissions",
 			ScopeType:   store.RoleScopeSystem,
-			Revision:    23, // R23: project.trajectory.force_delete (ptone/scion#9254); R22: system_one.evaluate (ptone/scion#10138); R21: project.trajectory.read (ptone/scion#9250); R20: project.manage_pre_start_hooks (ptone/scion#9355); R19: project.manage_system_one_instances (ptone/scion#8045); R18: webhook_endpoint.send (ptone/scion#8061); R17: webhook_endpoint.update (ptone/scion#8060); R16: broker.manage (ptone/scion#7829); R15: project.manage_message_policies, project.read_message_policies (ptone/scion#8047); R14: trigger.*, webhook_endpoint.* (ptone/scion#8028); R13: system_one_instance.{read,create,delete,execute} (ptone/scion#8044); R12: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R11: skill.update_global, skill.delete_global (ptone/scion#1713); R10: agent.delegation.revoke_all (ptone/scion#2132); R9: project.chat_post (ptone/scion#5518); R8: project.manage_visitors (ptone/scion#4603); R7: agent delegation grant management (agent.delegation.revoke, .credential.revoke, .list, .read); R6: drop Reserved hub.federation.read, hub.federation.update, hub.teams_manifest.update, user.list (ptone/scion#4229); R5: hub.env_vars.read
+			Revision:    24, // R24: harness_config.create_global, harness_config.update_global, harness_config.delete_global (ptone/scion#7779); R23: project.trajectory.force_delete (ptone/scion#9254); R22: system_one.evaluate (ptone/scion#10138); R21: project.trajectory.read (ptone/scion#9250); R20: project.manage_pre_start_hooks (ptone/scion#9355); R19: project.manage_system_one_instances (ptone/scion#8045); R18: webhook_endpoint.send (ptone/scion#8061); R17: webhook_endpoint.update (ptone/scion#8060); R16: broker.manage (ptone/scion#7829); R15: project.manage_message_policies, project.read_message_policies (ptone/scion#8047); R14: trigger.*, webhook_endpoint.* (ptone/scion#8028); R13: system_one_instance.{read,create,delete,execute} (ptone/scion#8044); R12: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R11: skill.update_global, skill.delete_global (ptone/scion#1713); R10: agent.delegation.revoke_all (ptone/scion#2132); R9: project.chat_post (ptone/scion#5518); R8: project.manage_visitors (ptone/scion#4603); R7: agent delegation grant management (agent.delegation.revoke, .credential.revoke, .list, .read); R6: drop Reserved hub.federation.read, hub.federation.update, hub.teams_manifest.update, user.list (ptone/scion#4229); R5: hub.env_vars.read
 			Permissions: hubAdminPermissionIDs(),
 		},
 		{
-			// global-catalog-author: grants global-catalog skill and template CRUD
-			// twins (skill.create_global, skill.update_global, skill.delete_global,
-			// template.create_global, template.update_global, template.delete_global;
-			// ptone/scion#1713). Seeded as a role *definition only* — no binding is
-			// created. An operator grants it deliberately.
+			// global-catalog-author: grants global-catalog skill, template, and
+			// harness config CRUD twins (skill.*_global, template.*_global,
+			// harness_config.*_global; ptone/scion#1713, ptone/scion#7779). Seeded
+			// as a role *definition only* — no binding is created. An operator
+			// grants it deliberately.
 			Name:        store.SystemRoleGlobalCatalogAuthor,
-			Description: "Creates and maintains global catalog skills and templates",
+			Description: "Creates and maintains global catalog skills, templates, and harness configs",
 			ScopeType:   store.RoleScopeSystem,
-			Revision:    3, // R3: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R2: skill.update_global, skill.delete_global (ptone/scion#1713); R1: skill.create_global
+			Revision:    4, // R4: harness_config.create_global, harness_config.update_global, harness_config.delete_global (ptone/scion#7779); R3: template.create_global, template.update_global, template.delete_global (ptone/scion#1713); R2: skill.update_global, skill.delete_global (ptone/scion#1713); R1: skill.create_global
 			Permissions: globalCatalogAuthorPermissionIDs(),
 		},
 		{
@@ -1259,6 +1259,12 @@ func hubAdminPermissionIDs() []string {
 		"template.create_global": true,
 		"template.update_global": true,
 		"template.delete_global": true,
+		// Global harness config catalog (global twins only — plain
+		// harness_config.* stay out of hub-admin, mirroring template.*;
+		// ptone/scion#7779)
+		"harness_config.create_global": true,
+		"harness_config.update_global": true,
+		"harness_config.delete_global": true,
 		// Access constraints — full operator control.
 		// hub-admin can read and administer access constraints so that
 		// operators who are not super-admins can manage them via the web UI.
@@ -1296,6 +1302,9 @@ func hubAdminPermissionIDs() []string {
 // addition would silently grant hub-wide authority. Pin with a test.
 func globalCatalogAuthorPermissionIDs() []string {
 	return []string{
+		"harness_config.create_global",
+		"harness_config.delete_global",
+		"harness_config.update_global",
 		"skill.create_global",
 		"skill.delete_global",
 		"skill.update_global",

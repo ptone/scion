@@ -26,8 +26,8 @@ import (
 // stored scope, never parentlessness (user-scoped records are also parentless
 // and must not require *_global permissions).
 //
-// For skills and templates, global-scope create, update, and delete map to
-// their respective *_global twins (create_global, update_global,
+// For skills, templates, and harness configs, global-scope create, update, and
+// delete map to their respective *_global twins (create_global, update_global,
 // delete_global).
 func CatalogWriteAction(kind, scope string, a authzkernel.Action) authzkernel.Action {
 	switch kind {
@@ -44,6 +44,17 @@ func CatalogWriteAction(kind, scope string, a authzkernel.Action) authzkernel.Ac
 		}
 	case permissions.ResourceTemplate:
 		if scope == store.TemplateScopeGlobal {
+			switch a {
+			case authzkernel.ActionCreate:
+				return authzkernel.ActionCreateGlobal
+			case authzkernel.ActionUpdate:
+				return authzkernel.ActionUpdateGlobal
+			case authzkernel.ActionDelete:
+				return authzkernel.ActionDeleteGlobal
+			}
+		}
+	case permissions.ResourceHarnessConfig:
+		if scope == store.HarnessConfigScopeGlobal {
 			switch a {
 			case authzkernel.ActionCreate:
 				return authzkernel.ActionCreateGlobal

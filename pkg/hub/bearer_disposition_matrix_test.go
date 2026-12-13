@@ -707,6 +707,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route gate needs harness_config:read on the source before the destination's harness_config:create is checked, and a token without the read selector is answered 404, so a POST refusal is not 403",
 		Pin:    "TestCatalogCloneToken_RequiresReadAndCreate",
 	},
+	{OperationID: "harnessconfig.global.clone", Method: "POST", Pattern: "/api/v1/harness-configs/{id}/clone"}: {
+		Reason: "the route gate needs harness_config:read on the source before the destination's harness_config:create_global is checked, and a token without the read selector is answered 404, so a POST refusal is not 403",
+		Pin:    "TestCatalogCloneToken_RequiresReadAndCreate",
+	},
 	{OperationID: "template.reimport", Method: "POST", Pattern: "/api/v1/templates/{id}/reimport"}: {
 		Reason: "the record needs template:read before template:create on the owning scope is checked, and a token without the read selector is answered 404, so a POST refusal is not 403",
 		Pin:    "TestCatalogReimportToken_RequiresReadAndCreate",
@@ -719,8 +723,16 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route gate needs harness_config:read before harness_config:create on the owning scope is checked, and a token without the read selector is answered 404, so a POST refusal is not 403",
 		Pin:    "TestCatalogReimportToken_RequiresReadAndCreate",
 	},
+	{OperationID: "harnessconfig.global.reimport", Method: "POST", Pattern: "/api/v1/harness-configs/{id}/reimport"}: {
+		Reason: "the route gate needs harness_config:read before harness_config:create_global on the global scope is checked, and a token without the read selector is answered 404, so a POST refusal is not 403",
+		Pin:    "TestCatalogReimportToken_RequiresReadAndCreate",
+	},
 	{OperationID: "harnessconfig.delete", Method: "DELETE", Pattern: "/api/v1/harness-configs/{id}"}: {
 		Reason: "the route gate needs harness_config:read before harness_config:delete on the owning scope is checked, and a token without the read selector is answered 404, so a DELETE refusal is not 403",
+		Pin:    "TestHarnessDeleteToken_RequiresReadAndDelete",
+	},
+	{OperationID: "harnessconfig.global.delete", Method: "DELETE", Pattern: "/api/v1/harness-configs/{id}"}: {
+		Reason: "the route gate needs harness_config:read before harness_config:delete_global on the global scope is checked, and a token without the read selector is answered 404, so a DELETE refusal is not 403",
 		Pin:    "TestHarnessDeleteToken_RequiresReadAndDelete",
 	},
 	{OperationID: "harnessconfig.read", Method: "GET", Pattern: "/api/v1/harness-configs/{id}/image-status"}: {
@@ -1289,6 +1301,8 @@ var bearerMatrixPositivePinned = map[liveInventoryKey]bearerMatrixPositivePinned
 	{"template.global.update", http.MethodPut, "/api/v1/templates/{id}"}: {
 		http.StatusBadRequest, "validation_error", "the empty update body has an empty name, refused before the store write"},
 	{"harnessconfig.update", http.MethodPut, "/api/v1/harness-configs/{id}"}: {
+		http.StatusBadRequest, "validation_error", "the empty update body has an empty name, refused before the store write"},
+	{"harnessconfig.global.update", http.MethodPut, "/api/v1/harness-configs/{id}"}: {
 		http.StatusBadRequest, "validation_error", "the empty update body has an empty name, refused before the store write"},
 }
 

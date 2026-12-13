@@ -76,17 +76,17 @@ var ProjectTargetApplicability = map[string]bool{
 	"skill.delete": true, "skill.delete_global": false,
 	"skill.list": true, "skill.register": false,
 
-	// template.* — create/read/update/delete/list can target a project-scoped
-	// template; *_global are explicitly hub-catalog actions.
-	// harness_config.* — no *_global counterpart registered today;
-	// project/user-scoped, reviewed true (ScopeKind still governs
-	// ResolveTargetScope's actual per-instance classification).
+	// template.* and harness_config.* — create/read/update/delete/list can
+	// target a project-scoped record; *_global are explicitly hub-catalog
+	// actions.
 	"template.create": true, "template.create_global": false, "template.read": true,
 	"template.update": true, "template.update_global": false,
 	"template.delete": true, "template.delete_global": false,
 	"template.list":         true,
-	"harness_config.create": true, "harness_config.read": true, "harness_config.update": true,
-	"harness_config.delete": true, "harness_config.list": true,
+	"harness_config.create": true, "harness_config.create_global": false, "harness_config.read": true,
+	"harness_config.update": true, "harness_config.update_global": false,
+	"harness_config.delete": true, "harness_config.delete_global": false,
+	"harness_config.list": true,
 
 	// group.* — create/list always authorize against a parentless collection
 	// Resource (createGroup uses Resource{Type:"group"} with no ParentID;
@@ -300,7 +300,8 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"template.create_global": {BoundaryKindHub}, "template.update_global": {BoundaryKindHub}, "template.delete_global": {BoundaryKindHub},
 	"harness_config.create": {BoundaryKindProject, BoundaryKindHub}, "harness_config.read": {BoundaryKindProject, BoundaryKindHub},
 	"harness_config.update": {BoundaryKindProject, BoundaryKindHub}, "harness_config.delete": {BoundaryKindProject, BoundaryKindHub},
-	"harness_config.list": {BoundaryKindProject, BoundaryKindHub},
+	"harness_config.list":          {BoundaryKindProject, BoundaryKindHub},
+	"harness_config.create_global": {BoundaryKindHub}, "harness_config.update_global": {BoundaryKindHub}, "harness_config.delete_global": {BoundaryKindHub},
 	"group.create":        {BoundaryKindHub}, "group.read": {BoundaryKindHub}, "group.update": {BoundaryKindHub},
 	"group.delete": {BoundaryKindHub}, "group.list": {BoundaryKindHub}, "group.addMember": {BoundaryKindHub},
 	"group.removeMember": {BoundaryKindHub},
@@ -509,12 +510,12 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"skill.update_global": {TargetClassKindGlobalCatalog},
 	"skill.delete_global": {TargetClassKindGlobalCatalog},
 
-	// template.* — read/list support both project and global catalog classes;
-	// update/delete are project-scoped only; *_global are hub-level catalog
-	// actions. template.create keeps GlobalCatalog alongside ProjectScoped
-	// because templateUserScopeResource maps user-scope create to
-	// hasGlobalScope, whereas global-scope create uses template.create_global.
-	// harness_config.* still uses harness_config.create across every scope.
+	// template.* and harness_config.* — read/list support both project and
+	// global catalog classes; update/delete are project-scoped only; *_global
+	// are hub-level catalog actions. Plain *.create keeps GlobalCatalog
+	// alongside ProjectScoped because user-scope create builds a parentless
+	// Resource with ScopeKind user, which computeTargetFacts maps to
+	// hasGlobalScope, whereas global-scope create uses *_global.
 	"template.create": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"template.read":   {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"template.update": {TargetClassKindProjectScoped}, "template.delete": {TargetClassKindProjectScoped},
@@ -526,7 +527,10 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"harness_config.create": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"harness_config.read":   {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"harness_config.update": {TargetClassKindProjectScoped}, "harness_config.delete": {TargetClassKindProjectScoped},
-	"harness_config.list": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
+	"harness_config.list":          {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
+	"harness_config.create_global": {TargetClassKindHubResource},
+	"harness_config.update_global": {TargetClassKindGlobalCatalog},
+	"harness_config.delete_global": {TargetClassKindGlobalCatalog},
 
 	// group.* — create/list are the hub collection actions (no project-scoped
 	// variant reaches Decide, see ProjectTargetApplicability). read/update/

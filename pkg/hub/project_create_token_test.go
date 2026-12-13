@@ -494,7 +494,10 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 // revision 8 drops project.register, a reserved row.
 func TestBuiltInRoles_SuperAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleSuperAdmin)
-	assert.Equal(t, 27, admin.Revision)
+	assert.Equal(t, 28, admin.Revision)
+	assert.Contains(t, admin.Permissions, "harness_config.create_global")
+	assert.Contains(t, admin.Permissions, "harness_config.update_global")
+	assert.Contains(t, admin.Permissions, "harness_config.delete_global")
 	assert.Contains(t, admin.Permissions, "hub.scim.read")
 	assert.Contains(t, admin.Permissions, "hub.scim.update")
 	hubAdmin := builtInRoleByName(t, store.SystemRoleHubAdmin)

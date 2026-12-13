@@ -225,10 +225,11 @@ func TestSeedReconcile_GlobalCatalogAuthorR3AppliesOnUpgrade(t *testing.T) {
 	afterAuthor, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleGlobalCatalogAuthor, store.RoleScopeSystem)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{
+		"harness_config.create_global", "harness_config.update_global", "harness_config.delete_global",
 		"skill.create_global", "skill.update_global", "skill.delete_global",
 		"template.create_global", "template.update_global", "template.delete_global",
 	}, afterAuthor.Permissions)
-	assert.Equal(t, 3, getAppliedBuiltInRoleMarker(ctx, s, store.SystemRoleGlobalCatalogAuthor).Revision)
+	assert.Equal(t, 4, getAppliedBuiltInRoleMarker(ctx, s, store.SystemRoleGlobalCatalogAuthor).Revision)
 
 	afterAdmin, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
 	require.NoError(t, err)

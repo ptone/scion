@@ -250,7 +250,7 @@ func TestGlobalResourceImport_ResolvesHubThroughEvidence(t *testing.T) {
 		plainSelector                            string
 	}{
 		{"template", "template", "template:create_global", "harness_config:create", true, "template:create"},
-		{"harness-config", "harness_config", "harness_config:create", "template:create", false, ""},
+		{"harness-config", "harness_config", "harness_config:create_global", "template:create", true, "harness_config:create"},
 	}
 	for _, k := range kinds {
 		body := map[string]string{"kind": k.kind, "scope": "global", "sourceUrl": "https://example.invalid/gc-global"}
@@ -487,7 +487,7 @@ func TestCatalogCloneToken_RequiresReadAndCreate(t *testing.T) {
 	srcHC := gcHarnessConfig(t, f.store, store.HarnessConfigScopeGlobal, "", "gc-clone-src")
 	cases := []struct{ path, read, createGlobal, createProject string }{
 		{"/api/v1/templates/" + srcTmpl.ID + "/clone", "template:read", "template:create_global", "template:create"},
-		{"/api/v1/harness-configs/" + srcHC.ID + "/clone", "harness_config:read", "harness_config:create", "harness_config:create"},
+		{"/api/v1/harness-configs/" + srcHC.ID + "/clone", "harness_config:read", "harness_config:create_global", "harness_config:create"},
 	}
 	for _, c := range cases {
 		for i, dest := range []CloneTemplateRequest{
@@ -546,7 +546,7 @@ func TestCatalogReimportToken_RequiresReadAndCreate(t *testing.T) {
 	}{
 		{"/api/v1/templates/" + globalTmpl.ID + "/reimport", "template:read", "template:create_global", "template:create", false, gcPastReimportCheck},
 		{"/api/v1/templates/" + projectTmpl.ID + "/reimport", "template:read", "template:create", "template:create", true, gcPastReimportCheck},
-		{"/api/v1/harness-configs/" + globalHC.ID + "/reimport", "harness_config:read", "harness_config:create", "harness_config:create", false, []int{http.StatusServiceUnavailable}},
+		{"/api/v1/harness-configs/" + globalHC.ID + "/reimport", "harness_config:read", "harness_config:create_global", "harness_config:create", false, []int{http.StatusServiceUnavailable}},
 		{"/api/v1/harness-configs/" + projectHC.ID + "/reimport", "harness_config:read", "harness_config:create", "harness_config:create", true, []int{http.StatusServiceUnavailable}},
 	}
 	for _, c := range cases {
@@ -588,17 +588,26 @@ func TestHarnessDeleteToken_RequiresReadAndDelete(t *testing.T) {
 		hc := gcHarnessConfig(t, f.store, scope, scopeID, name)
 		path := "/api/v1/harness-configs/" + hc.ID
 
+		deleteSel := "harness_config:delete_global"
+		if project {
+			deleteSel = "harness_config:delete"
+		}
+
 		rec := f.call(t, f.hubToken(t, "harness_config:read"), http.MethodDelete, path, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code, "%s with read only: %s", scope, rec.Body.String())
-		rec = f.call(t, f.hubToken(t, "harness_config:delete"), http.MethodDelete, path, nil)
+		if !project {
+			rec = f.call(t, f.hubToken(t, "harness_config:read", "harness_config:delete"), http.MethodDelete, path, nil)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "%s with plain delete selector: %s", scope, rec.Body.String())
+		}
+		rec = f.call(t, f.hubToken(t, deleteSel), http.MethodDelete, path, nil)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s with delete only: %s", scope, rec.Body.String())
 		rec = f.call(t, f.projectToken(t, f.projectB, "harness_config:read", "harness_config:delete"), http.MethodDelete, path, nil)
 		usRefused(t, rec.Code, "%s with a token bound to another project: %s", scope, rec.Body.String())
 		assert.True(t, usHarnessConfigExists(t, f.store, hc.ID), "a refused delete keeps the record")
 
-		key := f.hubToken(t, "harness_config:read", "harness_config:delete")
+		key := f.hubToken(t, "harness_config:read", deleteSel)
 		if project {
-			key = f.projectToken(t, f.projectA, "harness_config:read", "harness_config:delete")
+			key = f.projectToken(t, f.projectA, "harness_config:read", deleteSel)
 		}
 		rec = f.call(t, key, http.MethodDelete, path, nil)
 		assert.Equal(t, http.StatusNoContent, rec.Code, "%s with both: %s", scope, rec.Body.String())

@@ -225,7 +225,13 @@ func TestBuiltInRoles_HubAdminConstraintPermissions(t *testing.T) {
 // (ptone/scion#4603).
 func TestBuiltInRoles_HubAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleHubAdmin)
-	assert.Equal(t, 23, admin.Revision)
+	assert.Equal(t, 24, admin.Revision)
+	assert.Contains(t, admin.Permissions, "harness_config.create_global")
+	assert.Contains(t, admin.Permissions, "harness_config.update_global")
+	assert.Contains(t, admin.Permissions, "harness_config.delete_global")
+	assert.NotContains(t, admin.Permissions, "harness_config.create")
+	assert.NotContains(t, admin.Permissions, "harness_config.update")
+	assert.NotContains(t, admin.Permissions, "harness_config.delete")
 	assert.Contains(t, admin.Permissions, "project.trajectory.force_delete")
 	assert.Contains(t, admin.Permissions, "system_one.evaluate")
 	assert.Contains(t, admin.Permissions, "project.trajectory.read")

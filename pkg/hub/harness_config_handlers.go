@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -271,7 +272,7 @@ func (s *Server) listHarnessConfigs(w http.ResponseWriter, r *http.Request) {
 
 	var scopeCap *Capabilities
 	if identity != nil {
-		scopeCap = s.authzService.ComputeScopeCapabilities(ctx, identity, "", "", "harness_config")
+		scopeCap = harnessConfigListCapabilities(s, ctx, filter.Scope, filter.ScopeID, filter.ProjectID)
 	}
 	writeJSON(w, http.StatusOK, ListHarnessConfigsResponse{
 		HarnessConfigs:        items,
@@ -280,6 +281,81 @@ func (s *Server) listHarnessConfigs(w http.ResponseWriter, r *http.Request) {
 		TotalCountApproximate: totalApprox,
 		Capabilities:          scopeCap,
 	})
+}
+
+// harnessConfigListCapabilities computes collection-level _capabilities for
+// listHarnessConfigs, mirroring templateListCapabilities so ?scope=global
+// reflects harness_config.create_global and ?scope=project uses
+// ResolveCatalogListScopes.
+func harnessConfigListCapabilities(s *Server, ctx context.Context, scopeFilter, scopeIDFilter, projectIDFilter string) *Capabilities {
+	scopes := []string{scopeFilter}
+	if scopeFilter == "" {
+		scopes = []string{store.HarnessConfigScopeUser, store.HarnessConfigScopeProject, store.HarnessConfigScopeGlobal}
+	}
+	for _, scope := range scopes {
+		if canCreateHarnessConfigInScope(s, ctx, scope, scopeIDFilter, projectIDFilter) {
+			return &Capabilities{Actions: []string{string(ActionCreate)}}
+		}
+	}
+	return &Capabilities{Actions: []string{}}
+}
+
+func canCreateHarnessConfigInScope(s *Server, ctx context.Context, scope, scopeID, projectID string) bool {
+	switch scope {
+	case store.HarnessConfigScopeUser:
+		userIdent := GetUserIdentityFromContext(ctx)
+		if userIdent == nil || isFederatedCaller(ctx) {
+			return false
+		}
+		if scopeID != "" && scopeID != userIdent.ID() {
+			return false
+		}
+		return s.authzService.CheckAccess(ctx, userIdent, harnessConfigUserScopeResource(userIdent), ActionCreate).Allowed
+	case store.HarnessConfigScopeGlobal:
+		userIdent := GetUserIdentityFromContext(ctx)
+		if userIdent == nil {
+			return false
+		}
+		return s.authzService.CheckAccessWithEvidence(ctx, userIdent,
+			harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""),
+			catalogWriteAction(permissions.ResourceHarnessConfig, store.HarnessConfigScopeGlobal, ActionCreate),
+			hubCollectionEvidence("harness_config.create_global")).Allowed
+	case store.HarnessConfigScopeProject:
+		targetProjectID := scopeID
+		if targetProjectID == "" {
+			targetProjectID = projectID
+		}
+		if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
+			own := agentIdent.ProjectID()
+			if own == "" || (targetProjectID != "" && targetProjectID != own) {
+				return false
+			}
+			return s.authzService.CheckAccess(ctx, agentIdent, harnessConfigScopeResource(store.HarnessConfigScopeProject, own), ActionCreate).Allowed
+		}
+		userIdent := GetUserIdentityFromContext(ctx)
+		if userIdent == nil {
+			return false
+		}
+		if targetProjectID != "" {
+			return s.authzService.CheckAccess(ctx, userIdent, harnessConfigScopeResource(store.HarnessConfigScopeProject, targetProjectID), ActionCreate).Allowed
+		}
+		scopeRes, err := s.authzService.ResolveCatalogListScopes(ctx, userIdent, permissions.ResourceHarnessConfig, "harness_config.create")
+		if err != nil {
+			return false
+		}
+		if scopeRes.Scopes.IsAll() {
+			return s.authzService.CheckAccessWithEvidence(ctx, userIdent,
+				harnessConfigScopeResource(store.HarnessConfigScopeProject, ""),
+				ActionCreate,
+				projectCollectionEvidence("harness_config.create", "_")).Allowed
+		}
+		for _, pid := range scopeRes.Scopes.ProjectIDs() {
+			if s.authzService.CheckAccess(ctx, userIdent, harnessConfigScopeResource(store.HarnessConfigScopeProject, pid), ActionCreate).Allowed {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // createHarnessConfig creates a harness config with optional file upload URLs.
@@ -336,8 +412,17 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		req.ScopeID = owner.ID()
 	}
-	if !s.authorize(w, r, harnessConfigScopeResource(createScope, req.ScopeID), ActionCreate) {
-		return
+	if createScope == store.HarnessConfigScopeGlobal {
+		if !s.authorizeWithEvidence(w, r,
+			harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""),
+			catalogWriteAction(permissions.ResourceHarnessConfig, store.HarnessConfigScopeGlobal, ActionCreate),
+			hubCollectionEvidence("harness_config.create_global")) {
+			return
+		}
+	} else {
+		if !s.authorize(w, r, harnessConfigScopeResource(createScope, req.ScopeID), ActionCreate) {
+			return
+		}
 	}
 
 	if err := validateUploadFilePaths(req.Files); err != nil {
@@ -619,7 +704,7 @@ func (s *Server) authorizeHarnessConfigRoute(w http.ResponseWriter, r *http.Requ
 		}
 		return s.authorizeRead(w, r, harnessConfigResource(hc), "HarnessConfig")
 	}
-	return s.authorize(w, r, harnessConfigResource(hc), action)
+	return s.authorize(w, r, harnessConfigResource(hc), catalogWriteAction(permissions.ResourceHarnessConfig, hc.Scope, action))
 }
 
 // handleHarnessConfigCRUD handles basic harness config CRUD operations.
@@ -937,7 +1022,8 @@ func (s *Server) deleteHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required", nil)
 			return
 		}
-		decision := s.authzService.CheckAccess(ctx, userIdent, harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""), ActionDelete)
+		decision := s.authzService.CheckAccess(ctx, userIdent, harnessConfigResource(existing),
+			catalogWriteAction(permissions.ResourceHarnessConfig, existing.Scope, ActionDelete))
 		if !decision.Allowed {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to delete global resources", nil)
 			return
@@ -1494,7 +1580,10 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required", nil)
 			return
 		}
-		decision := s.authzService.CheckAccess(ctx, userIdent, harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""), ActionCreate)
+		decision := s.authzService.CheckAccessWithEvidence(ctx, userIdent,
+			harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""),
+			catalogWriteAction(permissions.ResourceHarnessConfig, store.HarnessConfigScopeGlobal, ActionCreate),
+			hubCollectionEvidence("harness_config.create_global"))
 		if !decision.Allowed {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to create global resources", nil)
 			return
@@ -1684,7 +1773,10 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required", nil)
 			return
 		}
-		decision := s.authzService.CheckAccess(ctx, userIdent, harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""), ActionCreate)
+		decision := s.authzService.CheckAccessWithEvidence(ctx, userIdent,
+			harnessConfigScopeResource(store.HarnessConfigScopeGlobal, ""),
+			catalogWriteAction(permissions.ResourceHarnessConfig, store.HarnessConfigScopeGlobal, ActionCreate),
+			hubCollectionEvidence("harness_config.create_global"))
 		if !decision.Allowed {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to reimport global resources", nil)
 			return

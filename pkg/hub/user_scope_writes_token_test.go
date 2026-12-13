@@ -467,9 +467,14 @@ func TestUserScopeVariants_GlobalBranchNeedsItsOwnSelector(t *testing.T) {
 	rec = callWithKey(t, srv, tmplToken, http.MethodPost, "/api/v1/templates", CreateTemplateRequest{Name: "us-global-tmpl", Harness: "claude", Scope: store.TemplateScopeGlobal})
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
+	hcToken := mintHubConfigToken(t, srv, adminID, hubBoundary(), "harness_config:create")
+	rec = callWithKey(t, srv, hcToken, http.MethodPost, "/api/v1/harness-configs", CreateHarnessConfigRequest{Name: "us-global-hc", Harness: "claude", Scope: store.HarnessConfigScopeGlobal})
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
 	for _, k := range []struct{ kind, otherSelector string }{
 		{"template", "template:create"},
 		{"template", "harness_config:create"},
+		{"harness-config", "harness_config:create"},
 		{"harness-config", "template:create"},
 	} {
 		key := mintHubConfigToken(t, srv, adminID, hubBoundary(), k.otherSelector)
