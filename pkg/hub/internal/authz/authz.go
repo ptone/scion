@@ -3074,7 +3074,7 @@ func (a *AuthzService) GetEffectivePermissions(ctx context.Context, principalTyp
 				}
 				seen[permID] = true
 				applies, reviewed := permissions.AppliesToExistingProjectTarget(permID)
-				if !(reviewed && applies) {
+				if !reviewed || !applies {
 					continue
 				}
 				surviving := ApplyHubWideScopeFilters(activeCandidates, roleDefs, ContemplatedProjectClass(permID))
