@@ -2004,6 +2004,7 @@ func TestRolesAPI_CustomSystemRole_RejectsPlainCatalogWrites(t *testing.T) {
 	// 4. Import: per-item error for system-scope role with plain catalog write;
 	// succeeds for system-scope *_global twins and project-scope plain writes.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/import", map[string]any{
+		"version": "1",
 		"roles": []map[string]any{
 			{
 				"name":        "imp-sys-plain",
