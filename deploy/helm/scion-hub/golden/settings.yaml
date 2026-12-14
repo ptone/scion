@@ -94,7 +94,7 @@ stringData:
         admin_emails:
         - ci-admin@example.com
         conduit:
-          shutdown_grace: 35s
+          shutdown_grace: 30s
         ha: true
         hub_id: ci-settings
         hub_name: CI Settings Hub
@@ -286,7 +286,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-settings"
         checksum/env-config: 7bef406d2c6ecfeffeb8f657fcd823ce4215f6de5dee53152102ac5a066100bd
-        checksum/settings: 2177e4b4b08dae853d21d44a63de0dc925c65f01304d6eb911617edba7e8a825
+        checksum/settings: bd6a15a9755f0812e97b28429a704c5d2b39701b762bfb8771244f835235e383
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45
@@ -403,6 +403,12 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - "5"
           securityContext:
             runAsNonRoot: true
             runAsGroup: 1000

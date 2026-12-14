@@ -87,7 +87,7 @@ stringData:
         max_open_conns: 25
       hub:
         conduit:
-          shutdown_grace: 35s
+          shutdown_grace: 30s
         hub_id: ci-minimal
         hub_name: Scion Hub
       mode: hosted
@@ -271,7 +271,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-minimal"
         checksum/env-config: ea416bbbb984f5095e4169c5d94629b33d80b85936a2b7d88c9529e7f98c3256
-        checksum/settings: 51231a6e890a959ef6915d57e1240757e8e5dd613a763e9a3d58b01411e1a9fd
+        checksum/settings: 95ddbd2673d4e7b60f2483bf652a3987e6d72c70e1ab78c64efa8a26ebf7cc83
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45
@@ -354,6 +354,12 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - "5"
           securityContext:
             runAsNonRoot: true
             runAsGroup: 1000
