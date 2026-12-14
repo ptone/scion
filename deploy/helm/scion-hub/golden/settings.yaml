@@ -284,7 +284,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: scion
       annotations:
-        scion.io/hub-id: "ci-settings"
+        scion.dev/hub-id: "ci-settings"
         checksum/env-config: 7bef406d2c6ecfeffeb8f657fcd823ce4215f6de5dee53152102ac5a066100bd
         checksum/settings: 2177e4b4b08dae853d21d44a63de0dc925c65f01304d6eb911617edba7e8a825
     spec:

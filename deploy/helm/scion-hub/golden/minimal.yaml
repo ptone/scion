@@ -269,7 +269,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: scion
       annotations:
-        scion.io/hub-id: "ci-minimal"
+        scion.dev/hub-id: "ci-minimal"
         checksum/env-config: ea416bbbb984f5095e4169c5d94629b33d80b85936a2b7d88c9529e7f98c3256
         checksum/settings: 51231a6e890a959ef6915d57e1240757e8e5dd613a763e9a3d58b01411e1a9fd
     spec:

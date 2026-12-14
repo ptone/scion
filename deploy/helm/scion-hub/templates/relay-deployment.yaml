@@ -35,6 +35,7 @@ limitations under the License.
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" ($r.affinity | default dict) "source" "relay.affinity") }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" ($r.topologySpreadConstraints | default list) "source" "relay.topologySpreadConstraints") }}
 {{- include "scion-hub.assertRelayExtraEnv" . }}
+{{- $_ := include "scion-hub.pdbBudget" (dict "pdb" ($r.pdb | default dict) "prefix" "relay.pdb" "replicas" (int (default 2 $r.replicaCount))) }}
 {{- if eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- $hubId := include "scion-hub.hubId" . }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
