@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=414   # 403 (prior) + 11 (RBAC serviceaccounts & secretproviderclasses parity + guards).
+EXPECTED_TOTAL=415   # 403 (prior) + 12 (RBAC serviceaccounts & secretproviderclasses parity + guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2499,6 +2499,8 @@ fi
 unset _s3_out _s3_fail _want S3 PG_S3
 
 echo "== RBAC serviceaccounts and secretproviderclasses parity =="
+reject "rbac.create not a boolean, template layer" "rbac.create is \"false\"; it must be a boolean" \
+  --skip-schema-validation --set-string rbac.create=false
 reject "rbac.createServiceAccounts not a boolean, schema layer" "Invalid type. Expected: boolean" \
   --set-string rbac.createServiceAccounts=true
 reject "rbac.createServiceAccounts not a boolean, template layer" "rbac.createServiceAccounts is \"true\"; it must be a boolean" \
