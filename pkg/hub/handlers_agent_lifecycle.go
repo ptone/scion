@@ -77,6 +77,9 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	status := body.AgentStatusUpdate
+	// ContainerStatus is broker/hub-owned state; clear defensively even though
+	// store.AgentStatusUpdate.ContainerStatus carries json:"-".
+	status.ContainerStatus = ""
 	if body.SSHHostKey != "" {
 		s.recordAgentSSHHostKey(r, id, body.SSHHostKey)
 	}

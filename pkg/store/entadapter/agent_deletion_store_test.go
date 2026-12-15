@@ -533,10 +533,11 @@ func TestAgentStore_UpdateAgentStatus_SkipContainerStatusIfDeleteHeld(t *testing
 
 	const notice = "Stop queued; will apply when broker reconnects"
 
-	// Security: json:"-" prevents external callers from setting the flag.
+	// Security: json:"-" prevents external callers from setting internal fields.
 	var decoded store.AgentStatusUpdate
-	require.NoError(t, json.Unmarshal([]byte(`{"containerStatus":"running","skipContainerStatusIfDeleteHeld":true}`), &decoded))
-	assert.Equal(t, "running", decoded.ContainerStatus)
+	require.NoError(t, json.Unmarshal([]byte(`{"phase":"running","containerStatus":"running","skipContainerStatusIfDeleteHeld":true}`), &decoded))
+	assert.Equal(t, "running", decoded.Phase)
+	assert.Empty(t, decoded.ContainerStatus, "ContainerStatus must not be settable via JSON")
 	assert.False(t, decoded.SkipContainerStatusIfDeleteHeld, "SkipContainerStatusIfDeleteHeld must not be settable via JSON")
 
 	future := time.Now().Add(time.Minute)
