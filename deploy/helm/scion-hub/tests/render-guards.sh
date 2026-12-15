@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=415   # 403 (prior) + 12 (RBAC serviceaccounts & secretproviderclasses parity + guards).
+EXPECTED_TOTAL=418   # 403 (prior) + 15 (RBAC serviceaccounts & secretproviderclasses parity + guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2501,6 +2501,8 @@ unset _s3_out _s3_fail _want S3 PG_S3
 echo "== RBAC serviceaccounts and secretproviderclasses parity =="
 reject "rbac.create not a boolean, template layer" "rbac.create is \"false\"; it must be a boolean" \
   --skip-schema-validation --set-string rbac.create=false
+reject "runtime.listAllNamespaces not a boolean, template layer" "runtime.listAllNamespaces is \"false\"; it must be a boolean" \
+  --skip-schema-validation --set-string runtime.listAllNamespaces=false
 reject "rbac.createServiceAccounts not a boolean, schema layer" "Invalid type. Expected: boolean" \
   --set-string rbac.createServiceAccounts=true
 reject "rbac.createServiceAccounts not a boolean, template layer" "rbac.createServiceAccounts is \"true\"; it must be a boolean" \
@@ -2511,17 +2513,23 @@ reject "rbac.createServiceAccounts=true with rbac.create=false, template layer" 
   --skip-schema-validation --set rbac.create=false --set rbac.createServiceAccounts=true
 reject "rbac.createServiceAccounts not a boolean with rbac.create=false, template layer" "rbac.createServiceAccounts is \"true\"; it must be a boolean" \
   --skip-schema-validation --set rbac.create=false --set-string rbac.createServiceAccounts=true
+reject "rbac.createServiceAccounts=true with runtime.listAllNamespaces=true, schema layer" "rbac.createServiceAccounts does not match: false" \
+  --set runtime.listAllNamespaces=true --set rbac.createServiceAccounts=true
+reject "rbac.createServiceAccounts=true with runtime.listAllNamespaces=true, template layer" "rbac.createServiceAccounts is true while runtime.listAllNamespaces is true" \
+  --skip-schema-validation --set runtime.listAllNamespaces=true --set rbac.createServiceAccounts=true
 
 executed=$((executed + 1))
 _rbac_def="$(render --show-only templates/rbac-role.yaml)"
 if printf '%s\n' "$_rbac_def" | grep -qE '^kind: Role$' \
+  && printf '%s\n' "$_rbac_def" | grep -B1 -A1 -F 'resources: ["pods/exec"]' | grep -qF 'apiGroups: [""]' \
+  && ! printf '%s\n' "$_rbac_def" | grep -qE 'configmaps|pods/attach|pods/portforward' \
   && printf '%s\n' "$_rbac_def" | grep -B1 -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'apiGroups: [""]' \
   && printf '%s\n' "$_rbac_def" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]' \
   && printf '%s\n' "$_rbac_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'resources: ["secretproviderclasses"]' \
   && printf '%s\n' "$_rbac_def" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'verbs: ["get", "list", "create", "delete"]'; then
-  echo "ok    default Role (runtime.gke=true) grants serviceaccounts get/list and secretproviderclasses CRUD"
+  echo "ok    default Role (runtime.gke=true) grants pods/exec, serviceaccounts get/list, and secretproviderclasses CRUD without unused configmaps/attach/portforward"
 else
-  echo "FAIL  default Role missing serviceaccounts get/list or secretproviderclasses CRUD"
+  echo "FAIL  default Role missing expected RBAC rules or still grants unused configmaps/attach/portforward"
   failed=$((failed + 1))
 fi
 
@@ -2562,15 +2570,17 @@ else
 fi
 
 executed=$((executed + 1))
-_rbac_cr="$(render --set runtime.listAllNamespaces=true --set rbac.createServiceAccounts=true --show-only templates/rbac-clusterrole.yaml)"
+_rbac_cr="$(render --set runtime.listAllNamespaces=true --show-only templates/rbac-clusterrole.yaml)"
 if printf '%s\n' "$_rbac_cr" | grep -qE '^kind: ClusterRole$' \
+  && printf '%s\n' "$_rbac_cr" | grep -B1 -A1 -F 'resources: ["pods/exec"]' | grep -qF 'apiGroups: [""]' \
+  && ! printf '%s\n' "$_rbac_cr" | grep -qE 'configmaps|pods/attach|pods/portforward' \
   && printf '%s\n' "$_rbac_cr" | grep -B1 -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'apiGroups: [""]' \
-  && printf '%s\n' "$_rbac_cr" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list", "create"]' \
+  && printf '%s\n' "$_rbac_cr" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]' \
   && printf '%s\n' "$_rbac_cr" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'resources: ["secretproviderclasses"]' \
   && printf '%s\n' "$_rbac_cr" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'verbs: ["get", "list", "create", "delete"]'; then
-  echo "ok    ClusterRole shares scion-hub.rbacRules (serviceaccounts and secretproviderclasses)"
+  echo "ok    ClusterRole shares scion-hub.rbacRules (read-only serviceaccounts, secretproviderclasses, no unused verbs)"
 else
-  echo "FAIL  ClusterRole missing serviceaccounts or secretproviderclasses rules"
+  echo "FAIL  ClusterRole missing expected RBAC rules or still grants unused verbs"
   failed=$((failed + 1))
 fi
 

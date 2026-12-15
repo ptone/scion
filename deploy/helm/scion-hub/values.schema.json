@@ -433,7 +433,7 @@
         },
         "createServiceAccounts": {
           "type": "boolean",
-          "description": "Opt-in. Grants create on serviceaccounts in addition to the default read-only get and list (for brokers with create_service_accounts: true). Scion never updates, patches, or deletes existing ServiceAccounts."
+          "description": "Opt-in. Grants create on serviceaccounts in addition to the default read-only get and list (for brokers with create_service_accounts: true). Scion never updates, patches, or deletes existing ServiceAccounts. Refused when rbac.create is false or runtime.listAllNamespaces is true."
         }
       }
     },
@@ -1334,6 +1334,38 @@
                     "description": "auth.mode oauth requires a complete web client credential - both clientId and clientSecret for google or for github. The hub copies these in without validating them, so a missing credential is not a startup failure: it is a hub that comes up green and answers every login with \"OAuth provider is not configured\"."
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "rbac.createServiceAccounts=true is refused alongside runtime.listAllNamespaces=true: ServiceAccount creation RBAC is restricted to a single dedicated agent namespace and is not rendered on a ClusterRole.",
+      "if": {
+        "properties": {
+          "runtime": {
+            "properties": {
+              "listAllNamespaces": {
+                "const": true
+              }
+            },
+            "required": [
+              "listAllNamespaces"
+            ]
+          }
+        },
+        "required": [
+          "runtime"
+        ]
+      },
+      "then": {
+        "properties": {
+          "rbac": {
+            "properties": {
+              "createServiceAccounts": {
+                "const": false,
+                "description": "REFUSED when runtime.listAllNamespaces is true: ServiceAccount creation is only permitted on a namespaced Role."
               }
             }
           }
