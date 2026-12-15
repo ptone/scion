@@ -2282,7 +2282,7 @@ func TestIntQueryParam(t *testing.T) {
 
 // openTestRoot opens dir as an *os.Root for the searcher tests below. The
 // searcher takes a Root rather than a path so that it cannot be walked out of
-// the directory it was given; see openConfinedBase.
+// the directory it was given; see openAnchoredLocalSharedDir.
 func openTestRoot(t *testing.T, dir string) *os.Root {
 	t.Helper()
 	root, err := os.OpenRoot(dir)

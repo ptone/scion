@@ -26,6 +26,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -38,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -339,57 +341,88 @@ type ProjectWorkspaceUploadResponse struct {
 	Files []ProjectWorkspaceFile `json:"files"`
 }
 
-// openConfinedBase opens base as an *os.Root, through which every subsequent
-// file operation on user-supplied sub-paths is performed.
+// openAnchoredLocalSharedDir opens a local-backend shared directory as an
+// *os.Root by walking every path component below trustedBase without following
+// symlinks (via pkg/scionfs), then verifying that the opened *os.Root refers
+// to the same directory identity observed by the no-follow walk.
 //
-// The point of the Root is that its confinement is enforced by the kernel at
-// each path component, not by inspecting the string beforehand: a name that
-// would resolve outside base — including one that gets there by traversing a
-// symlink stored inside base — is refused. The contents of these directories
-// are attacker-controlled by design (a workspace is a git checkout, a shared
-// dir is mounted read-write into every agent in the project), so a symlink
-// appearing inside one is an expected condition rather than an anomaly, and
-// the lexical validateWorkspaceFilePath check cannot see it at all.
-//
-// Symlinks that resolve to a location still inside base are followed, which is
-// the ordinary behavior a file browser should have: they stay within the same
-// project's tree.
-//
-// base itself is deliberately treated differently from the paths below it.
-// os.OpenRoot follows symlinks in the path it is handed, so rooting at a base
-// whose own final component is a symlink would confine everything to that
-// link's target — wherever an attacker pointed it — which is not confinement
-// at all. That case is refused here. Intermediate components of base are not
-// checked: they are hub-owned (~/.scion/..., or a configured storage mount)
-// and a deployment whose data directory legitimately sits behind a symlinked
-// parent, such as a macOS /var, must keep working.
-//
-// createIfMissing creates base when it does not exist, preserving the
-// pre-existing behavior in which a first upload or write materializes a
-// workspace or shared directory. Read and delete verbs pass false and get back
-// an fs.ErrNotExist the caller renders as an empty listing or a 404, so that
-// browsing a project can no longer bring directories into being as a side
-// effect.
-// TODO(P2): fold into projectfs.openConfinedDir
-func openConfinedBase(base string, createIfMissing bool) (*os.Root, error) {
-	fi, err := os.Lstat(base)
-	switch {
-	case err == nil:
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing to serve %q: base path is a symlink", base)
-		}
-	case os.IsNotExist(err):
-		if !createIfMissing {
-			return nil, err
-		}
-		if mkErr := os.MkdirAll(base, 0755); mkErr != nil {
-			return nil, mkErr
-		}
-	default:
+// When createIfMissing is true, missing components below trustedBase are
+// created step-by-step without following symlinks. When false, a missing
+// directory returns an fs.ErrNotExist-compatible error.
+func openAnchoredLocalSharedDir(trustedBase, rel string, createIfMissing bool) (*os.Root, error) {
+	var (
+		leafDir *scionfs.Dir
+		err     error
+	)
+	if createIfMissing {
+		leafDir, err = scionfs.OpenCreate(trustedBase, rel, 0o755, scionfs.Options{})
+	} else {
+		leafDir, err = scionfs.OpenBelow(trustedBase, rel, scionfs.Options{})
+	}
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = leafDir.Close() }()
 
-	return os.OpenRoot(base)
+	leafInfo, err := leafDir.Lstat(".")
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(leafDir.Path())
+	if err != nil {
+		return nil, err
+	}
+	rootDir, err := scionfs.FromRoot(root, leafDir.Path(), scionfs.Options{})
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	rootInfo, err := rootDir.Lstat(".")
+	_ = rootDir.Close()
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !scionfs.SameFile(leafInfo, rootInfo) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%w: directory identity changed during open", scionfs.ErrSymlink)
+	}
+	return root, nil
+}
+
+// removeAnchoredLocalSharedDir recursively removes a local-backend shared
+// directory anchored below trustedBase using descriptor-relative no-follow
+// traversal. Symlinks at any intermediate component or at the target directory
+// itself are refused with scionfs.ErrSymlink. Missing directories return nil.
+func removeAnchoredLocalSharedDir(trustedBase, rel string) error {
+	parentRel := path.Dir(rel)
+	leaf := path.Base(rel)
+	if parentRel == "." || parentRel == "" || leaf == "" || leaf == "." || leaf == ".." {
+		return fmt.Errorf("%w: invalid shared directory relative path %q", scionfs.ErrEscape, rel)
+	}
+	parentDir, err := scionfs.OpenBelow(trustedBase, parentRel, scionfs.Options{})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = parentDir.Close() }()
+
+	info, err := parentDir.Lstat(leaf)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if scionfs.IsSymlinkOrReparse(info.Mode()) {
+		return fmt.Errorf("%w: %s", scionfs.ErrSymlink, leaf)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s", scionfs.ErrNotDirectory, leaf)
+	}
+	return parentDir.RemoveAll(leaf)
 }
 
 // resolveProjectWorkspace determines where a project's workspace lives as
@@ -1348,11 +1381,14 @@ type sharedDirResolution struct {
 	IsLocal       bool // true when the hub itself can reach Path
 	// Resolved is the layout authority's answer for this shared dir
 	// (pkg/projectfs): its Backend, RelPath, HostBase and SubPathRoot are the
-	// one source for how the directory is opened, gated and removed. Every
-	// handle on the directory is opened through Resolved.Open.
+	// one source for how the directory is opened, gated and removed.
 	Resolved projectfs.Resolved
 	// Source names the server block the Layout came from.
 	Source sharedDirLayoutSource
+	// LocalAnchorBase and LocalRelPath anchor local-backend opens, creates, and
+	// deletes below the hub-owned base directory for no-follow component walks.
+	LocalAnchorBase string
+	LocalRelPath    string
 }
 
 // onSharedBackend reports whether the shared dir is on the shared tree
@@ -1361,13 +1397,14 @@ func (r *sharedDirResolution) onSharedBackend() bool {
 	return r.Resolved.Backend.Shared()
 }
 
-// openSharedDirRoot opens the resolved shared dir through the layout
-// authority (projectfs.Resolved.Open): on NFS, pkg/shareddirs' anchored
-// O_NOFOLLOW walk; on local disk, a root that refuses a symlinked
-// directory. With createIfMissing a missing leaf is first created by the
-// layout authority's Provisioner (provisioner.Provisioner.EnsureLeaf, the
-// brokers' leaf contract). No caller joins paths and opens them itself.
+// openSharedDirRoot opens the resolved shared dir: on a shared backend, via
+// pkg/shareddirs' anchored O_NOFOLLOW walk (creating missing leaves through
+// provisioner.Provisioner.EnsureLeaf); on the local backend, via pkg/scionfs'
+// anchored full-path no-follow walk below the hub-owned base directory.
 func (s *Server) openSharedDirRoot(resolution *sharedDirResolution, createIfMissing bool) (*os.Root, error) {
+	if !resolution.onSharedBackend() && resolution.LocalAnchorBase != "" && resolution.LocalRelPath != "" {
+		return openAnchoredLocalSharedDir(resolution.LocalAnchorBase, resolution.LocalRelPath, createIfMissing)
+	}
 	if createIfMissing {
 		p, err := s.leafProvisioner(resolution.Resolved)
 		if err != nil {
@@ -1442,10 +1479,9 @@ var errSharedDirRequiresColocatedBroker = errors.New("shared directory file brow
 // <subpath_root>/<project UUID>/shared-dirs/<name>, for every project,
 // whether or not it has a co-located broker.
 //
-// On the local Layout the path is today's slug-keyed layout: for a git
-// project with a co-located provider that has a LocalPath, the project's own
-// project-config root (config.GetSharedDirPath); otherwise the hub's project
-// record (resolveHubProjectSharedDirPath).
+// On the local Layout the path is derived strictly from the hub's project
+// record (~/.scion/project-configs/<slug>__<id8>/shared-dirs/<name>) and
+// anchored at the hub-owned base directory for no-follow operations.
 func (s *Server) resolveSharedDirPath(ctx context.Context, project *store.Project, dirName string) (*sharedDirResolution, error) {
 	mount, err := projectfs.DeclaredSharedDir(project.SharedDirs, dirName, "")
 	if err != nil {
@@ -1483,10 +1519,10 @@ func (s *Server) resolveSharedDirMount(ctx context.Context, project *store.Proje
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve shared directory path: %w", err)
 		}
-		return localSharedDirResolution(sdPath, 0, mount), nil
+		return localSharedDirResolution(sdPath, 0, mount)
 	}
 
-	// Git-based project: find the co-located broker's local path for this project
+	// Git-based project: verify a co-located broker provides this project.
 	providers, err := s.store.GetProjectProviders(ctx, project.ID)
 	if err != nil {
 		slog.Warn("failed to get project providers for shared dir browsing", "project_id", project.ID, "error", err)
@@ -1495,38 +1531,53 @@ func (s *Server) resolveSharedDirMount(ctx context.Context, project *store.Proje
 
 	providerCount := len(providers)
 	embeddedIsProvider := false
+	embeddedHasLocalPath := false
 
-	// Find a provider on the embedded (co-located) broker
 	for _, p := range providers {
 		if s.isEmbeddedBroker(p.BrokerID) {
 			embeddedIsProvider = true
 			if p.LocalPath != "" {
-				sdPath, err := config.GetSharedDirPath(p.LocalPath, dirName)
-				if err != nil {
-					return nil, fmt.Errorf("failed to resolve shared directory path")
-				}
-				return localSharedDirResolution(sdPath, providerCount, mount), nil
+				embeddedHasLocalPath = true
 			}
 		}
 	}
 
-	// Fallback: embedded broker is a provider but has no LocalPath recorded
-	// (e.g. auto-linked or shared-workspace project). Derive the project-configs
-	// path from the project record.
 	if embeddedIsProvider {
+		if embeddedHasLocalPath {
+			// Linked project on the local backend: derive the shared directory
+			// strictly from the hub's project record without consulting
+			// workspace identity files or falling back into the workspace tree.
+			sdPath, err := projectRecordSharedDirPath(project, dirName)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve shared directory path: %w", err)
+			}
+			return localSharedDirResolution(sdPath, providerCount, mount)
+		}
+		// Embedded broker is a provider with no LocalPath recorded (e.g.
+		// auto-linked or shared-workspace project): derive from the project record.
 		sdPath, err := resolveHubProjectSharedDirPath(project, dirName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve shared directory path: %w", err)
 		}
-		return localSharedDirResolution(sdPath, providerCount, mount), nil
+		return localSharedDirResolution(sdPath, providerCount, mount)
 	}
 
 	return nil, errSharedDirRequiresColocatedBroker
 }
 
-// localSharedDirResolution wraps a local-layout shared dir path, already
-// resolved through projectfs by its caller, for the shared-dir handlers.
-func localSharedDirResolution(sdPath string, providerCount int, mount projectfs.Mount) *sharedDirResolution {
+// localSharedDirResolution wraps a local-layout shared dir path derived from
+// the hub's project record alongside its hub-owned anchor base and relative
+// path for no-follow component walks.
+func localSharedDirResolution(sdPath string, providerCount int, mount projectfs.Mount) (*sharedDirResolution, error) {
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve shared directory anchor: %w", err)
+	}
+	anchorBase := filepath.Dir(globalDir)
+	rel, err := filepath.Rel(anchorBase, sdPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("failed to anchor shared directory path")
+	}
 	return &sharedDirResolution{
 		Path:          sdPath,
 		ProviderCount: providerCount,
@@ -1535,8 +1586,10 @@ func localSharedDirResolution(sdPath string, providerCount int, mount projectfs.
 			Backend: projectfs.BackendLocal, HostPath: sdPath,
 			Target: mount.Target, Kind: mount.Kind, Name: mount.Name,
 		},
-		Source: sharedDirLayoutLocal,
-	}
+		Source:          sharedDirLayoutLocal,
+		LocalAnchorBase: anchorBase,
+		LocalRelPath:    filepath.ToSlash(rel),
+	}, nil
 }
 
 // sharedDirStorageUnavailableMessage is the fixed, detail-free message
@@ -1587,7 +1640,7 @@ var errSharedDirProjectRecordMismatch = errors.New("workspace project identity d
 var errSharedDirProjectRecordRequired = errors.New("project record is required")
 
 // projectRecordSharedDirPath returns the host path of shared dir dirName for a
-// project, derived only from the hub's project record (slug and ID):
+// project, derived solely from the hub's project record (slug and ID):
 // ~/.scion/project-configs/<slug>__<short-id>/shared-dirs/<dirName>.
 func projectRecordSharedDirPath(project *store.Project, dirName string) (string, error) {
 	if project == nil {
@@ -1602,14 +1655,13 @@ func projectRecordSharedDirPath(project *store.Project, dirName string) (string,
 	if err := api.ValidateSharedDirs([]api.SharedDir{{Name: dirName}}); err != nil {
 		return "", err
 	}
-	marker := config.ProjectMarker{ProjectID: project.ID, ProjectSlug: project.Slug}
-	externalPath, err := marker.ExternalProjectPath()
-	if err != nil {
-		return "", err
+	configRoot, ok := confinedProjectConfigRoot(project.Slug, project.ID)
+	if !ok {
+		return "", fmt.Errorf("invalid project config root")
 	}
 	localLayout := projectfs.Layout{Backend: projectfs.BackendLocal}
 	res, err := localLayout.Resolve(
-		projectfs.Project{ConfigRoot: filepath.Dir(externalPath)}, "",
+		projectfs.Project{ConfigRoot: configRoot}, "",
 		projectfs.SharedDirMount(api.SharedDir{Name: dirName}, ""))
 	if err != nil {
 		return "", err
@@ -1618,15 +1670,14 @@ func projectRecordSharedDirPath(project *store.Project, dirName string) (string,
 }
 
 // resolveHubProjectSharedDirPath resolves the shared dir path for a project
-// whose workspace lives at ~/.scion/projects/<slug>/. The path always comes from
-// the hub's project record (projectRecordSharedDirPath).
+// whose workspace lives at ~/.scion/projects/<slug>/. The path always comes
+// from the hub's project record (projectRecordSharedDirPath).
 //
-// The workspace's .scion entry (a marker file, or a directory holding a
-// project-id file) is consulted only as a consistency check: when it records a
-// project identity, the shared dir that identity resolves to must equal the
-// record-derived path, otherwise errSharedDirProjectRecordMismatch is
-// returned. A workspace that records no identity yet uses the record-derived
-// path.
+// The workspace's .scion entry (a directory holding a project-id file) is
+// consulted only as a consistency check: when it records a project identity,
+// the shared dir that identity resolves to must equal the record-derived path,
+// otherwise errSharedDirProjectRecordMismatch is returned. A workspace that
+// records no identity yet uses the record-derived path.
 func resolveHubProjectSharedDirPath(project *store.Project, dirName string) (string, error) {
 	expected, err := projectRecordSharedDirPath(project, dirName)
 	if err != nil {

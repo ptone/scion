@@ -30,6 +30,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -367,11 +368,18 @@ func (s *Server) resolveProjectScratchpad(ctx context.Context, project *store.Pr
 		return nil
 	}
 	if !res.onSharedBackend() {
-		if info, err := os.Stat(res.Path); err != nil || !info.IsDir() {
+		if res.LocalAnchorBase == "" || res.LocalRelPath == "" {
+			s.projectsLogger().DebugContext(ctx, "resolveScratchpad: no anchored scratchpad directory on this host",
+				"project_id", projectID)
+			return nil
+		}
+		dir, err := scionfs.OpenBelow(res.LocalAnchorBase, res.LocalRelPath, scionfs.Options{})
+		if err != nil {
 			s.projectsLogger().DebugContext(ctx, "resolveScratchpad: no scratchpad directory on this host",
 				"project_id", projectID)
 			return nil
 		}
+		_ = dir.Close()
 	}
 	return &resolvedScratchpad{project: project, mount: mount, resolution: res}
 }

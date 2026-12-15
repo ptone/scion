@@ -18,11 +18,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -222,6 +222,17 @@ func (s *Server) createSharedDirLeaf(ctx context.Context, project *store.Project
 			"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(err))
 		return
 	}
+	if !resolution.onSharedBackend() && resolution.LocalAnchorBase != "" && resolution.LocalRelPath != "" {
+		dir, createErr := scionfs.OpenCreate(resolution.LocalAnchorBase, resolution.LocalRelPath, 0o755, scionfs.Options{})
+		if createErr == nil {
+			_ = dir.Close()
+		}
+		if createErr != nil {
+			s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; it is created on first use",
+				"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(createErr))
+		}
+		return
+	}
 	p, err := s.leafProvisioner(resolution.Resolved)
 	if err == nil {
 		_, err = p.EnsureLeaf(resolution.Resolved)
@@ -361,9 +372,14 @@ func (s *Server) handleProjectSharedDirByName(w http.ResponseWriter, r *http.Req
 				"project_id", projectID, "name", name, "host_base", hostBase, "error", removeErr)
 		}
 	default:
-		if removeErr := os.RemoveAll(resolution.Path); removeErr != nil {
+		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
+			slog.WarnContext(ctx, "resolved shared directory path has no local anchor, skipping removal",
+				"project_id", projectID, "name", name)
+			break
+		}
+		if removeErr := removeAnchoredLocalSharedDir(resolution.LocalAnchorBase, resolution.LocalRelPath); removeErr != nil {
 			slog.WarnContext(ctx, "failed to remove shared directory host path",
-				"project_id", projectID, "name", name, "path", resolution.Path, "error", removeErr)
+				"project_id", projectID, "name", name, "error", removeErr)
 		}
 	}
 
