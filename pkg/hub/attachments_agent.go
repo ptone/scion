@@ -234,12 +234,10 @@ func (s *Server) ingestAgentAttachments(ctx context.Context, projectID, senderID
 		paths = paths[:MaxAttachmentsPerMessage]
 	}
 
-	// One root for the batch, opened through the layout authority
-	// (Resolved.Open; on a shared backend pkg/shareddirs' anchored O_NOFOLLOW
-	// walk): agents mount this dir read-write, so the path under it is
-	// attacker-controlled and has to be resolved per component. Nothing is
+	// One root for the batch, opened through the anchored no-follow path on
+	// the local backend (or Resolved.Open on a shared backend). Nothing is
 	// created: a missing scratchpad holds no file to attach.
-	root, err := sp.resolution.Resolved.Open(false)
+	root, err := sp.openRoot(false)
 	if err != nil {
 		s.messageLog.ErrorContext(ctx, "Agent attachments dropped: cannot open scratchpad shared dir",
 			"project_id", projectID, "count", len(paths), "error", err)

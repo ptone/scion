@@ -22,13 +22,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -427,4 +431,155 @@ func TestSharedDirLocal_CreateLeaf_RefusesSymlink(t *testing.T) {
 	// never create a directory inside the canary target.
 	_, err := os.Stat(filepath.Join(canary, "results"))
 	assert.True(t, os.IsNotExist(err), "must not create leaf through symlinked shared-dirs")
+}
+
+// TestSharedDirLocal_ScratchpadOps_RefuseIntermediateSymlinkAfterResolve
+// verifies that when an intermediate component (project-configs, project dir,
+// or shared-dirs) is replaced with a symlink after scratchpad resolution and
+// before open, attachment staging write, agent attachment read open, and
+// retention sweep all fail closed with scionfs.ErrSymlink while leaving the
+// external canary untouched.
+func TestSharedDirLocal_ScratchpadOps_RefuseIntermediateSymlinkAfterResolve(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+
+	components := []string{
+		"project-configs",
+		"project-dir",
+		"shared-dirs",
+	}
+
+	for _, comp := range components {
+		t.Run("symlink_at_"+comp, func(t *testing.T) {
+			srv, s, project, _, tmpHome := setupLocalLinkedGitProject(
+				t, "Scratchpad NoFollow "+comp, "github.com/test/scratchpad-nofollow-"+comp)
+			ctx := context.Background()
+
+			// Ensure the scratchpad shared dir is declared.
+			updated, err := s.GetProject(ctx, project.ID)
+			require.NoError(t, err)
+			if _, declErr := projectfs.DeclaredSharedDir(updated.SharedDirs, attachmentSharedDirName, ""); declErr != nil {
+				addSharedDirToProject(t, srv, project.ID, attachmentSharedDirName)
+				updated, err = s.GetProject(ctx, project.ID)
+				require.NoError(t, err)
+			}
+
+			// Materialize the real scratchpad directory so resolution succeeds.
+			scratchpadPath, err := projectRecordSharedDirPath(updated, attachmentSharedDirName)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(scratchpadPath, 0o755))
+
+			sp := srv.resolveProjectScratchpad(ctx, updated)
+			require.NotNil(t, sp, "precondition: scratchpad should resolve before symlink swap")
+			st := srv.resolveAttachmentStaging(ctx, updated.ID)
+			require.NotNil(t, st, "precondition: attachment staging should resolve before symlink swap")
+
+			// Swap the intermediate component to a symlink pointing at an
+			// external canary tree AFTER resolution and BEFORE open.
+			globalDir := filepath.Join(tmpHome, config.GlobalDir)
+			configsDir := filepath.Join(globalDir, config.ProjectConfigsDir)
+			configRoot, ok := confinedProjectConfigRoot(updated.Slug, updated.ID)
+			require.True(t, ok)
+			sharedDirsPath := filepath.Join(configRoot, config.SharedDirsSubdir)
+			require.NoError(t, os.RemoveAll(configsDir))
+
+			canaryRoot := t.TempDir()
+			var (
+				symlinkPath      string
+				parentDirToMake  string
+				canaryScratchpad string
+			)
+			switch comp {
+			case "project-configs":
+				symlinkPath = configsDir
+				parentDirToMake = globalDir
+				canaryScratchpad = filepath.Join(canaryRoot, filepath.Base(configRoot), config.SharedDirsSubdir, attachmentSharedDirName)
+			case "project-dir":
+				symlinkPath = configRoot
+				parentDirToMake = configsDir
+				canaryScratchpad = filepath.Join(canaryRoot, config.SharedDirsSubdir, attachmentSharedDirName)
+			case "shared-dirs":
+				symlinkPath = sharedDirsPath
+				parentDirToMake = configRoot
+				canaryScratchpad = filepath.Join(canaryRoot, attachmentSharedDirName)
+			}
+
+			// Seed external canary files for agent read and expired retention sweep.
+			require.NoError(t, os.MkdirAll(canaryScratchpad, 0o755))
+			agentCanary := filepath.Join(canaryScratchpad, "agent-read.txt")
+			require.NoError(t, os.WriteFile(agentCanary, []byte("CANARY-AGENT-READ"), 0o644))
+
+			expiredDir := filepath.Join(canaryScratchpad, projectfs.AttachmentsDir, attachmentStagingSubdir, "old-att")
+			require.NoError(t, os.MkdirAll(expiredDir, 0o755))
+			expiredFile := filepath.Join(expiredDir, "expired.txt")
+			require.NoError(t, os.WriteFile(expiredFile, []byte("CANARY-RETENTION"), 0o644))
+			oldTime := time.Now().Add(-48 * time.Hour)
+			require.NoError(t, os.Chtimes(expiredFile, oldTime, oldTime))
+			require.NoError(t, os.Chtimes(expiredDir, oldTime, oldTime))
+
+			require.NoError(t, os.MkdirAll(parentDirToMake, 0o755))
+			require.NoError(t, os.Symlink(canaryRoot, symlinkPath))
+
+			// 1. Staging write must refuse the intermediate symlink.
+			_, stageErr := st.stageFrom(func() (io.ReadCloser, error) {
+				return io.NopCloser(strings.NewReader("STAGED-DATA")), nil
+			}, "att-1", "staged.txt")
+			require.Error(t, stageErr)
+			assert.ErrorIs(t, stageErr, scionfs.ErrSymlink)
+			_, statErr := os.Stat(filepath.Join(canaryScratchpad, projectfs.AttachmentsDir, attachmentStagingSubdir, "att-1", "staged.txt"))
+			assert.True(t, os.IsNotExist(statErr), "staging write must not land in external canary")
+
+			// 2. Agent read open must refuse the intermediate symlink.
+			_, agentOpenErr := sp.openRoot(false)
+			require.Error(t, agentOpenErr)
+			assert.ErrorIs(t, agentOpenErr, scionfs.ErrSymlink)
+			agentBytes, err := os.ReadFile(agentCanary)
+			require.NoError(t, err)
+			assert.Equal(t, "CANARY-AGENT-READ", string(agentBytes))
+
+			// 3. Retention sweep must refuse the intermediate symlink and leave expired canary intact.
+			removed, sweepErr := sweepProjectionsForResolution(sp.resolution, time.Now())
+			require.Error(t, sweepErr)
+			assert.ErrorIs(t, sweepErr, scionfs.ErrSymlink)
+			assert.Equal(t, 0, removed)
+			expiredBytes, err := os.ReadFile(expiredFile)
+			require.NoError(t, err, "retention sweep must not delete external canary")
+			assert.Equal(t, "CANARY-RETENTION", string(expiredBytes))
+
+			// Symlink itself must remain untouched.
+			linkTarget, err := os.Readlink(symlinkPath)
+			require.NoError(t, err)
+			assert.Equal(t, canaryRoot, linkTarget)
+		})
+	}
+}
+
+// TestSharedDirLocal_MissingAnchorFailsClosed verifies that local-backend
+// shared-dir and scratchpad opens fail closed when hub-owned anchor fields are
+// empty rather than falling back to an unanchored open.
+func TestSharedDirLocal_MissingAnchorFailsClosed(t *testing.T) {
+	srv, _ := testServer(t)
+	dir := t.TempDir()
+	res := &sharedDirResolution{
+		Path:    dir,
+		IsLocal: true,
+		Resolved: projectfs.Resolved{
+			Backend:  projectfs.BackendLocal,
+			HostPath: dir,
+		},
+		Source: sharedDirLayoutLocal,
+	}
+
+	_, err := srv.openSharedDirRoot(res, false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, scionfs.ErrEscape)
+
+	_, err = srv.openSharedDirRoot(res, true)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, scionfs.ErrEscape)
+
+	_, err = openScratchpadResolutionRoot(res, false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, scionfs.ErrEscape)
 }

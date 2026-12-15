@@ -368,6 +368,10 @@ func openAnchoredLocalSharedDir(trustedBase, rel string, createIfMissing bool) (
 	if err != nil {
 		return nil, err
 	}
+	// os.OpenRoot takes a path rather than a directory descriptor. Keeping
+	// leafDir open across os.OpenRoot prevents inode reuse, and SameFile
+	// verifies that the opened *os.Root refers to the exact directory identity
+	// observed by the no-follow walk.
 	root, err := os.OpenRoot(leafDir.Path())
 	if err != nil {
 		return nil, err
@@ -1402,7 +1406,10 @@ func (r *sharedDirResolution) onSharedBackend() bool {
 // provisioner.Provisioner.EnsureLeaf); on the local backend, via pkg/scionfs'
 // anchored full-path no-follow walk below the hub-owned base directory.
 func (s *Server) openSharedDirRoot(resolution *sharedDirResolution, createIfMissing bool) (*os.Root, error) {
-	if !resolution.onSharedBackend() && resolution.LocalAnchorBase != "" && resolution.LocalRelPath != "" {
+	if !resolution.onSharedBackend() {
+		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
+			return nil, fmt.Errorf("%w: missing local shared directory anchor", scionfs.ErrEscape)
+		}
 		return openAnchoredLocalSharedDir(resolution.LocalAnchorBase, resolution.LocalRelPath, createIfMissing)
 	}
 	if createIfMissing {

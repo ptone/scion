@@ -209,7 +209,7 @@ func (s *Server) sweepAttachmentProjections(ctx context.Context, cutoff time.Tim
 			if sp == nil {
 				continue
 			}
-			n, err := sweepProjectionsIn(sp.resolution.Resolved, cutoff)
+			n, err := sweepProjectionsForResolution(sp.resolution, cutoff)
 			removed += n
 			if err != nil {
 				slog.WarnContext(ctx, "attachments: retention sweep of a scratchpad failed",
@@ -237,6 +237,24 @@ func (s *Server) sweepAttachmentProjections(ctx context.Context, cutoff time.Tim
 // link after the check changes nothing. An entry that is a symlink is
 // removed as the link itself. A missing scratchpad or .attachments dir is
 // not an error.
+// sweepProjectionsForResolution removes expired projections from a resolved
+// scratchpad, using an anchored no-follow open on the local backend and
+// sweepProjectionsIn on shared backends.
+func sweepProjectionsForResolution(res *sharedDirResolution, cutoff time.Time) (int, error) {
+	if res.onSharedBackend() {
+		return sweepProjectionsIn(res.Resolved, cutoff)
+	}
+	root, err := openScratchpadResolutionRoot(res, false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+	return sweepProjectionsInRoot(root, cutoff)
+}
+
 func sweepProjectionsIn(resolved projectfs.Resolved, cutoff time.Time) (int, error) {
 	root, err := resolved.Open(false)
 	if err != nil {
@@ -246,6 +264,10 @@ func sweepProjectionsIn(resolved projectfs.Resolved, cutoff time.Time) (int, err
 		return 0, err
 	}
 	defer func() { _ = root.Close() }()
+	return sweepProjectionsInRoot(root, cutoff)
+}
+
+func sweepProjectionsInRoot(root *os.Root, cutoff time.Time) (int, error) {
 
 	attachments, err := openRealSubdir(root, projectfs.AttachmentsDir)
 	if err != nil {

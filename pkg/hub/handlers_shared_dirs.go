@@ -222,15 +222,19 @@ func (s *Server) createSharedDirLeaf(ctx context.Context, project *store.Project
 			"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(err))
 		return
 	}
-	if !resolution.onSharedBackend() && resolution.LocalAnchorBase != "" && resolution.LocalRelPath != "" {
-		dir, createErr := scionfs.OpenCreate(resolution.LocalAnchorBase, resolution.LocalRelPath, 0o755, scionfs.Options{})
-		if createErr == nil {
-			_ = dir.Close()
+	if !resolution.onSharedBackend() {
+		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
+			s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; missing local anchor",
+				"project_id", project.ID, "shared_dir", sd.Name)
+			return
 		}
+		dir, createErr := scionfs.OpenCreate(resolution.LocalAnchorBase, resolution.LocalRelPath, 0o755, scionfs.Options{})
 		if createErr != nil {
 			s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; it is created on first use",
 				"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(createErr))
+			return
 		}
+		_ = dir.Close()
 		return
 	}
 	p, err := s.leafProvisioner(resolution.Resolved)

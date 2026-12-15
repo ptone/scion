@@ -64,9 +64,11 @@ const (
 // Projections are swept by the artifact maintenance pass once they are older
 // than messaging.attachment_inbox_retention_days (sweepAttachmentProjections).
 type attachmentStaging struct {
-	// resolved is the scratchpad as the layout authority resolved it; every
-	// operation opens it through resolved.Open.
+	// resolved is the scratchpad as the layout authority resolved it.
 	resolved projectfs.Resolved
+	// openRoot, when set, opens the scratchpad root (anchored no-follow on the
+	// local backend, Resolved.Open on shared backends).
+	openRoot func(create bool) (*os.Root, error)
 	// create creates the scratchpad leaf when it is missing (shared
 	// backends: the leaf is in the tree agents mount, created with
 	// pkg/shareddirs' mode and ACL).
@@ -81,6 +83,16 @@ type attachmentStaging struct {
 // of mount.
 func newAttachmentStaging(resolved projectfs.Resolved, mount projectfs.Mount, create bool) *attachmentStaging {
 	return &attachmentStaging{resolved: resolved, create: create, mount: mount, channel: attachmentStagingSubdir}
+}
+
+// newAttachmentStagingForResolution builds a staging target whose opens go
+// through openScratchpadResolutionRoot (anchored no-follow on local backends).
+func newAttachmentStagingForResolution(res *sharedDirResolution, mount projectfs.Mount) *attachmentStaging {
+	st := newAttachmentStaging(res.Resolved, mount, res.onSharedBackend())
+	st.openRoot = func(create bool) (*os.Root, error) {
+		return openScratchpadResolutionRoot(res, create)
+	}
+	return st
 }
 
 // agentPath is the container path of staged file name of attachment id.
@@ -118,7 +130,12 @@ func (a *attachmentStaging) stageFrom(open func() (io.ReadCloser, error), id, fi
 		return "", err
 	}
 
-	root, err := a.resolved.Open(a.create)
+	var root *os.Root
+	if a.openRoot != nil {
+		root, err = a.openRoot(a.create)
+	} else {
+		root, err = a.resolved.Open(a.create)
+	}
 	if err != nil {
 		return "", fmt.Errorf("open shared dir: %w", err)
 	}
@@ -292,7 +309,7 @@ func (s *Server) resolveAttachmentStaging(ctx context.Context, projectID string)
 	if sp == nil {
 		return nil
 	}
-	return newAttachmentStaging(sp.resolution.Resolved, sp.mount, sp.resolution.onSharedBackend())
+	return newAttachmentStagingForResolution(sp.resolution, sp.mount)
 }
 
 // scratchpadResolveErrorLogged and scratchpadEphemeralLogged each dedup
@@ -309,6 +326,28 @@ type resolvedScratchpad struct {
 	project    *store.Project
 	mount      projectfs.Mount
 	resolution *sharedDirResolution
+}
+
+// openRoot opens the resolved scratchpad as an *os.Root using an anchored
+// no-follow walk on the local backend and Resolved.Open on shared backends.
+func (sp *resolvedScratchpad) openRoot(create bool) (*os.Root, error) {
+	return openScratchpadResolutionRoot(sp.resolution, create)
+}
+
+// openScratchpadResolutionRoot opens a resolved scratchpad directory. On the
+// local backend it fails closed unless hub-owned anchor fields are populated,
+// and walks every component below the anchor without following symlinks.
+func openScratchpadResolutionRoot(res *sharedDirResolution, create bool) (*os.Root, error) {
+	if res == nil {
+		return nil, fmt.Errorf("%w: missing shared directory resolution", scionfs.ErrEscape)
+	}
+	if !res.onSharedBackend() {
+		if res.LocalAnchorBase == "" || res.LocalRelPath == "" {
+			return nil, fmt.Errorf("%w: missing local shared directory anchor", scionfs.ErrEscape)
+		}
+		return openAnchoredLocalSharedDir(res.LocalAnchorBase, res.LocalRelPath, create)
+	}
+	return res.Resolved.Open(create)
 }
 
 // resolveScratchpad resolves a project's scratchpad shared dir through the
