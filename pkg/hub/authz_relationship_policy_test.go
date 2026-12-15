@@ -68,7 +68,7 @@ var relationshipOwnerExcluded = map[relationshipAllowKey][]string{
 		"project.trajectory.force_delete", "project.trajectory.read", "system_one.evaluate",
 	},
 	{"owner", "user", "template"}:       {"template.create_global", "template.update_global", "template.delete_global"},
-	{"owner", "user", "harness_config"}: {},
+	{"owner", "user", "harness_config"}: {"harness_config.create_global", "harness_config.update_global", "harness_config.delete_global"},
 	{"owner", "user", "group"}:          {},
 	// broker.auto_provide offers a broker to every project; it is held by
 	// super-admins only, so owning a broker does not grant it.

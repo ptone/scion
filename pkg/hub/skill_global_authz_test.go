@@ -171,6 +171,9 @@ func TestGlobalCatalogAuthor_ExactPermissionSet(t *testing.T) {
 	require.NoError(t, err, "global-catalog-author role should have been seeded")
 
 	expected := []string{
+		"harness_config.create_global",
+		"harness_config.delete_global",
+		"harness_config.update_global",
 		"skill.create_global",
 		"skill.delete_global",
 		"skill.update_global",
@@ -829,10 +832,11 @@ func TestSeedReconcile_GlobalCatalogAuthorR2AppliesOnUpgrade(t *testing.T) {
 	after, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleGlobalCatalogAuthor, store.RoleScopeSystem)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{
+		"harness_config.create_global", "harness_config.update_global", "harness_config.delete_global",
 		"skill.create_global", "skill.update_global", "skill.delete_global",
 		"template.create_global", "template.update_global", "template.delete_global",
 	}, after.Permissions)
-	assert.Equal(t, 3, getAppliedBuiltInRoleMarker(ctx, s, store.SystemRoleGlobalCatalogAuthor).Revision)
+	assert.Equal(t, 4, getAppliedBuiltInRoleMarker(ctx, s, store.SystemRoleGlobalCatalogAuthor).Revision)
 }
 
 // TestSkillGlobalTwins_PermissionRegistered pins skill.update_global and

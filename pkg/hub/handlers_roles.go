@@ -1010,8 +1010,8 @@ func (s *Server) createRoleDefinition(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 
-	// Validate permissions against registry.
-	if err := validateRolePermissionIDs(req.Permissions); err != nil {
+	// Validate permissions against registry and scope rules.
+	if err := validateRolePermissionIDsForScope(req.Permissions, req.ScopeType); err != nil {
 		BadRequest(w, err.Error())
 		return
 	}
@@ -1084,39 +1084,10 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	// Validate permissions against registry.
-	if err := validateRolePermissionIDs(req.Permissions); err != nil {
+	// Validate permissions against registry and scope rules.
+	if err := validateRolePermissionIDsForScope(req.Permissions, existing.ScopeType); err != nil {
 		BadRequest(w, err.Error())
 		return
-	}
-
-	// Guard against adding unsupported catalog write permissions to a custom
-	// system-scope role that is currently configured as server.auth.default_user_role
-	// or bound to the canonical hub-members group (ptone/scion#8288,
-	// ptone/scion#7779, ptone/scion#10376). Compare against the configured
-	// custom role name (skipping built-in member/viewer so an unrelated custom
-	// role sharing a reserved name is unaffected) and check both existing.Name
-	// and req.Name so renaming an ineligible role onto the active name is also
-	// rejected. Checking whether the role is bound to hub-members keeps the
-	// guard active even if the role is renamed away from default_user_role.
-	if existing.ScopeType == store.RoleScopeSystem {
-		if bad := unsupportedPermissionsForDefaultUserRole(req.Permissions); len(bad) > 0 {
-			if activeDefault := s.configuredCustomDefaultUserRole(); s.experimentEnabled(experiments.CustomDefaultUserRole) &&
-				activeDefault != "" &&
-				(existing.Name == activeDefault || req.Name == activeDefault) {
-				BadRequest(w, fmt.Sprintf("cannot add permissions %s to role %q while it is configured as server.auth.default_user_role", strings.Join(bad, ", "), activeDefault))
-				return
-			}
-			boundToHubMembers, err := roleIsBoundToHubMembers(r.Context(), s.store, existing.ID)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if boundToHubMembers {
-				BadRequest(w, fmt.Sprintf("cannot add permissions %s to role %q while it is bound to the hub-members group", strings.Join(bad, ", "), existing.Name))
-				return
-			}
-		}
 	}
 
 	// CanDelegate check: actor must hold all permissions in the updated role.
@@ -1209,9 +1180,10 @@ func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Validate permissions against registry (source may reference
-	// permissions that were removed since seeding; reject if so).
-	if err := validateRolePermissionIDs(source.Permissions); err != nil {
+	// Validate permissions against registry and scope rules (source may
+	// reference permissions removed since seeding or built-in system-only
+	// plain catalog writes that are not allowed on custom system roles).
+	if err := validateRolePermissionIDsForScope(source.Permissions, source.ScopeType); err != nil {
 		BadRequest(w, err.Error())
 		return
 	}
@@ -1465,8 +1437,8 @@ func (s *Server) importRoleDefinitions(w http.ResponseWriter, r *http.Request, u
 			continue
 		}
 
-		// Validate permissions against registry.
-		if err := validateRolePermissionIDs(role.Permissions); err != nil {
+		// Validate permissions against registry and scope rules.
+		if err := validateRolePermissionIDsForScope(role.Permissions, role.ScopeType); err != nil {
 			item.Status = "error"
 			item.Reason = err.Error()
 			resp.Errors++
@@ -2552,6 +2524,26 @@ func (s *Server) requireWritePermissionForRoleBinding(w http.ResponseWriter, r *
 		return nil, false
 	}
 	return user, true
+}
+
+// validateRolePermissionIDsForScope validates custom role permissions against
+// the registry, reserved list, and scope-specific constraints. Custom
+// system-scope roles may not carry plain catalog write permissions; operators
+// must use the *_global twins for hub-catalog writes or a project-scope role
+// for project catalog writes.
+func validateRolePermissionIDsForScope(ids []string, scopeType string) error {
+	if err := validateRolePermissionIDs(ids); err != nil {
+		return err
+	}
+	if scopeType == store.RoleScopeSystem {
+		if bad := plainCatalogWritePermissionsIn(ids); len(bad) > 0 {
+			return fmt.Errorf(
+				"plain catalog write permissions (%s) are not allowed on custom system-scope roles; use the *_global twins (skill.*_global, template.*_global, harness_config.*_global) for hub-catalog writes or a project-scope role for project catalog writes",
+				strings.Join(bad, ", "),
+			)
+		}
+	}
+	return nil
 }
 
 // validateRolePermissionIDs validates the permission list of a custom role

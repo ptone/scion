@@ -3032,8 +3032,9 @@ func (a *AuthzService) GetEffectivePermissions(ctx context.Context, principalTyp
 	// and apply AccessConstraint restrictions. Previously, expired/future
 	// bindings were counted and constraints were never intersected.
 	now := time.Now()
-	seen := make(map[string]bool)
-	var result []string
+	var activeBindings []*store.RoleBinding
+	roleDefs := make(map[string]*authzkernel.RolePermissions)
+	rolePermOrder := make(map[string][]string)
 	for _, b := range bindings {
 		// Filter by scope.
 		if b.ScopeType == store.RoleScopeProject {
@@ -3051,17 +3052,62 @@ func (a *AuthzService) GetEffectivePermissions(ctx context.Context, principalTyp
 			continue
 		}
 
-		rd, err := a.store.GetRoleDefinition(ctx, b.RoleDefinitionID)
-		if err != nil {
-			a.logCheckFault(ctx, "effective_permissions_role_def",
-				"failed to resolve role definition for binding", err,
-				"binding_id", b.ID, "role_definition_id", b.RoleDefinitionID)
-			continue
+		if _, ok := roleDefs[b.RoleDefinitionID]; !ok {
+			rd, err := a.store.GetRoleDefinition(ctx, b.RoleDefinitionID)
+			if err != nil {
+				a.logCheckFault(ctx, "effective_permissions_role_def",
+					"failed to resolve role definition for binding", err,
+					"binding_id", b.ID, "role_definition_id", b.RoleDefinitionID)
+				continue
+			}
+			permSet := make(map[string]struct{}, len(rd.Permissions))
+			for _, permID := range rd.Permissions {
+				permSet[permID] = struct{}{}
+			}
+			roleDefs[b.RoleDefinitionID] = &authzkernel.RolePermissions{
+				RoleName:    rd.Name,
+				System:      rd.System,
+				Permissions: permSet,
+			}
+			rolePermOrder[b.RoleDefinitionID] = rd.Permissions
 		}
-		for _, permID := range rd.Permissions {
-			if !seen[permID] {
+		activeBindings = append(activeBindings, b)
+	}
+
+	activeCandidates := ToCandidateBindings(activeBindings)
+	seen := make(map[string]bool)
+	var result []string
+	if scopeType != store.RoleScopeProject {
+		for _, cb := range activeCandidates {
+			for _, permID := range rolePermOrder[cb.RoleDefinitionID] {
+				if !seen[permID] {
+					seen[permID] = true
+					result = append(result, permID)
+				}
+			}
+		}
+	} else {
+		for _, cb := range activeCandidates {
+			for _, permID := range rolePermOrder[cb.RoleDefinitionID] {
+				if seen[permID] {
+					continue
+				}
 				seen[permID] = true
-				result = append(result, permID)
+				applies, reviewed := permissions.AppliesToExistingProjectTarget(permID)
+				if !reviewed || !applies {
+					continue
+				}
+				surviving := ApplyHubWideScopeFilters(activeCandidates, roleDefs, ContemplatedProjectClass(permID))
+				for _, scb := range surviving {
+					rp := roleDefs[scb.RoleDefinitionID]
+					if rp == nil {
+						continue
+					}
+					if _, grants := rp.Permissions[permID]; grants {
+						result = append(result, permID)
+						break
+					}
+				}
 			}
 		}
 	}

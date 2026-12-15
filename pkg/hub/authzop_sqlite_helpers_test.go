@@ -78,6 +78,8 @@ type idFixtures struct {
 	projectTemplateDel      string
 	harnessConfig           string
 	harnessConfigDel        string
+	projectHarnessConfig    string
+	projectHarnessConfigDel string
 	schedule                string
 	scheduledEvent          string
 	webhookEndpoint         string
@@ -169,13 +171,14 @@ type idFixtures struct {
 	// (skillVersion, 1.0.0) holding one stored file, SKILL.md;
 	// templateFiles and harnessConfigFiles are global records holding one
 	// stored file each, README.md (seedLiveInventoryCatalogFiles).
-	skillFiles           string
-	skillVersion         string
-	projectSkillFiles    string
-	projectSkillVersion  string
-	templateFiles        string
-	projectTemplateFiles string
-	harnessConfigFiles   string
+	skillFiles                string
+	skillVersion              string
+	projectSkillFiles         string
+	projectSkillVersion       string
+	templateFiles             string
+	projectTemplateFiles      string
+	harnessConfigFiles        string
+	projectHarnessConfigFiles string
 	// delegation holds an agent delegation grant bound to agent, a
 	// disposable twin grant for the revoke entry, and an active delegated
 	// credential of the first grant (seedLiveInventoryDelegation).
@@ -399,71 +402,73 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	now := time.Now()
 
 	f := idFixtures{
-		project:              tid("li-project"),
-		projectDel:           tid("li-project-del"),
-		agent:                tid("li-agent"),
-		agentDel:             tid("li-agent-del"),
-		agentPort:            "18080",
-		group:                tid("li-group"),
-		groupDel:             tid("li-group-del"),
-		user:                 tid("li-user"),
-		userDel:              tid("li-user-del"),
-		userDeletion:         tid("li-user-deletion"),
-		member:               tid("li-member"),
-		skill:                tid("li-skill"),
-		skillDel:             tid("li-skill-del"),
-		projectSkill:         tid("li-project-skill"),
-		projectSkillDel:      tid("li-project-skill-del"),
-		skillRegistry:        tid("li-skill-registry"),
-		template:             tid("li-template"),
-		templateDel:          tid("li-template-del"),
-		projectTemplate:      tid("li-project-template"),
-		projectTemplateDel:   tid("li-project-template-del"),
-		harnessConfig:        tid("li-hc"),
-		harnessConfigDel:     tid("li-hc-del"),
-		schedule:             tid("li-schedule"),
-		scheduledEvent:       tid("li-sched-event"),
-		webhookEndpoint:      tid("li-webhook-ep"),
-		webhookEndpointDel:   tid("li-webhook-ep-del"),
-		trigger:              tid("li-trigger"),
-		triggerPaused:        tid("li-trigger-paused"),
-		triggerDel:           tid("li-trigger-del"),
-		triggerEvent:         tid("li-trigger-event"),
-		limit:                tid("li-limit"),
-		limitUD:              tid("li-limit-ud"),
-		entitlement:          tid("li-entitlement"),
-		entitlementUD:        tid("li-entitlement-ud"),
-		gcpSA:                tid("li-gcp-sa"),
-		gcpSADel:             tid("li-gcp-sa-del"),
-		accessConstraint:     tid("li-ac"),
-		accessConstraintUD:   tid("li-ac-ud"),
-		previewJob:           tid("li-preview-job"),
-		invite:               tid("li-invite"),
-		allowListEmail:       "li-allowlist@test.com",
-		envVarKey:            "LI_INVENTORY_TEST_VAR",
-		uatRevokePost:        tid("li-uat-revoke-post"),
-		uatRevokeDelete:      tid("li-uat-revoke-delete"),
-		scimTokenRevoke:      tid("li-scim-token-revoke"),
-		scimTokenDelete:      tid("li-scim-token-delete"),
-		runtimeBroker:        tid("li-broker"),
-		runtimeBrokerDel:     tid("li-broker-del"),
-		brokerEnvKey:         "LI_BROKER_ENV_VAR",
-		brokerSecretKey:      "LI_BROKER_SECRET",
-		githubInstallationID: "900000001",
-		roleDefinition:       tid("li-role"),
-		roleDefinitionDel:    tid("li-role-del"),
-		roleDefinitionDup:    tid("li-role-dup"),
-		roleBindingDel:       tid("li-role-binding-del"),
-		integrationName:      "telegram",
-		lifecycleHook:        tid("li-lifecycle-hook"),
-		chatTopic:            tid("li-chat-topic"),
-		agentLifecycle:       tid("li-agent-lifecycle"),
-		agentRestore:         tid("li-agent-restore"),
-		agentRestoreProject:  tid("li-agent-restore-project"),
-		agentProvisioning:    tid("li-agent-provisioning"),
-		agentDelProject:      tid("li-agent-del-project"),
-		agentPorts:           tid("li-agent-ports"),
-		agentPortsPort:       "18081",
+		project:                 tid("li-project"),
+		projectDel:              tid("li-project-del"),
+		agent:                   tid("li-agent"),
+		agentDel:                tid("li-agent-del"),
+		agentPort:               "18080",
+		group:                   tid("li-group"),
+		groupDel:                tid("li-group-del"),
+		user:                    tid("li-user"),
+		userDel:                 tid("li-user-del"),
+		userDeletion:            tid("li-user-deletion"),
+		member:                  tid("li-member"),
+		skill:                   tid("li-skill"),
+		skillDel:                tid("li-skill-del"),
+		projectSkill:            tid("li-project-skill"),
+		projectSkillDel:         tid("li-project-skill-del"),
+		skillRegistry:           tid("li-skill-registry"),
+		template:                tid("li-template"),
+		templateDel:             tid("li-template-del"),
+		projectTemplate:         tid("li-project-template"),
+		projectTemplateDel:      tid("li-project-template-del"),
+		harnessConfig:           tid("li-hc"),
+		harnessConfigDel:        tid("li-hc-del"),
+		projectHarnessConfig:    tid("li-project-hc"),
+		projectHarnessConfigDel: tid("li-project-hc-del"),
+		schedule:                tid("li-schedule"),
+		scheduledEvent:          tid("li-sched-event"),
+		webhookEndpoint:         tid("li-webhook-ep"),
+		webhookEndpointDel:      tid("li-webhook-ep-del"),
+		trigger:                 tid("li-trigger"),
+		triggerPaused:           tid("li-trigger-paused"),
+		triggerDel:              tid("li-trigger-del"),
+		triggerEvent:            tid("li-trigger-event"),
+		limit:                   tid("li-limit"),
+		limitUD:                 tid("li-limit-ud"),
+		entitlement:             tid("li-entitlement"),
+		entitlementUD:           tid("li-entitlement-ud"),
+		gcpSA:                   tid("li-gcp-sa"),
+		gcpSADel:                tid("li-gcp-sa-del"),
+		accessConstraint:        tid("li-ac"),
+		accessConstraintUD:      tid("li-ac-ud"),
+		previewJob:              tid("li-preview-job"),
+		invite:                  tid("li-invite"),
+		allowListEmail:          "li-allowlist@test.com",
+		envVarKey:               "LI_INVENTORY_TEST_VAR",
+		uatRevokePost:           tid("li-uat-revoke-post"),
+		uatRevokeDelete:         tid("li-uat-revoke-delete"),
+		scimTokenRevoke:         tid("li-scim-token-revoke"),
+		scimTokenDelete:         tid("li-scim-token-delete"),
+		runtimeBroker:           tid("li-broker"),
+		runtimeBrokerDel:        tid("li-broker-del"),
+		brokerEnvKey:            "LI_BROKER_ENV_VAR",
+		brokerSecretKey:         "LI_BROKER_SECRET",
+		githubInstallationID:    "900000001",
+		roleDefinition:          tid("li-role"),
+		roleDefinitionDel:       tid("li-role-del"),
+		roleDefinitionDup:       tid("li-role-dup"),
+		roleBindingDel:          tid("li-role-binding-del"),
+		integrationName:         "telegram",
+		lifecycleHook:           tid("li-lifecycle-hook"),
+		chatTopic:               tid("li-chat-topic"),
+		agentLifecycle:          tid("li-agent-lifecycle"),
+		agentRestore:            tid("li-agent-restore"),
+		agentRestoreProject:     tid("li-agent-restore-project"),
+		agentProvisioning:       tid("li-agent-provisioning"),
+		agentDelProject:         tid("li-agent-del-project"),
+		agentPorts:              tid("li-agent-ports"),
+		agentPortsPort:          "18081",
 	}
 
 	f.projectSharedDir = "li-shared"
@@ -544,6 +549,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfig, Name: "li-hc", Slug: "li-hc", Harness: "claude", Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfigDel, Name: "li-hc-del", Slug: "li-hc-del", Harness: "claude", Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfig, Name: "li-project-hc-rec", Slug: "li-project-hc-rec", Harness: "claude", Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfigDel, Name: "li-project-hc-del", Slug: "li-project-hc-del", Harness: "claude", Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
 
 	require.NoError(t, s.CreateSchedule(ctx, &store.Schedule{ID: f.schedule, ProjectID: f.project, Name: "li-schedule", CronExpr: "0 0 * * *", EventType: "message", Payload: `{"agentId":"` + f.agent + `","message":"ping"}`, Status: store.ScheduleStatusActive, CreatedAt: now, UpdatedAt: now}))
 	require.NoError(t, s.CreateScheduledEvent(ctx, &store.ScheduledEvent{ID: f.scheduledEvent, ProjectID: f.project, EventType: "message", FireAt: now.Add(time.Hour), Payload: `{"agentId":"` + f.agent + `","message":"ping"}`, Status: store.ScheduledEventPending, CreatedAt: now}))
@@ -1246,6 +1253,12 @@ func seedLiveInventoryCatalogFiles(t *testing.T, ctx context.Context, s store.St
 	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.harnessConfigFiles, Name: "li-hc-files", Slug: "li-hc-files", Harness: "claude",
 		Scope: store.HarnessConfigScopeGlobal, Status: store.HarnessConfigStatusActive, StoragePath: hcPath, Files: file("README.md"), Created: now, Updated: now}))
 	put(hcPath + "/README.md")
+
+	f.projectHarnessConfigFiles = tid("li-project-hc-files")
+	projectHCPath := "li-catalog/harness-configs/li-project-hc-files"
+	require.NoError(t, s.CreateHarnessConfig(ctx, &store.HarnessConfig{ID: f.projectHarnessConfigFiles, Name: "li-project-hc-files", Slug: "li-project-hc-files", Harness: "claude",
+		Scope: store.HarnessConfigScopeProject, ScopeID: f.project, Status: store.HarnessConfigStatusActive, StoragePath: projectHCPath, Files: file("README.md"), Created: now, Updated: now}))
+	put(projectHCPath + "/README.md")
 }
 
 // seedUserSkillInjection adds a user-scope injected skill for userID and
@@ -1330,7 +1343,15 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 		{"template.delete", "/api/v1/templates/{id}"}:                                   {"id": f.projectTemplateDel},
 		{"template.global.delete", "/api/v1/templates/{id}"}:                            {"id": f.templateDel},
 		{"template.reimport", "/api/v1/templates/{id}/reimport"}:                        {"id": f.projectTemplate},
-		{"harnessconfig.delete", "/api/v1/harness-configs/{id}"}:                        {"id": f.harnessConfigDel},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}"}:                        {"id": f.projectHarnessConfig},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/upload"}:                 {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/finalize"}:               {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/check-image"}:            {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/files"}:                  {"id": f.projectHarnessConfigFiles},
+		{"harnessconfig.update", "/api/v1/harness-configs/{id}/files/{path}"}:           {"id": f.projectHarnessConfigFiles, "path": "README.md"},
+		{"harnessconfig.delete", "/api/v1/harness-configs/{id}"}:                        {"id": f.projectHarnessConfigDel},
+		{"harnessconfig.global.delete", "/api/v1/harness-configs/{id}"}:                 {"id": f.harnessConfigDel},
+		{"harnessconfig.reimport", "/api/v1/harness-configs/{id}/reimport"}:             {"id": f.projectHarnessConfig},
 		// User-scope branches address the caller's user-scope records; a
 		// clone copies the global fixture into the caller's user scope.
 		{"template.user.delete", "/api/v1/users/me/templates/{id}"}:               {"id": f.userTemplateDel},
@@ -1946,26 +1967,29 @@ func bodyOverrides(f idFixtures) map[overrideKey]map[string]interface{} {
 		// Global catalog and project-scope branches: valid bodies, so the
 		// probes reach the branch past body validation. A discovery or
 		// import source that is not a GitHub URL stops after the check.
-		{"skill.create", "/api/v1/skills"}:                              {"name": "li-project-skill", "scope": "project", "scopeId": f.project},
-		{"skill.global.create", "/api/v1/skills"}:                       {"name": "li-global-skill", "scope": "global"},
-		{"skill.discover.project", "/api/v1/skills/discover-directory"}: {"projectId": f.project, "sourceUrl": "https://example.invalid/li-skills"},
-		{"skill.discover.global", "/api/v1/skills/discover-directory"}:  {"sourceUrl": "https://example.invalid/li-skills"},
-		{"template.create", "/api/v1/templates"}:                        {"name": "li-project-template", "harness": "claude", "scope": "project", "scopeId": f.project},
-		{"template.global.create", "/api/v1/templates"}:                 {"name": "li-global-template", "harness": "claude", "scope": "global"},
-		{"template.clone", "/api/v1/templates/{id}/clone"}:              {"name": "li-project-template-clone", "scope": "project", "scopeId": f.project},
-		{"template.global.clone", "/api/v1/templates/{id}/clone"}:       {"name": "li-global-template-clone", "scope": "global"},
-		{"harnessconfig.create", "/api/v1/harness-configs"}:             {"name": "li-created-hc", "harness": "claude", "scope": "global"},
-		{"template.import.global", "/api/v1/resources/import"}:          {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
-		{"template.import.global", "/api/v1/resources/discover"}:        {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
-		{"template.import.project", "/api/v1/resources/import"}:         {"kind": "template", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
-		{"template.import.project", "/api/v1/resources/discover"}:       {"kind": "template", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
-		{"harnessconfig.import.global", "/api/v1/resources/import"}:     {"kind": "harness-config", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
-		{"harnessconfig.import.global", "/api/v1/resources/discover"}:   {"kind": "harness-config", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
-		{"harnessconfig.import.project", "/api/v1/resources/import"}:    {"kind": "harness-config", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
-		{"harnessconfig.import.project", "/api/v1/resources/discover"}:  {"kind": "harness-config", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
-		{"skill.resolve.local", "/api/v1/skills/resolve"}:               {"skills": []map[string]string{{"uri": "skill://li-skill-files"}}},
-		{"skill.resolve.github.project", "/api/v1/skills/resolve"}:      {"projectId": f.project, "skills": []map[string]string{{"uri": "gh://li-invalid"}}},
-		{"skill.resolve.github.public", "/api/v1/skills/resolve"}:       {"skills": []map[string]string{{"uri": "gh://li-invalid"}}},
+		{"skill.create", "/api/v1/skills"}:                                   {"name": "li-project-skill", "scope": "project", "scopeId": f.project},
+		{"skill.global.create", "/api/v1/skills"}:                            {"name": "li-global-skill", "scope": "global"},
+		{"skill.discover.project", "/api/v1/skills/discover-directory"}:      {"projectId": f.project, "sourceUrl": "https://example.invalid/li-skills"},
+		{"skill.discover.global", "/api/v1/skills/discover-directory"}:       {"sourceUrl": "https://example.invalid/li-skills"},
+		{"template.create", "/api/v1/templates"}:                             {"name": "li-project-template", "harness": "claude", "scope": "project", "scopeId": f.project},
+		{"template.global.create", "/api/v1/templates"}:                      {"name": "li-global-template", "harness": "claude", "scope": "global"},
+		{"template.clone", "/api/v1/templates/{id}/clone"}:                   {"name": "li-project-template-clone", "scope": "project", "scopeId": f.project},
+		{"template.global.clone", "/api/v1/templates/{id}/clone"}:            {"name": "li-global-template-clone", "scope": "global"},
+		{"harnessconfig.create", "/api/v1/harness-configs"}:                  {"name": "li-project-hc", "harness": "claude", "scope": "project", "scopeId": f.project},
+		{"harnessconfig.global.create", "/api/v1/harness-configs"}:           {"name": "li-global-hc", "harness": "claude", "scope": "global"},
+		{"harnessconfig.clone", "/api/v1/harness-configs/{id}/clone"}:        {"name": "li-project-hc-clone", "scope": "project", "scopeId": f.project},
+		{"harnessconfig.global.clone", "/api/v1/harness-configs/{id}/clone"}: {"name": "li-global-hc-clone", "scope": "global"},
+		{"template.import.global", "/api/v1/resources/import"}:               {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
+		{"template.import.global", "/api/v1/resources/discover"}:             {"kind": "template", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
+		{"template.import.project", "/api/v1/resources/import"}:              {"kind": "template", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
+		{"template.import.project", "/api/v1/resources/discover"}:            {"kind": "template", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
+		{"harnessconfig.import.global", "/api/v1/resources/import"}:          {"kind": "harness-config", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
+		{"harnessconfig.import.global", "/api/v1/resources/discover"}:        {"kind": "harness-config", "scope": "global", "sourceUrl": "https://example.invalid/li-global"},
+		{"harnessconfig.import.project", "/api/v1/resources/import"}:         {"kind": "harness-config", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
+		{"harnessconfig.import.project", "/api/v1/resources/discover"}:       {"kind": "harness-config", "scope": "project", "scopeId": f.project, "sourceUrl": "https://example.invalid/li-project"},
+		{"skill.resolve.local", "/api/v1/skills/resolve"}:                    {"skills": []map[string]string{{"uri": "skill://li-skill-files"}}},
+		{"skill.resolve.github.project", "/api/v1/skills/resolve"}:           {"projectId": f.project, "skills": []map[string]string{{"uri": "gh://li-invalid"}}},
+		{"skill.resolve.github.public", "/api/v1/skills/resolve"}:            {"skills": []map[string]string{{"uri": "gh://li-invalid"}}},
 		// Webhook endpoint and trigger authoring writes: valid bodies so the
 		// positive probes exercise real creates and updates (201 / 200).
 		{"webhookendpoint.create", "/api/v1/projects/{projectId}/webhook-endpoints"}:                  {"name": "li-webhook-created"},

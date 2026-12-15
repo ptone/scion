@@ -423,7 +423,7 @@ func (s *Server) canCreateTemplateInScope(ctx context.Context, scope, scopeID, p
 		if targetProjectID != "" {
 			return s.authzService.CheckAccess(ctx, userIdent, templateScopeResource(store.TemplateScopeProject, targetProjectID), ActionCreate).Allowed
 		}
-		scopeRes, err := s.authzService.ResolveListScopes(ctx, userIdent, "template.create")
+		scopeRes, err := s.authzService.ResolveCatalogListScopes(ctx, userIdent, permissions.ResourceTemplate, "template.create")
 		if err != nil {
 			return false
 		}

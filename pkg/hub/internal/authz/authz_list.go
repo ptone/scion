@@ -127,14 +127,14 @@ func (a *AuthzService) ResolveListScopesForPrincipal(ctx context.Context, princi
 	return a.resolveListScopesForIdentity(ctx, principal.Identity, permissionID, permissionID)
 }
 
-// ResolveCatalogReadListScopes resolves the project scope set for a catalog
-// resource ("template" or "harness_config") list request using readPermissionID
-// (ptone/scion#1965). Unlike ResolveListScopes, it strips non-admin
-// system-scope bindings via ApplyHubWideScopeFilters before calling
-// ResolveAuthorizedScopes so hub-member/hub-viewer system grants do not widen
-// project-scoped catalog visibility to ScopeSetAll, while still honoring
-// custom project roles and UAT ceilings for readPermissionID.
-func (a *AuthzService) ResolveCatalogReadListScopes(ctx context.Context, identity principal2.Identity, resourceType, readPermissionID string) (ListScopeResult, error) {
+// ResolveCatalogListScopes resolves the project scope set for a catalog
+// resource ("skill", "template", or "harness_config") permissionID. Unlike
+// ResolveListScopes, it strips non-admin system-scope bindings via
+// ApplyHubWideScopeFilters before calling ResolveAuthorizedScopes so
+// hub-member/hub-viewer and custom system-scope grants do not widen
+// project-scoped catalog checks to ScopeSetAll, while still honoring custom
+// project roles, catalogCrossScopeRoles, and UAT ceilings for permissionID.
+func (a *AuthzService) ResolveCatalogListScopes(ctx context.Context, identity principal2.Identity, resourceType, permissionID string) (ListScopeResult, error) {
 	none := ListScopeResult{Scopes: ScopeSetNone()}
 	if principal2.IsNilIdentity(identity) {
 		return none, nil
@@ -142,7 +142,14 @@ func (a *AuthzService) ResolveCatalogReadListScopes(ctx context.Context, identit
 	if IsDelegatedAgentIdentity(identity) {
 		return none, errDelegatedListScope
 	}
-	return a.resolveListScopesForIdentityFiltered(ctx, identity, readPermissionID, readPermissionID, resourceType)
+	return a.resolveListScopesForIdentityFiltered(ctx, identity, permissionID, permissionID, resourceType)
+}
+
+// ResolveCatalogReadListScopes resolves the project scope set for a catalog
+// resource ("template" or "harness_config") list request using readPermissionID
+// (ptone/scion#1965).
+func (a *AuthzService) ResolveCatalogReadListScopes(ctx context.Context, identity principal2.Identity, resourceType, readPermissionID string) (ListScopeResult, error) {
+	return a.ResolveCatalogListScopes(ctx, identity, resourceType, readPermissionID)
 }
 
 // resolveListScopesForIdentity is the body of ResolveListScopesWithCeiling

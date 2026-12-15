@@ -316,7 +316,7 @@ pkg/hub/decisions_send.go | 5
 pkg/hub/decisions_suggestions.go | 6
 pkg/hub/decisions_view.go | 8
 pkg/hub/default_message_mode.go | 1
-pkg/hub/default_user_role.go | 7
+pkg/hub/default_user_role.go | 6
 pkg/hub/deletion_redact.go | 1
 pkg/hub/devauth.go | 0
 pkg/hub/device_id_other.go | 0

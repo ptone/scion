@@ -120,6 +120,17 @@ func TestRelationshipCharacterization_Owner(t *testing.T) {
 			assert.False(t, d.Allowed, "global template owner without role %s: reason %q", p.ID, d.Reason)
 		}
 	}
+
+	// Global-scoped harness configs: no relationship row (including
+	// owner/user/harness_config) carries any harness_config.*_global twin.
+	globalHC := harnessConfigResource(&store.HarnessConfig{ID: tid("relchar-global-hc"), OwnerID: owner.ID(), CreatedBy: owner.ID(), Scope: store.HarnessConfigScopeGlobal})
+	for _, p := range sameTypeRegistryPermissions("harness_config") {
+		switch p.ID {
+		case "harness_config.create_global", "harness_config.update_global", "harness_config.delete_global":
+			d := decideExplicit(t, authz, owner, globalHC, p)
+			assert.False(t, d.Allowed, "global harness config owner without role %s: reason %q", p.ID, d.Reason)
+		}
+	}
 }
 
 // TestRelationshipCharacterization_OwnerProjectGrantsNothing pins

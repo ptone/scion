@@ -623,8 +623,7 @@ func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
 	// 3. Even if default_user_role is pointed elsewhere or the experiment is off,
-	// if hub-members still holds a custom role binding (e.g. before restart in
-	// file mode), roleIsBoundToHubMembers still blocks adding unsupported writes.
+	// scope-aware custom system-role validation blocks adding plain catalog writes.
 	srv.config.DefaultUserRole = store.UserRoleMember
 	grantTestEnableExperiment(t, srv, st, false)
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
@@ -633,10 +632,12 @@ func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 		Permissions: []string{"user.read", "harness_config.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "hub-members")
+	assert.Contains(t, rec.Body.String(), "harness_config.create")
+	assert.Contains(t, rec.Body.String(), "*_global")
 
-	// 4. Once hub-members is reconciled back to hub-member, updating the
-	// unreferenced role succeeds.
+	// 4. Even after hub-members is reconciled back to hub-member, adding plain
+	// catalog write permissions to a custom system-scope role remains rejected,
+	// while adding *_global twins succeeds.
 	hubMemberRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubMember, store.RoleScopeSystem)
 	require.NoError(t, err)
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
@@ -647,8 +648,15 @@ func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
 		Name:        roleA.Name,
-		Description: "no longer bound to hub-members",
+		Description: "plain catalog write still rejected on custom system role",
 		Permissions: []string{"user.read", "skill.create"},
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
+		Name:        roleA.Name,
+		Description: "global twin accepted on custom system role",
+		Permissions: []string{"user.read", "skill.create_global"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

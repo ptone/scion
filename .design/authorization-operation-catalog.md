@@ -480,9 +480,9 @@
 - [template.delete](#templatedelete) — Delete a project template (global catalog templates use template.global.delete; a user-scope template is template.user.delete)
 - [harnessconfig.list](#harnessconfiglist) — List harness configurations; each row is filtered by harness config read. The unfiltered list is used only with hub-level evidence for harness_config.list: a user access token needs harness_config:list on a hub boundary and hub-wide list authority for it. Every other token, project tokens included, gets the per-row harness config read scan
 - [harnessconfig.read](#harnessconfigread) — Read a harness configuration, its download URLs, its storage validation, its image status and its files. A record the caller may not read answers as not found
-- [harnessconfig.create](#harnessconfigcreate) — Create a harness configuration in the global, project or caller's own user scope the request body names; a user-scope config's scope and owner are the caller. A user-scope harness config refuses a federated caller (requireProfileWriter)
-- [harnessconfig.update](#harnessconfigupdate) — Update a harness configuration: its definition and metadata, file uploads, finalize, the image check and file writes. On a user-scope harness config the existing route gate (authorizeHarnessConfigRoute) already refuses a federated caller, with requireProfileWriter behind it
-- [harnessconfig.delete](#harnessconfigdelete) — Delete a global or project harness configuration. The route gate needs harness_config read and the delete needs harness_config delete on the owning scope. A user-scope config is harnessconfig.user.delete
+- [harnessconfig.create](#harnessconfigcreate) — Create a harness configuration in a project or the caller's own user scope the request body names (global catalog harness configs use harnessconfig.global.create); a user-scope config's scope and owner are the caller. A user-scope harness config refuses a federated caller (requireProfileWriter)
+- [harnessconfig.update](#harnessconfigupdate) — Update a project- or user-scope harness configuration: its definition and metadata, file uploads, finalize, the image check and file writes (global catalog harness configs use harnessconfig.global.update). On a user-scope harness config the existing route gate (authorizeHarnessConfigRoute) already refuses a federated caller, with requireProfileWriter behind it
+- [harnessconfig.delete](#harnessconfigdelete) — Delete a project harness configuration (global catalog harness configs use harnessconfig.global.delete; user-scope configs use harnessconfig.user.delete). The route gate needs harness_config read and the delete needs harness_config delete on the owning project
 - [skill.global.create](#skillglobalcreate) — Create a skill in the global catalog (scope=global). The check is skill.create_global on a collection-level request at the hub scope, so a user access token needs skill:create_global on a hub boundary
 - [skill.global.update](#skillglobalupdate) — Update a global-catalog skill (scope=global): its metadata, version publishing and deprecation, file uploads and finalize. Selected by the stored skill record's scope via catalogWriteAction, requiring skill.update_global (skill:update_global on a hub boundary)
 - [skill.global.delete](#skillglobaldelete) — Delete a global-catalog skill definition (scope=global). Selected by the stored skill record's scope via catalogWriteAction, requiring skill.delete_global (skill:delete_global on a hub boundary)
@@ -501,9 +501,14 @@
 - [template.global.reimport](#templateglobalreimport) — Reimport a global-catalog template (scope=global) from its source. The template needs template read and the reimport checks template.create_global on a collection-level request at the hub scope, so a user access token needs template:read and template:create_global on a hub boundary
 - [template.import.global](#templateimportglobal) — Import or discover templates for the global catalog. The check is template.create_global on a collection-level request at the hub scope, so a user access token needs template:create_global on a hub boundary
 - [template.import.project](#templateimportproject) — Import or discover templates for a project named by the request body. The check is template create on a collection-level request inside that project
-- [harnessconfig.clone](#harnessconfigclone) — Clone a readable harness configuration into the global scope or a project the request body names. The route gate needs harness_config read on the source; the destination needs harness_config create on its scope
-- [harnessconfig.reimport](#harnessconfigreimport) — Reimport a global or project harness configuration from its source. The route gate needs harness_config read and the reimport needs harness_config create on the owning scope, as import does
-- [harnessconfig.import.global](#harnessconfigimportglobal) — Import or discover harness configurations for the global catalog. The check is harness_config create on a collection-level request at the hub scope, so a user access token needs harness_config:create on a hub boundary
+- [harnessconfig.global.create](#harnessconfigglobalcreate) — Create a harness configuration in the global catalog (scope=global). The check is harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:create_global on a hub boundary
+- [harnessconfig.global.update](#harnessconfigglobalupdate) — Update a global-catalog harness configuration (scope=global): its definition and metadata, file uploads, finalize, the image check and file writes. Selected by the stored harness config record's scope via catalogWriteAction, requiring harness_config.update_global (harness_config:update_global on a hub boundary)
+- [harnessconfig.global.delete](#harnessconfigglobaldelete) — Delete a global-catalog harness configuration (scope=global). Selected by the stored harness config record's scope via catalogWriteAction, requiring harness_config.delete_global (harness_config:delete_global on a hub boundary)
+- [harnessconfig.clone](#harnessconfigclone) — Clone a readable harness configuration into a project the request body names (global destination is harnessconfig.global.clone; user destination is harnessconfig.user.clone). The route gate needs harness_config read on the source; the destination needs harness_config create on its project
+- [harnessconfig.global.clone](#harnessconfigglobalclone) — Clone a readable harness configuration into the global catalog (scope=global). The source needs harness_config read; the destination checks harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:read and harness_config:create_global on a hub boundary
+- [harnessconfig.reimport](#harnessconfigreimport) — Reimport a project harness configuration from its source (global harness configs use harnessconfig.global.reimport; user harness configs use harnessconfig.user.reimport). The route gate needs harness_config read and the reimport needs harness_config create on the owning project, as import does
+- [harnessconfig.global.reimport](#harnessconfigglobalreimport) — Reimport a global-catalog harness configuration (scope=global) from its source. The route gate needs harness_config read and the reimport checks harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:read and harness_config:create_global on a hub boundary
+- [harnessconfig.import.global](#harnessconfigimportglobal) — Import or discover harness configurations for the global catalog. The check is harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:create_global on a hub boundary
 - [harnessconfig.import.project](#harnessconfigimportproject) — Import or discover harness configurations for a project named by the request body. The check is harness_config create on a collection-level request inside that project
 - [template.user.clone](#templateuserclone) — Clone a readable template into the caller's own user scope. The source needs template:read; a user access token needs template:create on a hub boundary for the destination
 - [template.user.reimport](#templateuserreimport) — Reimport one of the caller's own user-scope templates from its source. The read gate needs template:read and the reimport needs template:update on the record, on a hub boundary for a user access token
@@ -18325,7 +18330,7 @@
 
 **Domain:** harnessconfig
 
-**Description:** Create a harness configuration in the global, project or caller's own user scope the request body names; a user-scope config's scope and owner are the caller. A user-scope harness config refuses a federated caller (requireProfileWriter)
+**Description:** Create a harness configuration in a project or the caller's own user scope the request body names (global catalog harness configs use harnessconfig.global.create); a user-scope config's scope and owner are the caller. A user-scope harness config refuses a federated caller (requireProfileWriter)
 
 ### Entry Points
 
@@ -18358,7 +18363,7 @@
 
 **Domain:** harnessconfig
 
-**Description:** Update a harness configuration: its definition and metadata, file uploads, finalize, the image check and file writes. On a user-scope harness config the existing route gate (authorizeHarnessConfigRoute) already refuses a federated caller, with requireProfileWriter behind it
+**Description:** Update a project- or user-scope harness configuration: its definition and metadata, file uploads, finalize, the image check and file writes (global catalog harness configs use harnessconfig.global.update). On a user-scope harness config the existing route gate (authorizeHarnessConfigRoute) already refuses a federated caller, with requireProfileWriter behind it
 
 ### Entry Points
 
@@ -18398,7 +18403,7 @@
 
 **Domain:** harnessconfig
 
-**Description:** Delete a global or project harness configuration. The route gate needs harness_config read and the delete needs harness_config delete on the owning scope. A user-scope config is harnessconfig.user.delete
+**Description:** Delete a project harness configuration (global catalog harness configs use harnessconfig.global.delete; user-scope configs use harnessconfig.user.delete). The route gate needs harness_config read and the delete needs harness_config delete on the owning project
 
 ### Entry Points
 
@@ -19039,11 +19044,124 @@
 
 ---
 
+## harnessconfig.global.create
+
+**Domain:** harnessconfig
+
+**Description:** Create a harness configuration in the global catalog (scope=global). The check is harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:create_global on a hub boundary
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/harness-configs` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_collection`; boundaries `hub`)
+
+**Base Permission:** `harness_config.create_global`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestGlobalHarnessConfigWrite_RequiresTwinSelectorAndHubBoundary`
+
+---
+
+## harnessconfig.global.update
+
+**Domain:** harnessconfig
+
+**Description:** Update a global-catalog harness configuration (scope=global): its definition and metadata, file uploads, finalize, the image check and file writes. Selected by the stored harness config record's scope via catalogWriteAction, requiring harness_config.update_global (harness_config:update_global on a hub boundary)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/harness-configs/{id}` |
+| http_route | PATCH | `/api/v1/harness-configs/{id}` |
+| http_route | POST | `/api/v1/harness-configs/{id}/upload` |
+| http_route | POST | `/api/v1/harness-configs/{id}/finalize` |
+| http_route | POST | `/api/v1/harness-configs/{id}/check-image` |
+| http_route | POST | `/api/v1/harness-configs/{id}/files` |
+| http_route | PUT | `/api/v1/harness-configs/{id}/files/{path}` |
+| http_route | DELETE | `/api/v1/harness-configs/{id}/files/{path}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `catalog_record`; boundaries `hub`)
+
+**Base Permission:** `harness_config.update_global`
+
+**Resource Resolver:** harnessconfig-from-url
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestGlobalHarnessConfigWrite_RequiresTwinSelectorAndHubBoundary`
+
+---
+
+## harnessconfig.global.delete
+
+**Domain:** harnessconfig
+
+**Description:** Delete a global-catalog harness configuration (scope=global). Selected by the stored harness config record's scope via catalogWriteAction, requiring harness_config.delete_global (harness_config:delete_global on a hub boundary)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/harness-configs/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `catalog_record`; boundaries `hub`)
+
+**Base Permission:** `harness_config.delete_global`
+
+**Resource Resolver:** harnessconfig-from-url
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `harnessconfig.delete`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** config_id, config_name
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestGlobalHarnessConfigWrite_RequiresTwinSelectorAndHubBoundary`
+
+---
+
 ## harnessconfig.clone
 
 **Domain:** harnessconfig
 
-**Description:** Clone a readable harness configuration into the global scope or a project the request body names. The route gate needs harness_config read on the source; the destination needs harness_config create on its scope
+**Description:** Clone a readable harness configuration into a project the request body names (global destination is harnessconfig.global.clone; user destination is harnessconfig.user.clone). The route gate needs harness_config read on the source; the destination needs harness_config create on its project
 
 ### Entry Points
 
@@ -19071,11 +19189,43 @@
 
 ---
 
+## harnessconfig.global.clone
+
+**Domain:** harnessconfig
+
+**Description:** Clone a readable harness configuration into the global catalog (scope=global). The source needs harness_config read; the destination checks harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:read and harness_config:create_global on a hub boundary
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/harness-configs/{id}/clone` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_collection`; boundaries `hub`)
+
+**Base Permission:** `harness_config.create_global`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestGlobalHarnessConfigWrite_RequiresTwinSelectorAndHubBoundary`
+
+---
+
 ## harnessconfig.reimport
 
 **Domain:** harnessconfig
 
-**Description:** Reimport a global or project harness configuration from its source. The route gate needs harness_config read and the reimport needs harness_config create on the owning scope, as import does
+**Description:** Reimport a project harness configuration from its source (global harness configs use harnessconfig.global.reimport; user harness configs use harnessconfig.user.reimport). The route gate needs harness_config read and the reimport needs harness_config create on the owning project, as import does
 
 ### Entry Points
 
@@ -19103,11 +19253,43 @@
 
 ---
 
+## harnessconfig.global.reimport
+
+**Domain:** harnessconfig
+
+**Description:** Reimport a global-catalog harness configuration (scope=global) from its source. The route gate needs harness_config read and the reimport checks harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:read and harness_config:create_global on a hub boundary
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/harness-configs/{id}/reimport` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_collection`; boundaries `hub`)
+
+**Base Permission:** `harness_config.create_global`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestGlobalHarnessConfigWrite_RequiresTwinSelectorAndHubBoundary`
+
+---
+
 ## harnessconfig.import.global
 
 **Domain:** harnessconfig
 
-**Description:** Import or discover harness configurations for the global catalog. The check is harness_config create on a collection-level request at the hub scope, so a user access token needs harness_config:create on a hub boundary
+**Description:** Import or discover harness configurations for the global catalog. The check is harness_config.create_global on a collection-level request at the hub scope, so a user access token needs harness_config:create_global on a hub boundary
 
 ### Entry Points
 
@@ -19122,7 +19304,7 @@
 
 **Bearer:** `admit` (target `hub_collection`; boundaries `hub`)
 
-**Base Permission:** `harness_config.create`
+**Base Permission:** `harness_config.create_global`
 
 **Resource Resolver:** hub-scoped
 

@@ -408,10 +408,10 @@ func TestHarnessImageOps_DispatchAuthorityCheckedFirst(t *testing.T) {
 	ctx := context.Background()
 
 	member := newHubMemberUser(t, s, "hio-member")
-	grantPermissionViaRoleBinding(t, s, member.ID, "harness_config.update", store.RoleScopeSystem, "")
+	grantPermissionViaRoleBinding(t, s, member.ID, "harness_config.update_global", store.RoleScopeSystem, "")
 	superAdmin := newSuperAdminUser(t, s, "hio-super-admin")
 	ensureHubMembership(ctx, s, superAdmin.ID)
-	adminToken := mintHubBrokerUAT(t, srv, superAdmin.ID, "harness_config:update")
+	adminToken := mintHubBrokerUAT(t, srv, superAdmin.ID, "harness_config:update_global")
 
 	mk := func(name string, auto bool) *store.RuntimeBroker {
 		b := &store.RuntimeBroker{

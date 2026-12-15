@@ -85,13 +85,14 @@ type IneligibleDefaultRole struct {
 	BlockingPermissions []string `json:"blocking_permissions,omitempty"`
 }
 
-// unsupportedDefaultUserRolePermissions lists bare catalog write permissions
-// that cannot be carried by a custom system-scope default user role
+// plainCatalogWritePermissions is the canonical set of plain catalog write
+// permissions that cannot be carried by custom system-scope roles
 // (ptone/scion#7779, ptone/scion#8288, ptone/scion#10374). Global-only write
-// twins (skill.*_global, template.*_global) and catalog read/list permissions
-// (skill.{read,list}, template.{read,list}, harness_config.{read,list} —
-// contained to the global catalog by filterHubWideCatalogGrants) are permitted.
-var unsupportedDefaultUserRolePermissions = map[string]struct{}{
+// twins (skill.*_global, template.*_global, harness_config.*_global) and
+// catalog read/list permissions (skill.{read,list}, template.{read,list},
+// harness_config.{read,list} — contained to the global catalog by
+// filterHubWideCatalogGrants) are permitted.
+var plainCatalogWritePermissions = map[string]struct{}{
 	"skill.create":          {},
 	"skill.update":          {},
 	"skill.delete":          {},
@@ -109,12 +110,12 @@ func isBuiltinDefaultUserRole(value string) bool {
 	return value == "" || value == store.UserRoleMember || value == store.UserRoleViewer
 }
 
-// unsupportedPermissionsForDefaultUserRole returns a sorted, deduplicated list
-// of any permissions in perms that are not eligible for a custom default user role.
-func unsupportedPermissionsForDefaultUserRole(perms []string) []string {
+// plainCatalogWritePermissionsIn returns a sorted, deduplicated list of any
+// plain catalog write permissions present in perms.
+func plainCatalogWritePermissionsIn(perms []string) []string {
 	var seen map[string]struct{}
 	for _, p := range perms {
-		if _, bad := unsupportedDefaultUserRolePermissions[p]; bad {
+		if _, bad := plainCatalogWritePermissions[p]; bad {
 			if seen == nil {
 				seen = make(map[string]struct{})
 			}
@@ -130,6 +131,12 @@ func unsupportedPermissionsForDefaultUserRole(perms []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// unsupportedPermissionsForDefaultUserRole returns a sorted, deduplicated list
+// of any permissions in perms that are not eligible for a custom default user role.
+func unsupportedPermissionsForDefaultUserRole(perms []string) []string {
+	return plainCatalogWritePermissionsIn(perms)
 }
 
 // checkCustomDefaultUserRoleEligible verifies that rd is a custom system-scope
@@ -418,44 +425,6 @@ func (s *Server) populateDefaultUserRoleView(ctx context.Context, resp *ServerCo
 	if customEnabled && s.store != nil {
 		resp.EligibleDefaultRoles, resp.IneligibleDefaultRoles = listDefaultRoles(ctx, s.store)
 	}
-}
-
-// configuredCustomDefaultUserRole returns the configured custom default user
-// role name, or "" when server.auth.default_user_role is unset or names a
-// built-in/reserved role ("member", "viewer", "admin").
-func (s *Server) configuredCustomDefaultUserRole() string {
-	configured := s.DefaultUserRole()
-	if isBuiltinDefaultUserRole(configured) || configured == store.UserRoleAdmin {
-		return ""
-	}
-	return configured
-}
-
-// roleIsBoundToHubMembers reports whether roleDefID is currently bound to the
-// canonical hub-members group at system scope. Used by updateRoleDefinition to
-// keep the #7779 unsupported-permission guard active even if the role is
-// renamed away from server.auth.default_user_role.
-func roleIsBoundToHubMembers(ctx context.Context, st store.Store, roleDefID string) (bool, error) {
-	if st == nil {
-		return false, nil
-	}
-	group, err := st.GetGroupBySlug(ctx, hubMembersSlug)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return false, fmt.Errorf("lookup hub-members group: %w", err)
-	}
-	bindings, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, group.ID)
-	if err != nil {
-		return false, fmt.Errorf("list hub-members role bindings: %w", err)
-	}
-	for _, b := range bindings {
-		if b.ScopeType == store.RoleScopeSystem && b.RoleDefinitionID == roleDefID {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // resolveHubMembersTargetRole resolves the system-scope RoleDefinition that the

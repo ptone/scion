@@ -623,11 +623,12 @@ func (s *Server) projectImportDecision(ctx context.Context, ident Identity, proj
 // globalImportDecision decides whether a user may discover or import
 // resources of authzResourceType ("template" or "harness_config") into the
 // global catalog. The check is the resource's global create permission
-// (template.create_global or harness_config.create) on a collection-level
-// request at the hub scope, so a user access token needs that selector on a
-// hub boundary. The target is the global-scope collection resource built by
-// templateScopeResource / harnessConfigScopeResource, the same target the
-// direct global create routes check. Any other resource type is refused.
+// (template.create_global or harness_config.create_global) on a
+// collection-level request at the hub scope, so a user access token needs that
+// selector on a hub boundary. The target is the global-scope collection
+// resource built by templateScopeResource / harnessConfigScopeResource, the
+// same target the direct global create routes check. Any other resource type is
+// refused.
 func (s *Server) globalImportDecision(ctx context.Context, user UserIdentity, authzResourceType string) Decision {
 	var target Resource
 	var action Action
@@ -639,8 +640,8 @@ func (s *Server) globalImportDecision(ctx context.Context, user UserIdentity, au
 		permissionID = "template.create_global"
 	case "harness_config":
 		target = harnessConfigScopeResource(store.HarnessConfigScopeGlobal, "")
-		action = ActionCreate
-		permissionID = "harness_config.create"
+		action = catalogWriteAction(permissions.ResourceHarnessConfig, store.HarnessConfigScopeGlobal, ActionCreate)
+		permissionID = "harness_config.create_global"
 	default:
 		return Decision{Allowed: false, Reason: "unsupported import resource type"}
 	}

@@ -120,22 +120,23 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"skill.list":     {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"skill.register": {TargetClassKindHubResource},
 
-	// template.* — create/list are CapabilityScope; create_global is a
-	// hub-level collection action (CapabilityNone) and update_global/
-	// delete_global target an existing global template record. template.create
-	// keeps TargetClassKindGlobalCatalog alongside TargetClassKindProjectScoped
-	// because templateUserScopeResource (user-scope create) builds a parentless
+	// template.* and harness_config.* — create/list are CapabilityScope;
+	// create_global is a hub-level collection action (CapabilityNone) and
+	// update_global/delete_global target an existing global catalog record.
+	// Plain *.create keeps TargetClassKindGlobalCatalog alongside
+	// TargetClassKindProjectScoped because user-scope create builds a parentless
 	// Resource with ScopeKind user, which computeTargetFacts maps to
-	// hasGlobalScope; global-scope create routes through template.create_global.
-	// harness_config.* still uses harness_config.create across every scope.
+	// hasGlobalScope; global-scope create routes through *_global.
 	"template.create":        {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 	"template.create_global": {TargetClassKindHubResource},
 	"template.read":          {}, "template.update": {}, "template.delete": {},
 	"template.update_global": {}, "template.delete_global": {},
 	"template.list": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 
-	"harness_config.create": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
-	"harness_config.read":   {}, "harness_config.update": {}, "harness_config.delete": {},
+	"harness_config.create":        {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
+	"harness_config.create_global": {TargetClassKindHubResource},
+	"harness_config.read":          {}, "harness_config.update": {}, "harness_config.delete": {},
+	"harness_config.update_global": {}, "harness_config.delete_global": {},
 	"harness_config.list": {TargetClassKindProjectScoped, TargetClassKindGlobalCatalog},
 
 	// group.* — create/list are CapabilityScope; everything else targets

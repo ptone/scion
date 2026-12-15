@@ -51,11 +51,12 @@ func TestDelegationCeiling_RequestScopedCache(t *testing.T) {
 	assert.Equal(t, "e1", retrieved[0].ID)
 }
 
-// TestDelegationCeiling_EffectivePermissionsCacheNotAliased seeds a
-// project-scope cache entry with spare capacity containing a sentinel, then
-// drives two lookups that each force a project+system permission merge. It
-// then re-slices the cache entry out to its capacity and asserts the
-// sentinel survives: nothing wrote past the entry's own length.
+// TestDelegationCeiling_EffectivePermissionsCacheNotAliased verifies that
+// EvaluateUserDelegatorAuthority resolves both project-scope and applicable
+// system-scope permissions in a single project-scope GetEffectivePermissions
+// lookup (filtering out non-admin system catalog grants), and that repeated
+// lookups against a cached slice with spare capacity never mutate past its
+// length.
 func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 	ctx := context.Background()
 	s, err := hubtestutil.OpenMigratedTestStore(t)
@@ -87,16 +88,16 @@ func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, authz.IsSystemAdmin(ctx, userID))
 
-	// A system-scoped role granting a permission distinct from the seeded
-	// project-scope cache entry below, so the merge actually appends
-	// something.
+	// A custom system-scoped role granting both a non-catalog project-applicable
+	// permission (agent.create) and a catalog permission (template.read).
+	// At project scope, agent.create applies while template.read is stripped.
 	now := time.Now()
 	rd, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 		ID:          api.NewUUID(),
 		Name:        "alias-sys-role",
-		Description: "test role granting a system-scoped permission",
+		Description: "test role granting system-scoped permissions",
 		ScopeType:   store.RoleScopeSystem,
-		Permissions: []string{"agent.create"},
+		Permissions: []string{"agent.create", "template.read"},
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	})
@@ -110,34 +111,53 @@ func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Unseeded cache populates project-effective permissions (including non-catalog
+	// system grants, excluding non-admin system catalog grants).
+	liveCtx := ContextWithDelegationCeilingCache(ctx)
+	resource := authzkernel.Resource{Type: "project", ID: projectID}
+	for i, permID := range []string{"project.read", "agent.create"} {
+		allowed, reason, err := authz.EvaluateUserDelegatorAuthority(
+			liveCtx, userID, resource, authzkernel.ActionRead, permID, store.RoleScopeProject, projectID)
+		require.NoErrorf(t, err, "live lookup %d", i)
+		assert.Truef(t, allowed, "live lookup %d (%s): %s", i, permID, reason)
+	}
+	allowed, _, err := authz.EvaluateUserDelegatorAuthority(
+		liveCtx, userID, authzkernel.Resource{Type: "template", ID: "tpl-1", ParentType: "project", ParentID: projectID},
+		authzkernel.ActionRead, "template.read", store.RoleScopeProject, projectID)
+	require.NoError(t, err)
+	assert.False(t, allowed, "non-admin system catalog grant must not authorize project-scope template.read")
+
+	// Pre-seeded cache entry with spare capacity containing a sentinel is never
+	// mutated across repeated lookups.
 	cacheCtx := ContextWithDelegationCeilingCache(ctx)
 	cache := GetDelegationCeilingCache(cacheCtx)
 	require.NotNil(t, cache)
 	key := store.RoleBindingPrincipalUser + ":" + userID + ":" + store.RoleScopeProject + ":" + projectID
 
-	seeded := make([]string, 1, 8)
+	seeded := make([]string, 2, 8)
 	seeded[0] = "project.read"
+	seeded[1] = "agent.create"
 	full := seeded[:cap(seeded)]
-	for i := 1; i < len(full); i++ {
+	for i := 2; i < len(full); i++ {
 		full[i] = "SENTINEL"
 	}
-	cache.perms[key] = seeded[:1]
+	cache.perms[key] = seeded[:2]
 
-	resource := authzkernel.Resource{Type: "project", ID: projectID}
 	for i, permID := range []string{"project.read", "agent.create"} {
 		allowed, reason, err := authz.EvaluateUserDelegatorAuthority(
 			cacheCtx, userID, resource, authzkernel.ActionRead, permID, store.RoleScopeProject, projectID)
-		require.NoErrorf(t, err, "lookup %d", i)
-		assert.Truef(t, allowed, "lookup %d (%s): %s", i, permID, reason)
+		require.NoErrorf(t, err, "seeded lookup %d", i)
+		assert.Truef(t, allowed, "seeded lookup %d (%s): %s", i, permID, reason)
 	}
 
 	cached := cache.perms[key]
-	require.Equal(t, 1, len(cached), "cached project-scope perms entry length must not change")
+	require.Equal(t, 2, len(cached), "cached project-scope perms entry length must not change")
 	require.Equal(t, "project.read", cached[0])
+	require.Equal(t, "agent.create", cached[1])
 	beyond := cached[:cap(cached)]
-	for i := 1; i < len(beyond); i++ {
+	for i := 2; i < len(beyond); i++ {
 		assert.Equalf(t, "SENTINEL", beyond[i],
-			"system-permission merge must not write into the cached slice's backing array at index %d", i)
+			"repeated lookups must not write into the cached slice's backing array at index %d", i)
 	}
 }
 
