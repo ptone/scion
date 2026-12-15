@@ -342,10 +342,11 @@ func openScratchpadResolutionRoot(res *sharedDirResolution, create bool) (*os.Ro
 		return nil, fmt.Errorf("%w: missing shared directory resolution", scionfs.ErrEscape)
 	}
 	if !res.onSharedBackend() {
-		if res.LocalAnchorBase == "" || res.LocalRelPath == "" {
-			return nil, fmt.Errorf("%w: missing local shared directory anchor", scionfs.ErrEscape)
+		base, rel, err := res.localAnchor()
+		if err != nil {
+			return nil, err
 		}
-		return openAnchoredLocalSharedDir(res.LocalAnchorBase, res.LocalRelPath, create)
+		return openAnchoredLocalSharedDir(base, rel, create)
 	}
 	return res.Resolved.Open(create)
 }
@@ -407,12 +408,13 @@ func (s *Server) resolveProjectScratchpad(ctx context.Context, project *store.Pr
 		return nil
 	}
 	if !res.onSharedBackend() {
-		if res.LocalAnchorBase == "" || res.LocalRelPath == "" {
+		base, rel, anchorErr := res.localAnchor()
+		if anchorErr != nil {
 			s.projectsLogger().DebugContext(ctx, "resolveScratchpad: no anchored scratchpad directory on this host",
 				"project_id", projectID)
 			return nil
 		}
-		dir, err := scionfs.OpenBelow(res.LocalAnchorBase, res.LocalRelPath, scionfs.Options{})
+		dir, err := scionfs.OpenBelow(base, rel, scionfs.Options{})
 		if err != nil {
 			s.projectsLogger().DebugContext(ctx, "resolveScratchpad: no scratchpad directory on this host",
 				"project_id", projectID)

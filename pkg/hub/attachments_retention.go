@@ -223,20 +223,6 @@ func (s *Server) sweepAttachmentProjections(ctx context.Context, cutoff time.Tim
 	}
 }
 
-// sweepProjectionsIn removes every entry under
-// <scratchpad>/.attachments/<channel>/ of resolved whose modification time
-// is before cutoff, and returns how many it removed. The scratchpad is
-// opened through the layout authority (Resolved.Open, without create).
-// Agents mount the dir read-write, so any component may be a planted
-// symlink, including .attachments itself (`.attachments -> .` would
-// otherwise turn the sweep on the whole scratchpad).
-// .attachments and each channel are therefore Lstat'ed without following,
-// skipped unless they are real directories, and opened as their own
-// os.Root whose identity must equal what was Lstat'ed (os.SameFile). Every
-// later operation is relative to that descriptor, so swapping a name for a
-// link after the check changes nothing. An entry that is a symlink is
-// removed as the link itself. A missing scratchpad or .attachments dir is
-// not an error.
 // sweepProjectionsForResolution removes expired projections from a resolved
 // scratchpad, using an anchored no-follow open on the local backend and
 // sweepProjectionsIn on shared backends.
@@ -255,6 +241,20 @@ func sweepProjectionsForResolution(res *sharedDirResolution, cutoff time.Time) (
 	return sweepProjectionsInRoot(root, cutoff)
 }
 
+// sweepProjectionsIn removes every entry under
+// <scratchpad>/.attachments/<channel>/ of resolved whose modification time
+// is before cutoff, and returns how many it removed. The scratchpad is
+// opened through the layout authority (Resolved.Open, without create).
+// Agents mount the dir read-write, so any component may be a planted
+// symlink, including .attachments itself (`.attachments -> .` would
+// otherwise turn the sweep on the whole scratchpad).
+// .attachments and each channel are therefore Lstat'ed without following,
+// skipped unless they are real directories, and opened as their own
+// os.Root whose identity must equal what was Lstat'ed (os.SameFile). Every
+// later operation is relative to that descriptor, so swapping a name for a
+// link after the check changes nothing. An entry that is a symlink is
+// removed as the link itself. A missing scratchpad or .attachments dir is
+// not an error.
 func sweepProjectionsIn(resolved projectfs.Resolved, cutoff time.Time) (int, error) {
 	root, err := resolved.Open(false)
 	if err != nil {
@@ -268,7 +268,6 @@ func sweepProjectionsIn(resolved projectfs.Resolved, cutoff time.Time) (int, err
 }
 
 func sweepProjectionsInRoot(root *os.Root, cutoff time.Time) (int, error) {
-
 	attachments, err := openRealSubdir(root, projectfs.AttachmentsDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRealDir) {

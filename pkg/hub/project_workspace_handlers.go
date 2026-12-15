@@ -341,6 +341,24 @@ type ProjectWorkspaceUploadResponse struct {
 	Files []ProjectWorkspaceFile `json:"files"`
 }
 
+// ensureAnchoredLocalSharedDir opens rel below trustedBase, creating any
+// missing components without following symlinks. When trustedBase itself does
+// not yet exist, it is created via its parent before opening rel; a symlinked
+// trustedBase pointing to an existing directory is supported, while a dangling
+// symlink at trustedBase fails closed with scionfs.ErrSymlink.
+func ensureAnchoredLocalSharedDir(trustedBase, rel string) (*scionfs.Dir, error) {
+	dir, err := scionfs.OpenCreate(trustedBase, rel, 0o755, scionfs.Options{})
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return dir, err
+	}
+	baseDir, baseErr := scionfs.OpenCreate(filepath.Dir(trustedBase), filepath.Base(trustedBase), 0o755, scionfs.Options{})
+	if baseErr != nil {
+		return nil, baseErr
+	}
+	_ = baseDir.Close()
+	return scionfs.OpenCreate(trustedBase, rel, 0o755, scionfs.Options{})
+}
+
 // openAnchoredLocalSharedDir opens a local-backend shared directory as an
 // *os.Root by walking every path component below trustedBase without following
 // symlinks (via pkg/scionfs), then verifying that the opened *os.Root refers
@@ -355,7 +373,7 @@ func openAnchoredLocalSharedDir(trustedBase, rel string, createIfMissing bool) (
 		err     error
 	)
 	if createIfMissing {
-		leafDir, err = scionfs.OpenCreate(trustedBase, rel, 0o755, scionfs.Options{})
+		leafDir, err = ensureAnchoredLocalSharedDir(trustedBase, rel)
 	} else {
 		leafDir, err = scionfs.OpenBelow(trustedBase, rel, scionfs.Options{})
 	}
@@ -1401,16 +1419,26 @@ func (r *sharedDirResolution) onSharedBackend() bool {
 	return r.Resolved.Backend.Shared()
 }
 
+// localAnchor returns the hub-owned anchor base and relative path for a
+// local-backend shared directory, failing closed when either is absent.
+func (r *sharedDirResolution) localAnchor() (base, rel string, err error) {
+	if r == nil || r.LocalAnchorBase == "" || r.LocalRelPath == "" {
+		return "", "", fmt.Errorf("%w: missing local shared directory anchor", scionfs.ErrEscape)
+	}
+	return r.LocalAnchorBase, r.LocalRelPath, nil
+}
+
 // openSharedDirRoot opens the resolved shared dir: on a shared backend, via
 // pkg/shareddirs' anchored O_NOFOLLOW walk (creating missing leaves through
 // provisioner.Provisioner.EnsureLeaf); on the local backend, via pkg/scionfs'
-// anchored full-path no-follow walk below the hub-owned base directory.
+// anchored full-path no-follow walk below the hub-owned global directory.
 func (s *Server) openSharedDirRoot(resolution *sharedDirResolution, createIfMissing bool) (*os.Root, error) {
 	if !resolution.onSharedBackend() {
-		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
-			return nil, fmt.Errorf("%w: missing local shared directory anchor", scionfs.ErrEscape)
+		base, rel, err := resolution.localAnchor()
+		if err != nil {
+			return nil, err
 		}
-		return openAnchoredLocalSharedDir(resolution.LocalAnchorBase, resolution.LocalRelPath, createIfMissing)
+		return openAnchoredLocalSharedDir(base, rel, createIfMissing)
 	}
 	if createIfMissing {
 		p, err := s.leafProvisioner(resolution.Resolved)
@@ -1573,15 +1601,15 @@ func (s *Server) resolveSharedDirMount(ctx context.Context, project *store.Proje
 }
 
 // localSharedDirResolution wraps a local-layout shared dir path derived from
-// the hub's project record alongside its hub-owned anchor base and relative
-// path for no-follow component walks.
+// the hub's project record alongside its hub-owned global directory anchor
+// (~/.scion, which may itself be a symlink) and relative path below it for
+// no-follow component walks.
 func localSharedDirResolution(sdPath string, providerCount int, mount projectfs.Mount) (*sharedDirResolution, error) {
 	globalDir, err := config.GetGlobalDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve shared directory anchor: %w", err)
 	}
-	anchorBase := filepath.Dir(globalDir)
-	rel, err := filepath.Rel(anchorBase, sdPath)
+	rel, err := filepath.Rel(globalDir, sdPath)
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("failed to anchor shared directory path")
 	}
@@ -1594,7 +1622,7 @@ func localSharedDirResolution(sdPath string, providerCount int, mount projectfs.
 			Target: mount.Target, Kind: mount.Kind, Name: mount.Name,
 		},
 		Source:          sharedDirLayoutLocal,
-		LocalAnchorBase: anchorBase,
+		LocalAnchorBase: globalDir,
 		LocalRelPath:    filepath.ToSlash(rel),
 	}, nil
 }

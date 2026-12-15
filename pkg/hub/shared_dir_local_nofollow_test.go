@@ -583,3 +583,120 @@ func TestSharedDirLocal_MissingAnchorFailsClosed(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, scionfs.ErrEscape)
 }
+
+// TestSharedDirLocal_SymlinkedGlobalDir_SupportedAndConfined verifies that a
+// symlinked ~/.scion global directory (a supported host layout) works cleanly
+// for local shared-dir resolution, open, write, delete, and scratchpad
+// staging/ingest/retention, while symlinks below ~/.scion (project-configs,
+// project dir, shared-dirs, or leaf) are still refused.
+func TestSharedDirLocal_SymlinkedGlobalDir_SupportedAndConfined(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+
+	tmpHome := t.TempDir()
+	realGlobal := filepath.Join(t.TempDir(), "real-scion-global")
+	require.NoError(t, os.MkdirAll(realGlobal, 0o755))
+	require.NoError(t, os.Symlink(realGlobal, filepath.Join(tmpHome, config.GlobalDir)))
+	t.Setenv("HOME", tmpHome)
+
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	project := createTestGitProject(t, srv, "Symlink Global SD", "github.com/test/symlink-global-sd")
+	broker := &store.RuntimeBroker{
+		ID:       tid("symlink-global-broker"),
+		Name:     "local-broker",
+		Slug:     "local-broker-symlink-global",
+		Endpoint: "http://localhost:9090",
+		Status:   store.BrokerStatusOnline,
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+	srv.SetEmbeddedBrokerID(broker.ID)
+
+	localScion := filepath.Join(t.TempDir(), "repo", config.DotScion)
+	require.NoError(t, os.MkdirAll(localScion, 0o755))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     broker.Status,
+		LocalPath:  localScion,
+	}))
+
+	// 1. Positive shared-dir lifecycle through symlinked ~/.scion.
+	addSharedDirToProject(t, srv, project.ID, "artifacts")
+	updated, err := s.GetProject(ctx, project.ID)
+	require.NoError(t, err)
+
+	res, err := srv.resolveSharedDirPath(ctx, updated, "artifacts")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(tmpHome, config.GlobalDir), res.LocalAnchorBase)
+	assert.True(t, strings.HasPrefix(res.LocalRelPath, config.ProjectConfigsDir+"/"))
+
+	base := fmt.Sprintf("/api/v1/projects/%s/shared-dirs/artifacts", project.ID)
+	rec := doRequest(t, srv, http.MethodPut, base+"/files/hello.txt",
+		ProjectWorkspaceWriteRequest{Content: "through-symlink-global"})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	// Confirm write landed under realGlobal.
+	configRoot, ok := confinedProjectConfigRoot(updated.Slug, updated.ID)
+	require.True(t, ok)
+	realLeaf := filepath.Join(realGlobal, config.ProjectConfigsDir, filepath.Base(configRoot), config.SharedDirsSubdir, "artifacts")
+	got, err := os.ReadFile(filepath.Join(realLeaf, "hello.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "through-symlink-global", string(got))
+
+	rec = doRequest(t, srv, http.MethodGet, base+"/files/hello.txt", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	assert.Equal(t, "through-symlink-global", rec.Body.String())
+
+	rec = doRequest(t, srv, http.MethodDelete, base, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, "body: %s", rec.Body.String())
+	_, err = os.Stat(realLeaf)
+	assert.True(t, os.IsNotExist(err), "shared dir leaf should be removed through symlinked global dir")
+
+	// 2. Positive scratchpad staging, agent read open, and retention sweep.
+	if _, declErr := projectfs.DeclaredSharedDir(updated.SharedDirs, attachmentSharedDirName, ""); declErr != nil {
+		addSharedDirToProject(t, srv, project.ID, attachmentSharedDirName)
+		updated, err = s.GetProject(ctx, project.ID)
+		require.NoError(t, err)
+	}
+	realScratchpad := filepath.Join(realGlobal, config.ProjectConfigsDir, filepath.Base(configRoot), config.SharedDirsSubdir, attachmentSharedDirName)
+	require.NoError(t, os.MkdirAll(realScratchpad, 0o755))
+
+	sp := srv.resolveProjectScratchpad(ctx, updated)
+	require.NotNil(t, sp, "scratchpad must resolve when ~/.scion is a symlink")
+	st := srv.resolveAttachmentStaging(ctx, updated.ID)
+	require.NotNil(t, st)
+
+	agentPath, err := st.stageFrom(func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("STAGED-OK")), nil
+	}, "att-ok", "note.txt")
+	require.NoError(t, err)
+	assert.Contains(t, agentPath, "note.txt")
+
+	root, err := sp.openRoot(false)
+	require.NoError(t, err)
+	_ = root.Close()
+
+	_, err = sweepProjectionsForResolution(sp.resolution, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+
+	// 3. Negative: a symlink below ~/.scion (shared-dirs -> canary) is still refused.
+	canary := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(canary, attachmentSharedDirName), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(canary, attachmentSharedDirName, "canary.txt"), []byte("CANARY"), 0o644))
+
+	realSharedDirs := filepath.Join(realGlobal, config.ProjectConfigsDir, filepath.Base(configRoot), config.SharedDirsSubdir)
+	require.NoError(t, os.RemoveAll(realSharedDirs))
+	require.NoError(t, os.Symlink(canary, realSharedDirs))
+
+	_, err = sp.openRoot(false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, scionfs.ErrSymlink)
+
+	canaryBytes, err := os.ReadFile(filepath.Join(canary, attachmentSharedDirName, "canary.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "CANARY", string(canaryBytes))
+}

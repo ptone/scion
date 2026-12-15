@@ -22,7 +22,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
-	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -223,12 +222,13 @@ func (s *Server) createSharedDirLeaf(ctx context.Context, project *store.Project
 		return
 	}
 	if !resolution.onSharedBackend() {
-		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
+		base, rel, anchorErr := resolution.localAnchor()
+		if anchorErr != nil {
 			s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; missing local anchor",
 				"project_id", project.ID, "shared_dir", sd.Name)
 			return
 		}
-		dir, createErr := scionfs.OpenCreate(resolution.LocalAnchorBase, resolution.LocalRelPath, 0o755, scionfs.Options{})
+		dir, createErr := ensureAnchoredLocalSharedDir(base, rel)
 		if createErr != nil {
 			s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; it is created on first use",
 				"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(createErr))
@@ -376,12 +376,13 @@ func (s *Server) handleProjectSharedDirByName(w http.ResponseWriter, r *http.Req
 				"project_id", projectID, "name", name, "host_base", hostBase, "error", removeErr)
 		}
 	default:
-		if resolution.LocalAnchorBase == "" || resolution.LocalRelPath == "" {
+		base, rel, anchorErr := resolution.localAnchor()
+		if anchorErr != nil {
 			slog.WarnContext(ctx, "resolved shared directory path has no local anchor, skipping removal",
 				"project_id", projectID, "name", name)
 			break
 		}
-		if removeErr := removeAnchoredLocalSharedDir(resolution.LocalAnchorBase, resolution.LocalRelPath); removeErr != nil {
+		if removeErr := removeAnchoredLocalSharedDir(base, rel); removeErr != nil {
 			slog.WarnContext(ctx, "failed to remove shared directory host path",
 				"project_id", projectID, "name", name, "error", removeErr)
 		}
