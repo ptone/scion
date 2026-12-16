@@ -236,6 +236,10 @@ type Store interface {
 	// Ping checks connectivity to the underlying database.
 	Ping(ctx context.Context) error
 
+	// DO NOT MERGE: R2 negative — dummy method added without regenerating
+	// pkg/hub/internal/dryrun/readonly_store_gen.go to prove the CI drift gate fails.
+	R2NegativeDriftProbe(ctx context.Context) error
+
 	// Migrate applies any pending database migrations.
 	Migrate(ctx context.Context) error
 
