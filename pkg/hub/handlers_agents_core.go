@@ -5924,6 +5924,23 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		}
 	}
 
+	// MCP server, service, and telemetry writes (including setting, echoing, or
+	// clearing with {} / [] / null) require agent.attach and env-view access in
+	// addition to agent.update, matching config.env (#5599) and config.image
+	// (#3402). Checked before any optimistic-lock, phase, or state mutation so
+	// a caller without attach is refused and nothing changes.
+	if updates.Config != nil && (len(updates.Config.MCPServers) > 0 || presentConfigKeys["mcp_servers"] ||
+		len(updates.Config.Services) > 0 || presentConfigKeys["services"] ||
+		updates.Config.Telemetry != nil || presentConfigKeys["telemetry"]) {
+		if !s.authorize(w, r, agentResource(agent), ActionAttach) {
+			return
+		}
+		if !canViewAgentEnv(ctx, s, agent) {
+			writeForbidden(w, "Forbidden: agent.attach is required to edit this config field")
+			return
+		}
+	}
+
 	// Check version for optimistic locking
 	if updates.StateVersion != 0 && updates.StateVersion != agent.StateVersion {
 		Conflict(w, "Version conflict - resource was modified")

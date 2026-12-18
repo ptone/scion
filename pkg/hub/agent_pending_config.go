@@ -682,6 +682,9 @@ type pendingFoldPlan struct {
 	// envCanView is the env saver's current env-view decision: whether the
 	// fold applies env removals.
 	envCanView bool
+	// attachConfigCanApply is true when a kept attach-gated config key
+	// (mcp_servers, services, telemetry) passed its attach + env-view re-check.
+	attachConfigCanApply bool
 	// sup is the broker start support the plan was made with; the fold
 	// applies the kept keys with it.
 	sup brokerStartSupport
@@ -788,6 +791,25 @@ func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup b
 				return plan, err
 			}
 		}
+		// Mirror live PATCH's ActionAttach and env-view requirements for
+		// config.mcp_servers, config.services, and config.telemetry edits
+		// (including setting, echoing, or clearing).
+		if d.out == saverApply && (k == agentConfigKeyPrefix+"mcp_servers" || k == agentConfigKeyPrefix+"services" || k == agentConfigKeyPrefix+"telemetry") && p.present[strings.TrimPrefix(k, agentConfigKeyPrefix)] {
+			if err := s.pendingSaverCheckAttach(ctx, stored, &d, "agent.attach denied for "+k); err != nil {
+				return plan, err
+			}
+			if d.out == saverApply {
+				allowed, indeterminate := s.crossAgentEnvViewAllowed(ctx, d.identity, stored)
+				if indeterminate {
+					return plan, errPendingReauthIndeterminate
+				}
+				if !allowed {
+					d.out, d.reason = saverUnauthorized, "agent.attach denied for "+k
+				} else {
+					plan.attachConfigCanApply = true
+				}
+			}
+		}
 		switch d.out {
 		case saverApply:
 			continue
@@ -838,7 +860,7 @@ func (s *Server) foldPendingConfig(ctx context.Context, agent *store.Agent, plan
 	p := full.subset(plan.keep)
 	if !p.empty() {
 		// The plan's support is known, so the apply cannot fail.
-		_, _ = s.applyAgentConfigPatch(ctx, agent, p, plan.envCanView, knownBrokerSupport(plan.sup))
+		_, _ = s.applyAgentConfigPatch(ctx, agent, p, plan.envCanView || plan.attachConfigCanApply, knownBrokerSupport(plan.sup))
 		for _, f := range configPatchKeys(p.raw) {
 			folded = append(folded, f.Key)
 			delete(rest.Config, strings.TrimPrefix(f.Key, agentConfigKeyPrefix))
