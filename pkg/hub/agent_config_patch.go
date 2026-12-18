@@ -286,6 +286,24 @@ func (s *Server) validateAgentConfigPatch(ctx context.Context, w http.ResponseWr
 			})
 			return false
 		}
+		if len(cfg.MCPServers) > 0 {
+			if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+					"field":  "mcp_servers",
+					"fields": map[string]interface{}{"mcp_servers": err.Error()},
+				})
+				return false
+			}
+		}
+		if len(cfg.Services) > 0 {
+			if err := api.ValidateServices(cfg.Services); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+					"field":  "services",
+					"fields": map[string]interface{}{"services": err.Error()},
+				})
+				return false
+			}
+		}
 	}
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	if issues := validateConfigAgainstHarnessCapabilities(cfg, harnessCaps); len(issues) > 0 {
@@ -626,9 +644,28 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// response's Env redaction uses (ResponseView). A caller who fails
 	// it never saw the live Env to begin with -- see recordExplicitEdits'
 	// env-removal gate. It also gates the env removals below
-	// (removedConfigEntries, nextClearedFields).
+	// (removedConfigEntries, nextClearedFields) and preserves stored
+	// mcp_servers, services, and telemetry when !canAttachEnv.
+	present := p.present
+	raw := p.raw
+	if !canAttachEnv && (present["mcp_servers"] || present["services"] || present["telemetry"]) {
+		present = maps.Clone(p.present)
+		delete(present, "mcp_servers")
+		delete(present, "services")
+		delete(present, "telemetry")
+		if len(p.raw) > 0 {
+			raw = make(map[string]json.RawMessage, len(p.raw))
+			for k, v := range p.raw {
+				switch strings.ToLower(k) {
+				case "mcp_servers", "services", "telemetry":
+					continue
+				}
+				raw[k] = v
+			}
+		}
+	}
 	if agent.AppliedConfig.CreateInputs != nil {
-		recordExplicitEdits(agent.AppliedConfig.CreateInputs, &old, cfg, p.present, ep,
+		recordExplicitEdits(agent.AppliedConfig.CreateInputs, &old, cfg, present, ep,
 			dispatchImageRegistry(s.GetDispatcher(), agent), canAttachEnv, aliasDelta.thinkingLevelBecomesExplicit)
 	}
 
@@ -681,7 +718,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		inlineEP = withoutHostedEnvEchoes(ep, old.Env, old.InlineConfig)
 	}
 	effectiveCfg := withMergedEnv(cfg, old.InlineConfig, inlineEP)
-	merged := mergePresentInlineFields(old.InlineConfig, effectiveCfg, p.present)
+	merged := mergePresentInlineFields(old.InlineConfig, effectiveCfg, present)
 	agent.AppliedConfig.InlineConfig = merged
 	// provision, cleared and removed are computed once and drive both
 	// the reincarnation warnings and the disposition, so a key warned
@@ -696,14 +733,14 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		// every changed key applies directly without waiting for a
 		// reincarnation or needing start-time re-render/clear hints
 		// (ptone/scion#7546).
-		res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, nil, nil, nil)
+		res.applied, res.heldForReincarnate = configEditDisposition(raw, effectiveCfg, storedInline, nil, nil, nil)
 	} else {
-		provision, cleared := reincarnateOnlyConfigEdits(p.raw, effectiveCfg, storedInline)
-		removed := removedConfigEntries(old.InlineConfig, effectiveCfg, p.present, canAttachEnv)
+		provision, cleared := reincarnateOnlyConfigEdits(raw, effectiveCfg, storedInline)
+		removed := removedConfigEntries(old.InlineConfig, effectiveCfg, present, canAttachEnv)
 		// The broker's start-time merge keeps a previous value the inline
 		// config leaves empty; the cleared paths it sends with each start
 		// let the broker remove them (ptone/scion#3906).
-		merged.ClearedFields = nextClearedFields(old.InlineConfig, effectiveCfg, p.raw, cleared, canAttachEnv)
+		merged.ClearedFields = nextClearedFields(old.InlineConfig, effectiveCfg, raw, cleared, canAttachEnv)
 		// The provision-rendered keys changed since creation, which a
 		// broker with changedFields re-renders at start; for such a broker
 		// they take effect at the next start, not at the next
@@ -713,8 +750,8 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		// as a resources.<sub-field> clear (ptone/scion#5676); it counts as a
 		// clear of config.resources, which a broker with
 		// clearedResourceSubfields applies at the next start.
-		resDropped := droppedResourceSubPaths(old.InlineConfig, effectiveCfg, p.present)
-		cleared = withDroppedResourcesSubField(cleared, old.InlineConfig, effectiveCfg, p.present)
+		resDropped := droppedResourceSubPaths(old.InlineConfig, effectiveCfg, present)
+		cleared = withDroppedResourcesSubField(cleared, old.InlineConfig, effectiveCfg, present)
 		// A broker with clearedFields applies the clears recorded above at
 		// the next start (ptone/scion#4890), so only the rest are held.
 		// What is reported applied follows what was recorded above. With
@@ -727,11 +764,11 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 			}
 		}
 		provision = sup.heldProvisionEdits(provision, old.InlineConfig, effectiveCfg, merged.ClearedFields)
-		cleared = sup.heldClearEdits(cleared, merged.ClearedFields, droppedEnvKeys(old.InlineConfig, effectiveCfg, p.present), resDropped)
+		cleared = sup.heldClearEdits(cleared, merged.ClearedFields, droppedEnvKeys(old.InlineConfig, effectiveCfg, present), resDropped)
 		removed = sup.heldRemovals(removed, merged.ClearedFields)
 		res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
 		res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
-		res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
+		res.applied, res.heldForReincarnate = configEditDisposition(raw, effectiveCfg, storedInline, provision, cleared, removed)
 	}
 	// A model PATCH between aliases that share a base model ID (e.g.
 	// antigravity xl -> large) changes ModelSize / ModelThinkingLevel even
