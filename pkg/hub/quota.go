@@ -666,18 +666,18 @@ func (qs *QuotaService) resolveEffectiveLimitWithSource(ctx context.Context, lim
 		}
 	}
 
-	// 2. Collect group bindings via user's group memberships.
-	groupMemberships, err := qs.store.GetUserGroups(ctx, subjectID)
+	// 2. Collect group bindings via user's effective (direct and nested) group memberships.
+	groupIDs, err := qs.store.GetEffectiveGroups(ctx, subjectID)
 	if err != nil {
 		// Not all store implementations may have groups; log and continue.
-		qs.logger.Debug("failed to get user groups for quota resolution",
+		qs.logger.Debug("failed to get effective groups for quota resolution",
 			"subject_id", subjectID, "error", err)
 	} else {
-		for _, gm := range groupMemberships {
-			groupBindings, err := qs.store.ListEntitlementBindingsForSubject(ctx, store.EntitlementSubjectGroup, gm.GroupID)
+		for _, groupID := range groupIDs {
+			groupBindings, err := qs.store.ListEntitlementBindingsForSubject(ctx, store.EntitlementSubjectGroup, groupID)
 			if err != nil {
 				qs.logger.Debug("failed to list group bindings",
-					"group_id", gm.GroupID, "error", err)
+					"group_id", groupID, "error", err)
 				continue
 			}
 			for _, b := range groupBindings {
@@ -735,10 +735,11 @@ func (qs *QuotaService) resolveEffectiveLimitWithSource(ctx context.Context, lim
 // ResolveEffectiveTokenLimit resolves the effective raw-token cap and breach
 // action for (limitDefID, subjectID, scopeType, scopeID) using the same
 // most-generous binding merge rule as ResolveEffectiveLimit:
-//   - If subjectID is non-empty, user bindings and direct group bindings are
-//     collected alongside system_default bindings; if subjectID is empty (e.g.
-//     project-pooled llm_tokens_per_project_* / llm_cost_usd_per_project_* limits), only system_default
-//     bindings are collected.
+//   - If subjectID is non-empty, user bindings and effective (direct and
+//     nested) group bindings are collected alongside system_default bindings;
+//     if subjectID is empty (e.g. project-pooled llm_tokens_per_project_* /
+//     llm_cost_usd_per_project_* limits), only system_default bindings are
+//     collected.
 //   - If no matching binding exists, falls back to LimitDefinition.DefaultValue
 //     with action = pause_new (0 or negative means unlimited).
 //   - If ANY matching binding has Value <= 0, the effective limit is unlimited
@@ -843,25 +844,25 @@ func (c *tokenLimitEvalCache) loadSubjectBindings(ctx context.Context, subjectID
 	combined := make([]*store.EntitlementBinding, 0, len(userBindings))
 	combined = append(combined, userBindings...)
 
-	groupMemberships, err := c.qs.store.GetUserGroups(ctx, subjectID)
+	groupIDs, err := c.qs.store.GetEffectiveGroups(ctx, subjectID)
 	if err != nil {
 		if c.strict && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrInvalidInput) {
-			return nil, fmt.Errorf("get user groups: %w", err)
+			return nil, fmt.Errorf("get effective groups: %w", err)
 		}
 		if c.qs.logger != nil {
-			c.qs.logger.Debug("failed to get user groups for token budget resolution",
+			c.qs.logger.Debug("failed to get effective groups for token budget resolution",
 				"subject_id", subjectID, "error", err)
 		}
 	} else {
-		for _, gm := range groupMemberships {
-			groupBindings, err := c.qs.store.ListEntitlementBindingsForSubject(ctx, store.EntitlementSubjectGroup, gm.GroupID)
+		for _, groupID := range groupIDs {
+			groupBindings, err := c.qs.store.ListEntitlementBindingsForSubject(ctx, store.EntitlementSubjectGroup, groupID)
 			if err != nil {
 				if c.strict {
-					return nil, fmt.Errorf("list group bindings for %s: %w", gm.GroupID, err)
+					return nil, fmt.Errorf("list group bindings for %s: %w", groupID, err)
 				}
 				if c.qs.logger != nil {
 					c.qs.logger.Debug("failed to list group bindings for token budget resolution",
-						"group_id", gm.GroupID, "error", err)
+						"group_id", groupID, "error", err)
 				}
 				continue
 			}
