@@ -1906,12 +1906,14 @@ const (
 
 // AgentStatusUpdate contains fields for status-only updates.
 type AgentStatusUpdate struct {
-	Phase           string            `json:"phase,omitempty"`
-	Activity        string            `json:"activity,omitempty"`
-	ToolName        string            `json:"toolName,omitempty"`
-	Message         string            `json:"message,omitempty"`
-	ConnectionState string            `json:"connectionState,omitempty"`
-	ContainerStatus string            `json:"containerStatus,omitempty"`
+	Phase           string `json:"phase,omitempty"`
+	Activity        string `json:"activity,omitempty"`
+	ToolName        string `json:"toolName,omitempty"`
+	Message         string `json:"message,omitempty"`
+	ConnectionState string `json:"connectionState,omitempty"`
+	// ContainerStatus is broker/hub-owned state reported via runtime broker
+	// heartbeats rather than the agent status endpoint — json:"-".
+	ContainerStatus string            `json:"-"`
 	RuntimeState    string            `json:"runtimeState,omitempty"`
 	TaskSummary     string            `json:"taskSummary,omitempty"`
 	Heartbeat       bool              `json:"heartbeat,omitempty"`

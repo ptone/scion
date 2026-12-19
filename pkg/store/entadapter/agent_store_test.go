@@ -2261,7 +2261,7 @@ func TestUpdateAgentStatus_ContainerStatusIfAndRuntimeStateIf(t *testing.T) {
 		"RuntimeStateIf": "container:0",
 		"runtime_state_if": "container:0"
 	}`), &decoded))
-	assert.Equal(t, "running", decoded.ContainerStatus)
+	assert.Empty(t, decoded.ContainerStatus, "ContainerStatus must not be settable via JSON")
 	assert.Equal(t, "container:1", decoded.RuntimeState)
 	assert.Nil(t, decoded.ContainerStatusIf, "ContainerStatusIf must not be settable via JSON")
 	assert.Nil(t, decoded.RuntimeStateIf, "RuntimeStateIf must not be settable via JSON")

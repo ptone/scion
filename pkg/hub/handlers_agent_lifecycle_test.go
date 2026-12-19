@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -385,7 +386,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 			"sshHostKey": "ssh-ed25519 AAAA"
 		}`))
 		require.NoError(t, readJSON(req, &body))
-		assert.Equal(t, "running", body.ContainerStatus)
+		assert.Empty(t, body.ContainerStatus, "ContainerStatus must not decode from status request JSON")
 		assert.Equal(t, "container:1", body.RuntimeState)
 		assert.Equal(t, "ssh-ed25519 AAAA", body.SSHHostKey)
 		assert.Nil(t, body.ContainerStatusIf, "ContainerStatusIf must not decode from status request JSON")
@@ -483,7 +484,7 @@ func TestAgentStatusUpdate_ReincarnationStartedAfterRead(t *testing.T) {
 	fault.Arm()
 
 	rec := postAgentStatusAsAgent(t, srv, agent,
-		`{"phase":"error","activity":"crashed","message":"boom","exitCode":1,"exitReason":"crashed","containerStatus":"Exited (1)"}`)
+		`{"phase":"error","activity":"crashed","message":"boom","exitCode":1,"exitReason":"crashed","taskSummary":"still working","containerStatus":"Exited (1)"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.True(t, wrapped.done, "the store wrapper must have run")
 
@@ -495,7 +496,8 @@ func TestAgentStatusUpdate_ReincarnationStartedAfterRead(t *testing.T) {
 	assert.Empty(t, after.Message)
 	assert.Nil(t, after.ExitCode)
 	assert.Empty(t, after.ExitReason)
-	assert.Equal(t, "Exited (1)", after.ContainerStatus, "the unguarded field must be written")
+	assert.Equal(t, "still working", after.TaskSummary, "the unguarded field must be written")
+	assert.Empty(t, after.ContainerStatus, "broker-owned containerStatus must be ignored")
 }
 
 func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
@@ -728,4 +730,191 @@ func TestGuardAgentPhaseTransition_SuspendedDropsGenericShutdownMessage(t *testi
 	}
 	guardAgentPhaseTransition(suspended, &su)
 	assert.Equal(t, "custom note", su.Message)
+}
+
+// TestAgentStatusUpdate_IgnoresContainerStatus verifies that
+// POST /api/v1/agents/{id}/status (and its project-scoped alias) ignores
+// caller-supplied containerStatus on stopped, delete-held, and soft-deleted
+// rows. containerStatus is broker/hub-owned state reported via broker
+// heartbeats rather than the agent status endpoint.
+func TestAgentStatusUpdate_IgnoresContainerStatus(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stopped_agent", func(t *testing.T) {
+		srv, s := testServer(t)
+		broker, project := newQuotaTestBrokerAndProject(t, s, "cs-stopped")
+		ag := &store.Agent{
+			ID:              tid("agent-cs-stopped"),
+			Slug:            "cs-stopped",
+			Name:            "cs-stopped",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseStopped),
+			RunIntent:       store.RunIntentStopped,
+			ContainerStatus: "exited",
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+		_, err := s.SetRunIntent(ctx, ag.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+
+		// Agent-token caller on /api/v1/agents/{id}/status.
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"containerStatus":"stop_queued"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "exited", got.ContainerStatus, "agent status POST must ignore containerStatus")
+
+		// User caller on /api/v1/agents/{id}/status.
+		recUser := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/status",
+			map[string]any{"containerStatus": "running"})
+		require.Equal(t, http.StatusOK, recUser.Code, recUser.Body.String())
+
+		got, err = s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "exited", got.ContainerStatus, "user status POST must ignore containerStatus")
+
+		// User caller on project-scoped /api/v1/projects/{projectId}/agents/{id}/status.
+		recProj := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents/"+ag.ID+"/status",
+			map[string]any{"containerStatus": "stop_queued"})
+		require.Equal(t, http.StatusOK, recProj.Code, recProj.Body.String())
+
+		got, err = s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "exited", got.ContainerStatus, "project-scoped status POST must ignore containerStatus")
+	})
+
+	t.Run("delete_held_agent", func(t *testing.T) {
+		srv, s := testServer(t)
+		broker, project := newQuotaTestBrokerAndProject(t, s, "cs-deleting")
+		ag := &store.Agent{
+			ID:              tid("agent-cs-deleting"),
+			Slug:            "cs-deleting",
+			Name:            "cs-deleting",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseStopped),
+			RunIntent:       store.RunIntentStopped,
+			ContainerStatus: "exited",
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+		_, err := s.SetRunIntent(ctx, ag.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+		seedAgentDeletion(t, s, ag.ID, deleteSeed{state: store.DeletionStateDeleting, leaseIn: time.Hour})
+
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"containerStatus":"stop_queued"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "exited", got.ContainerStatus, "delete-held row must ignore caller-supplied containerStatus")
+	})
+
+	t.Run("soft_deleted_agent", func(t *testing.T) {
+		srv, s := testServer(t)
+		broker, project := newQuotaTestBrokerAndProject(t, s, "cs-softdel")
+		ag := &store.Agent{
+			ID:              tid("agent-cs-softdel"),
+			Slug:            "cs-softdel",
+			Name:            "cs-softdel",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseStopped),
+			RunIntent:       store.RunIntentStopped,
+			ContainerStatus: "exited",
+			DeletedAt:       time.Now().UTC().Truncate(time.Microsecond),
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/status",
+			map[string]any{"containerStatus": "running"})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "exited", got.ContainerStatus, "soft-deleted row must ignore caller-supplied containerStatus")
+	})
+}
+
+// TestAgentStatusUpdate_StopQueuedDoesNotBackfillReservations verifies that
+// sending {"containerStatus":"stop_queued"} to POST /api/v1/agents/{id}/status
+// on a stopped agent does not cause quota reconciliation to backfill broker or
+// project reservations or allow /start to exceed configured caps.
+func TestAgentStatusUpdate_StopQueuedDoesNotBackfillReservations(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	disp := &quotaLifecycleDispatcher{}
+	srv.SetDispatcher(disp)
+	setBrokerAgentCeiling(t, s, 1)
+	setProjectAgentCeiling(t, s, 1)
+
+	broker, project := newQuotaTestBrokerAndProject(t, s, "cs-cap")
+
+	// Occupant fills both the broker and project caps.
+	occupant := &store.Agent{
+		ID:              tid("agent-cs-occupant"),
+		Slug:            "cs-occupant",
+		Name:            "cs-occupant",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           string(state.PhaseRunning),
+		RunIntent:       store.RunIntentRunning,
+	}
+	require.NoError(t, s.CreateAgent(ctx, occupant))
+	reserveBrokerSlot(t, s, broker, occupant.ID)
+	projDef, err := s.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
+	require.NoError(t, err)
+	_, err = s.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: projDef.ID,
+		SubjectID:         project.ID,
+		ScopeType:         store.QuotaScopeProject,
+		ScopeID:           project.ID,
+		ResourceID:        occupant.ID,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+
+	// Stopped agent holds no reservations.
+	stopped := &store.Agent{
+		ID:              tid("agent-cs-stopped-cap"),
+		Slug:            "cs-stopped-cap",
+		Name:            "cs-stopped-cap",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           string(state.PhaseStopped),
+		RunIntent:       store.RunIntentStopped,
+	}
+	require.NoError(t, s.CreateAgent(ctx, stopped))
+	_, err = s.SetRunIntent(ctx, stopped.ID, store.RunIntentStopped)
+	require.NoError(t, err)
+
+	// Baseline: starting the stopped agent at cap is rejected.
+	recBase := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+stopped.ID+"/start", nil)
+	require.Equal(t, http.StatusTooManyRequests, recBase.Code, recBase.Body.String())
+
+	// Ensure stopped run intent is persisted before the status POST and reconcile.
+	_, err = s.SetRunIntent(ctx, stopped.ID, store.RunIntentStopped)
+	require.NoError(t, err)
+
+	// Posting containerStatus="stop_queued" via the status API must be ignored.
+	recStatus := postAgentStatusAsAgent(t, srv, stopped, `{"containerStatus":"stop_queued"}`)
+	require.Equal(t, http.StatusOK, recStatus.Code, recStatus.Body.String())
+
+	srv.ReconcileStaleBrokerQuotaReservations(ctx)
+	srv.ReconcileStaleProjectQuotaReservations(ctx)
+
+	got, err := s.GetAgent(ctx, stopped.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RunIntentStopped, got.RunIntent)
+	assert.Empty(t, got.ContainerStatus, "caller-supplied containerStatus must not be persisted")
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, stopped.ID),
+		"reconciler must not backfill a broker reservation for stopped agent")
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, stopped.ID),
+		"reconciler must not backfill a project reservation for stopped agent")
+	assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID))
+
+	// Subsequent /start must still be rejected at cap without dispatching.
+	recAfter := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+stopped.ID+"/start", nil)
+	assert.Equal(t, http.StatusTooManyRequests, recAfter.Code, recAfter.Body.String())
+	assert.EqualValues(t, 0, disp.startCount.Load(), "start at cap must not dispatch to broker")
 }
