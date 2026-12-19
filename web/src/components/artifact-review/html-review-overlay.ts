@@ -145,6 +145,8 @@ export interface ComputeHTMLOverlayInput {
   hoveredThreadId: string | null;
   hoveredPendingId: string | null;
   showFeedback: boolean;
+  /** When true, restricts visible target labels to verified scion-review.json labels and file names only. */
+  appVersion?: boolean | undefined;
 }
 
 function pathKey(path: readonly number[]): string {
@@ -235,7 +237,8 @@ function resolveAnchorTarget(
   tagMap: ReadonlyMap<string, HTMLHighlightRect>,
   ambiguousSet: ReadonlySet<string>,
   blockByPath: ReadonlyMap<string, HTMLVisibleLayoutBlock>,
-  blocksByTag: ReadonlyMap<string, HTMLVisibleLayoutBlock[]>
+  blocksByTag: ReadonlyMap<string, HTMLVisibleLayoutBlock[]>,
+  appVersion = false
 ): ResolvedTarget | null {
   const tag = effectiveTag?.trim() || '';
 
@@ -275,7 +278,9 @@ function resolveAnchorTarget(
         kind: 'text',
         rects,
         anchorRect: rects[0],
-        targetLabel: cleanFrameDisplayText(anchor.label || validTagLabel || 'Selected text', 80),
+        targetLabel: appVersion
+          ? cleanFrameDisplayText(validTagLabel || currentFile, 80)
+          : cleanFrameDisplayText(anchor.label || validTagLabel || 'Selected text', 80),
       };
     }
 
@@ -303,7 +308,9 @@ function resolveAnchorTarget(
         kind: 'text',
         rects,
         anchorRect: rects[0],
-        targetLabel: cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
+        targetLabel: appVersion
+          ? cleanFrameDisplayText(validTagLabel || currentFile, 80)
+          : cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
       };
     }
     // Quote changed or ambiguous inside tag: attach bubble to the tagged element without
@@ -313,7 +320,9 @@ function resolveAnchorTarget(
       kind: 'tagged',
       rects: [validTagRect],
       anchorRect: validTagRect,
-      targetLabel: cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
+      targetLabel: appVersion
+        ? cleanFrameDisplayText(validTagLabel || currentFile, 80)
+        : cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
       quoteChanged: true,
     };
   }
@@ -326,7 +335,9 @@ function resolveAnchorTarget(
         kind: 'tagged',
         rects: [validTagRect],
         anchorRect: validTagRect,
-        targetLabel: cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
+        targetLabel: appVersion
+          ? cleanFrameDisplayText(validTagLabel || currentFile, 80)
+          : cleanFrameDisplayText(anchor.label || validTagLabel || tag, 80),
       };
     }
     // Untagged element: local to its original version only.
@@ -341,7 +352,9 @@ function resolveAnchorTarget(
       kind: 'untagged',
       rects: [block.rect],
       anchorRect: block.rect,
-      targetLabel: cleanFrameDisplayText(anchor.label || anchor.excerpt || 'Element', 80),
+      targetLabel: appVersion
+        ? cleanFrameDisplayText(currentFile, 80)
+        : cleanFrameDisplayText(anchor.label || anchor.excerpt || 'Element', 80),
     };
   }
 
@@ -396,6 +409,7 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
     hoveredThreadId,
     hoveredPendingId,
     showFeedback,
+    appVersion = false,
   } = input;
 
   if (
@@ -500,7 +514,8 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
       tagMap,
       ambiguousSet,
       blockByPath,
-      blocksByTag
+      blocksByTag,
+      appVersion
     );
     if (!resolved) continue;
     const group = ensureGroup(resolved);
@@ -560,7 +575,8 @@ export function computeHTMLOverlay(input: ComputeHTMLOverlayInput): HTMLOverlayM
       tagMap,
       ambiguousSet,
       blockByPath,
-      blocksByTag
+      blocksByTag,
+      appVersion
     );
     if (!resolved) continue;
     const group = ensureGroup(resolved);
