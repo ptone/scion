@@ -34,6 +34,10 @@ type UtteranceRequest struct {
 	UtteranceID string
 	RequestID   string
 	Transcript  string
+	// Evidence carries optional independent input-transcription evidence for
+	// deterministic fixtures (separate from Transcript, which remains the
+	// SimProvider routing key per design §6.2).
+	Evidence    *InputEvidence
 	AudioPCM16  []byte
 	AudioFormat AudioFormat
 	ActiveView  string
@@ -54,6 +58,10 @@ type ProviderToolCall struct {
 type ProviderPlan struct {
 	ToolCall    *ProviderToolCall
 	DirectReply string
+	// Evidence holds optional independent user-input transcription collected by
+	// the provider adapter for this turn (strictly separate from ToolCall args).
+	// Lives only in memory and is zeroed when the turn completes.
+	Evidence *InputEvidence
 }
 
 // SpokenResponse is the text and frame count a Provider produces after receiving
@@ -605,6 +613,7 @@ func (d *SimDispatcher) matchAgents(targetHint, projectHint string) []DirectoryA
 type SimProvider struct {
 	mu               sync.Mutex
 	routes           map[string]ProviderToolCall
+	routeEvidence    map[string]*InputEvidence
 	failSpeechForRef map[string]error
 	nextToolCallSeq  int
 	toolCallsCreated int
@@ -616,6 +625,7 @@ type SimProvider struct {
 func NewSimProvider() *SimProvider {
 	return &SimProvider{
 		routes:           make(map[string]ProviderToolCall),
+		routeEvidence:    make(map[string]*InputEvidence),
 		failSpeechForRef: make(map[string]error),
 		maxHistory:       DefaultMaxSimHistory,
 	}
@@ -642,6 +652,16 @@ func (p *SimProvider) RegisterUtteranceRoute(transcriptSubstr string, call Provi
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.routes[strings.ToLower(transcriptSubstr)] = call
+}
+
+// RegisterUtteranceRouteWithEvidence scripts a deterministic tool call and
+// independent input evidence for a transcript substring.
+func (p *SimProvider) RegisterUtteranceRouteWithEvidence(transcriptSubstr string, call ProviderToolCall, ev *InputEvidence) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := strings.ToLower(transcriptSubstr)
+	p.routes[key] = call
+	p.routeEvidence[key] = ev.Clone()
 }
 
 // FailSpeechFor configures SynthesizeSpeech to fail for a specific reference ID
@@ -685,12 +705,17 @@ func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (Pr
 			if call.Body == "" {
 				call.Body = req.Transcript
 			}
-			return ProviderPlan{ToolCall: &call}, nil
+			ev := req.Evidence.Clone()
+			if ev == nil {
+				ev = p.routeEvidence[k].Clone()
+			}
+			return ProviderPlan{ToolCall: &call, Evidence: ev}, nil
 		}
 	}
 
 	return ProviderPlan{
 		DirectReply: fmt.Sprintf("Understood: %s", req.Transcript),
+		Evidence:    req.Evidence.Clone(),
 	}, nil
 }
 
