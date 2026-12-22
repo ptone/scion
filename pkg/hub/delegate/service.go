@@ -490,14 +490,20 @@ func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal
 	if err != nil {
 		return nil, err
 	}
+	return resolveAmong(authorized, targetHint, projectHint), nil
+}
 
+// resolveAmong resolves hints against an already live-authorized agent list.
+// It is the single resolver shared by the send path and the read-only recall
+// path, so both resolve the same words to the same agents.
+func resolveAmong(authorized []AuthorizedAgent, targetHint, projectHint string) *TargetResolution {
 	tNorm := strings.ToLower(strings.TrimSpace(targetHint))
 	pNorm := strings.ToLower(strings.TrimSpace(projectHint))
 	if tNorm == "" {
 		return &TargetResolution{
 			Denied: true,
 			Reason: "no accessible agent matched request",
-		}, nil
+		}
 	}
 
 	var exact []AuthorizedAgent
@@ -528,18 +534,18 @@ func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal
 		return &TargetResolution{
 			Denied: true,
 			Reason: "no accessible agent matched request",
-		}, nil
+		}
 	case 1:
 		target := matches[0]
 		return &TargetResolution{
 			Target: &target,
-		}, nil
+		}
 	default:
 		return &TargetResolution{
 			Ambiguous:  true,
 			Candidates: matches,
 			Reason:     "multiple accessible agents matched; clarification required",
-		}, nil
+		}
 	}
 }
 

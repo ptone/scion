@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/gorilla/websocket"
 )
 
@@ -42,6 +43,12 @@ type fakeDeps struct {
 	checkOrigin func(r *http.Request) bool
 	admit       func(r *http.Request) AdmitResult
 	logger      *slog.Logger
+
+	// recallOn and readRecall script the recall seam. readRecall may be nil,
+	// in which case a read reports unavailable. recallReads counts reads.
+	recallOn    bool
+	readRecall  func(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
+	recallReads int
 }
 
 func newFakeDeps() *fakeDeps {
@@ -157,6 +164,29 @@ func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, _ string)
 
 func (d *fakeDeps) AckPendingReply(_ context.Context, _ AuthSnapshot, _, _, _ string) error {
 	return nil
+}
+
+func (d *fakeDeps) RecallEnabled() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.recallOn
+}
+
+func (d *fakeDeps) SetRecallEnabled(v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.recallOn = v
+}
+
+func (d *fakeDeps) ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error) {
+	d.mu.Lock()
+	d.recallReads++
+	fn := d.readRecall
+	d.mu.Unlock()
+	if fn == nil {
+		return recall.Facts{Status: recall.StatusUnavailable}, nil
+	}
+	return fn(ctx, snap, q)
 }
 
 // defaultTestOriginCheck mirrors hub.checkVoiceOrigin for unit tests inside pkg/hub/voice.
