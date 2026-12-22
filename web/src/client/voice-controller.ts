@@ -95,16 +95,19 @@ import type {
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
+  MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS,
   PENDING_ACTION_TIMEOUT_MS,
   createInitialVoiceDraftMachineState,
   reduceVoiceDraftState,
   selectActionCounters,
   type VoiceActionCounters,
+  type VoiceComposeLateStatus,
   type VoiceComposerMachineState,
   type VoiceComposerPhase,
   type VoiceDraftEffect,
   type VoiceDraftEvent,
   type VoiceDraftMachineState,
+  type VoiceUnconfirmedComposeSubmission,
 } from './voice-draft-reducer.js';
 import {
   buildVoiceFeed,
@@ -140,8 +143,14 @@ export type {
   VoiceStandaloneTurnItem,
 };
 
-export { PENDING_ACTION_TIMEOUT_MS };
-export type { VoiceActionCounters, VoiceComposerMachineState, VoiceComposerPhase };
+export { MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS, PENDING_ACTION_TIMEOUT_MS };
+export type {
+  VoiceActionCounters,
+  VoiceComposeLateStatus,
+  VoiceComposerMachineState,
+  VoiceComposerPhase,
+  VoiceUnconfirmedComposeSubmission,
+};
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -270,6 +279,8 @@ export interface VoiceControllerState {
   readonly drafts: readonly VoiceDraftRecord[];
   /** User-initiated blank composer state (never auto-opened by Hub events). */
   readonly composer: VoiceComposerMachineState;
+  /** Bounded table of unconfirmed blank-composer submissions tracked for late receipts. */
+  readonly unconfirmedComposeSubmissions: readonly VoiceUnconfirmedComposeSubmission[];
   /** Truthful status notice emitted after stopping wait on an in-flight compose. */
   readonly composerNotice: string | null;
   /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
@@ -607,6 +618,7 @@ export class VoiceController {
       draftGranted: this.wsClient.draftGranted,
       drafts: this.draftMachine.drafts,
       composer: this.draftMachine.composer,
+      unconfirmedComposeSubmissions: this.draftMachine.unconfirmedComposeSubmissions,
       composerNotice: this.draftMachine.composerNotice ?? null,
       actionCounters: this.getActionCounters(),
       error: this.error,
