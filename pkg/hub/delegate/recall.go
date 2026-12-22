@@ -17,6 +17,7 @@ package delegate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +97,11 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	for _, fr := range q.Requests {
 		var targets []AuthorizedAgent
 		if strings.TrimSpace(fr.TargetHint) == "" {
-			needsTarget = append(needsTarget, h.recentReplyCandidates(ctx, del, byID, since)...)
+			cands, err := h.recentReplyCandidates(ctx, del, byID, since)
+			if err != nil {
+				return recall.Facts{}, err
+			}
+			needsTarget = append(needsTarget, cands...)
 			continue
 		}
 		res := resolveAmong(authorized, fr.TargetHint, fr.ProjectHint)
@@ -116,7 +121,12 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 				continue
 			}
 			seenAgents[target.Agent.ID] = true
-			facts := h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+			facts, err := h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+			if err != nil {
+				// A failed lookup is not an empty result: the session reports
+				// the read as unavailable instead of a verified "nothing".
+				return recall.Facts{}, err
+			}
 			for _, f := range facts {
 				refSeq++
 				f.Ref = "f" + strconv.Itoa(refSeq)
@@ -143,11 +153,11 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 }
 
 // recallRepliesFor reads one authorized agent's replies in every state.
-func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDelegate, target AuthorizedAgent, lookupProjectSlug func(string) string, since, now time.Time, limit int) []recall.Fact {
+func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDelegate, target AuthorizedAgent, lookupProjectSlug func(string) string, since, now time.Time, limit int) ([]recall.Fact, error) {
 	st := h.deps.Store()
 	rows, err := st.ListDelegateRepliesForRecall(ctx, del.ID, target.Agent.ID, since, recallReplyScanLimit)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("recall: list replies: %w", err)
 	}
 	var facts []recall.Fact
 	for _, rep := range rows {
@@ -158,13 +168,19 @@ func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDele
 			continue
 		}
 		msg, mErr := st.GetMessage(ctx, rep.MessageID)
+		if mErr != nil && !errors.Is(mErr, store.ErrNotFound) {
+			return nil, fmt.Errorf("recall: read message: %w", mErr)
+		}
 		if mErr != nil || msg == nil || msg.ID != rep.MessageID {
 			continue
 		}
-		if rep.ConversationID != "" && msg.ConversationID != "" && msg.ConversationID != rep.ConversationID {
+		// Isolation fails closed: a message without project or conversation
+		// evidence is never shown. DeliverReply requires both, and the
+		// producer (agent message handler) always sets them.
+		if rep.ConversationID == "" || msg.ConversationID != rep.ConversationID {
 			continue
 		}
-		if msg.ProjectID != "" && msg.ProjectID != target.Agent.ProjectID {
+		if msg.ProjectID == "" || msg.ProjectID != target.Agent.ProjectID {
 			continue
 		}
 		text, truncated := recall.SanitizeQuoted(msg.Msg, recall.MaxQuotedTextBytes)
@@ -194,7 +210,7 @@ func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDele
 			AgentID:    target.Agent.ID,
 		})
 	}
-	return facts
+	return facts, nil
 }
 
 // heardState maps a durable reply row to what the user heard. A pending or
@@ -221,10 +237,10 @@ func heardState(rep store.DelegatePendingReply, now time.Time) recall.HeardState
 
 // recentReplyCandidates labels, newest first, the authorized agents the user
 // recently heard from, for an unscoped question. Labels only: no content.
-func (h *Handlers) recentReplyCandidates(ctx context.Context, del *store.PersonalDelegate, byID map[string]AuthorizedAgent, since time.Time) []recall.Candidate {
+func (h *Handlers) recentReplyCandidates(ctx context.Context, del *store.PersonalDelegate, byID map[string]AuthorizedAgent, since time.Time) ([]recall.Candidate, error) {
 	rows, err := h.deps.Store().ListDelegateRepliesForRecall(ctx, del.ID, "", since, recallCandidateScanLimit)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("recall: list candidates: %w", err)
 	}
 	seen := map[string]bool{}
 	var out []recall.Candidate
@@ -239,7 +255,7 @@ func (h *Handlers) recentReplyCandidates(ctx context.Context, del *store.Persona
 			break
 		}
 	}
-	return out
+	return out, nil
 }
 
 func capCandidates(c []recall.Candidate) []recall.Candidate {
