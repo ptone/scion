@@ -341,8 +341,12 @@ export class ScionVoiceDraftCard extends LitElement {
   }
 
   private isFocusInsideCard(): boolean {
-    const active = this.shadowRoot?.activeElement ?? null;
-    return active !== null;
+    try {
+      const active = this.shadowRoot?.activeElement ?? null;
+      return active !== null;
+    } catch {
+      return false;
+    }
   }
 
   private focusSelector(selector: string): void {
@@ -545,6 +549,11 @@ export class ScionVoiceDraftCard extends LitElement {
     this.emitAction('voice-draft-check-status');
   };
 
+  private readonly handleComposeClick = (): void => {
+    if (this.draft.state !== 'composer' || !this.draft.actions.includes('compose')) return;
+    this.emitAction('voice-draft-compose');
+  };
+
   private readonly handleDismissClick = (): void => {
     if (isTerminalState(this.draft.state)) return;
     this.emitAction('voice-draft-dismiss');
@@ -572,6 +581,7 @@ export class ScionVoiceDraftCard extends LitElement {
     const showCheckStatus =
       draft.state === 'delivery_unconfirmed' && draft.actions.includes('check_status');
     const checkStatusPending = this.hasPendingKind(draft, 'check_status');
+    const showCompose = isComposerOffer && draft.actions.includes('compose');
 
     return html`
       <div
@@ -592,7 +602,10 @@ export class ScionVoiceDraftCard extends LitElement {
         </div>
 
         ${isComposerOffer
-          ? html`<p class="draft-helper" data-draft-composer-offer-note>Nothing was sent.</p>`
+          ? html`<p class="draft-helper" data-draft-composer-offer-note>
+              Nothing was sent. Open the blank composer to choose an authorized recipient and write
+              your message.
+            </p>`
           : !hasSnapshot
             ? html`
                 <p class="draft-helper" data-draft-generic-notice>
@@ -666,6 +679,19 @@ export class ScionVoiceDraftCard extends LitElement {
                               Checking…`
                           : html`<sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
                               ${draft.statusNotice ? 'Check again' : 'Check status'}`}
+                      </button>
+                    `
+                  : nothing}
+                ${showCompose
+                  ? html`
+                      <button
+                        type="button"
+                        class="action-btn action-btn--primary"
+                        data-draft-compose
+                        @click=${this.handleComposeClick}
+                      >
+                        <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
+                        Compose message
                       </button>
                     `
                   : nothing}
