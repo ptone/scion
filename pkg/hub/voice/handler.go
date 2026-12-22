@@ -522,6 +522,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		func(sessionID string, snapBox *authSnapshotBox) (*voiceproto.Session, func(), error) {
 			return h.buildSession(connCtx, snap, snapBox, sessionID, recallNegotiated, voiceproto.SessionConfig{
 				SessionID:            sessionID,
+				UserID:               snap.UserID,
 				IdleTimeout:          h.cfg.IdleTimeout,
 				Clock:                h.cfg.Clock,
 				MaxTimelineEvents:    h.cfg.MaxTimelineEvents,
@@ -774,6 +775,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					return
 				}
 			case <-idleTicker.C:
+				if rec.Session.SweepExpiredDrafts() > 0 {
+					_ = flushOutbound(rec)
+				}
 				if outcome := rec.Session.CheckIdleTimeoutOutcome(); outcome.TimedOut {
 					closeReason := string(voiceproto.CloseCodeIdleTimeout)
 					diagReason := CloseReasonIdleTimeout
@@ -987,6 +991,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					continue
 				}
 				flushReplyAcks(rec)
+
+			case voiceproto.DraftActionMessage:
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
+				}
+				if !rec.Session.DraftNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "draft capability not negotiated", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				if err := rec.Session.HandleDraftAction(connCtx, m); err != nil {
+					_ = flushOutbound(rec)
+					if errors.Is(err, voiceproto.ErrDraftNotNegotiated) {
+						closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "draft capability not negotiated", websocket.CloseProtocolError, CloseReasonProtocolError)
+						return
+					}
+					continue
+				}
 
 			case voiceproto.ActivityUpdateMessage:
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)
