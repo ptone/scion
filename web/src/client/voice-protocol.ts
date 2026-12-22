@@ -404,8 +404,14 @@ export type DraftState =
 
 export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
 
-/** Subset of draft actions the client is permitted to emit (edit remains unemittable). */
-export type ClientDraftActionKind = 'send' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
+/** Subset of draft actions the client is permitted to emit. */
+export type ClientDraftActionKind =
+  | 'send'
+  | 'edit'
+  | 'cancel'
+  | 'check_status'
+  | 'dismiss'
+  | 'compose';
 
 export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
 
@@ -417,7 +423,9 @@ export type DraftActionRejectionCode =
   | 'expired'
   | 'already_sending'
   | 'already_terminal'
-  | 'not_allowed';
+  | 'not_allowed'
+  | 'invalid_body'
+  | 'rate_limited';
 
 export interface DraftLastAction {
   action_id: string;
@@ -1019,6 +1027,41 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         };
         return JSON.stringify(out);
       }
+      if (msg.action === 'edit') {
+        if (msg.agent_id !== undefined) {
+          throw new Error('draft.action edit must not carry agent_id');
+        }
+        if (
+          !msg.draft_id ||
+          typeof msg.revision !== 'number' ||
+          !Number.isInteger(msg.revision) ||
+          msg.revision < 1
+        ) {
+          throw new Error('Invalid draft.action parameters');
+        }
+        if (!msg.token) {
+          throw new Error('draft.action edit requires non-empty token');
+        }
+        const body = msg.body ?? '';
+        if (!body.trim()) {
+          throw new Error('draft.action edit requires non-empty body');
+        }
+        if (utf8ByteLength(body) > MAX_DRAFT_BODY_BYTES) {
+          throw new Error(`draft.action edit body exceeds ${MAX_DRAFT_BODY_BYTES} UTF-8 bytes`);
+        }
+        const out: DraftActionMessage = {
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'draft.action',
+          epoch: msg.epoch,
+          draft_id: trimId(msg.draft_id),
+          revision: msg.revision,
+          token: trimId(msg.token),
+          action_id: trimId(msg.action_id),
+          action: 'edit',
+          body,
+        };
+        return JSON.stringify(out);
+      }
       if (msg.agent_id !== undefined || msg.body !== undefined) {
         throw new Error(`draft.action ${msg.action} must not carry agent_id or body`);
       }
@@ -1110,6 +1153,7 @@ const VALID_DRAFT_ACTIONS = new Set<string>([
 
 const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>([
   'send',
+  'edit',
   'cancel',
   'check_status',
   'dismiss',
