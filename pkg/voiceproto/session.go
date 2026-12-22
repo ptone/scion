@@ -148,6 +148,8 @@ type ReplyDiagEvent struct {
 // SessionConfig configures a deterministic Hub Voice Session.
 type SessionConfig struct {
 	SessionID          string
+	UserID             string
+	ConversationID     string
 	CreditWindowFrames int
 	IdleTimeout        time.Duration
 	Clock              func() time.Time
@@ -174,13 +176,21 @@ type SessionConfig struct {
 	EvidenceObserver EvidenceObserver
 	// EnforcePreSendGround enables pre-send grounding enforcement inside
 	// Session.guardedSend for speech-origin sends (ptone/scion#12555, O2 staging).
-	// Production Hub wiring keeps this OFF in G3a until G3b (draft store + wire
-	// protocol) and G6 (web draft card + blank composer) land so no intermediate
-	// main build silently disables every Voice send.
+	// Production Hub wiring keeps this OFF in G3b until the web draft card +
+	// blank composer slice (G6) is merged and owner confirms the flip.
 	EnforcePreSendGround bool
-	// DraftSink receives grounded Draft verdicts from Session.guardedSend when
-	// EnforcePreSendGround is enabled (implemented by G3b; test double in G3a).
+	// DraftSink optionally overrides the built-in in-memory session draft store
+	// when receiving grounded Draft verdicts from Session.guardedSend.
 	DraftSink DraftSink
+	// DraftTTL overrides DefaultDraftTTL (120s) for server-authoritative draft
+	// expiry (useful for deterministic expiry tests).
+	DraftTTL time.Duration
+	// DraftAllowed optionally overrides whether the session grants the
+	// independent "draft" capability (nil defaults to true per O10).
+	DraftAllowed *bool
+	// RecallAllowed controls whether the session grants the independent
+	// "recall" capability when requested in session.hello.
+	RecallAllowed bool
 	// Directory optionally supplies the session's authorized agent directory
 	// for ground.Decide cross-project and prefix-collision checks.
 	Directory []DirectoryAgent
@@ -270,6 +280,8 @@ type stopPlaybackOptions struct {
 type Session struct {
 	mu                 sync.Mutex
 	sessionID          string
+	userID             string
+	conversationID     string
 	provider           Provider
 	dispatcher         Dispatcher
 	clock              func() time.Time
@@ -296,6 +308,12 @@ type Session struct {
 	autoTurns        bool
 	autoTurnsAllowed bool
 	offerStatusV1    bool
+	draftAllowed     bool
+	draftNegotiated  bool
+	recallAllowed    bool
+	recallNegotiated bool
+	draftTTL         time.Duration
+	drafts           *draftStore
 	runnerActive     bool
 	runnerEpoch      uint64
 	runnerToken      uint64
@@ -401,8 +419,18 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxUtteranceBytes = DefaultMaxUtteranceBytes
 	}
 	now := clk()
+	draftAllowed := true
+	if cfg.DraftAllowed != nil {
+		draftAllowed = *cfg.DraftAllowed
+	}
+	draftTTL := cfg.DraftTTL
+	if draftTTL <= 0 {
+		draftTTL = DefaultDraftTTL
+	}
 	return &Session{
 		sessionID:            sid,
+		userID:               cfg.UserID,
+		conversationID:       cfg.ConversationID,
 		provider:             provider,
 		dispatcher:           dispatcher,
 		clock:                clk,
@@ -418,6 +446,10 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		turnNotify:           make(chan struct{}, 1),
 		maxQueuedTurns:       cfg.MaxQueuedTurns,
 		maxQueuedBytes:       cfg.MaxQueuedTurnBytes,
+		draftAllowed:         draftAllowed,
+		recallAllowed:        cfg.RecallAllowed,
+		draftTTL:             draftTTL,
+		drafts:               newDraftStore(now),
 		evidenceObserver:     cfg.EvidenceObserver,
 		enforcePreSendGround: cfg.EnforcePreSendGround,
 		draftSink:            cfg.DraftSink,
@@ -633,6 +665,7 @@ func (s *Session) Close() {
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearActiveDraftsOnReconnectLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_closed")
 		s.activePlayback = nil
@@ -708,6 +741,7 @@ func (s *Session) Disconnect() {
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearActiveDraftsOnReconnectLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "transport_disconnect")
 		s.unackedPlayback = s.activePlayback
@@ -747,9 +781,12 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.talking = false
 
 	s.epoch++
+	s.clearActiveDraftsOnReconnectLocked()
 	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
 	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
 	s.diagV1 = hello.HasCapability(CapabilityDiagnosticsV1)
+	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
+	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -855,6 +892,8 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		ResumeFromSeq:      resumeFromSeq,
 		AutoTurns:          s.autoTurns,
 		OfferStatusV1:      s.offerStatusV1,
+		Draft:              s.draftNegotiated,
+		Recall:             s.recallNegotiated,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -1208,6 +1247,18 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			Err:                  err,
 			ElapsedSinceInputEnd: elapsed,
 			InputEndReason:       t.Reason,
+		}
+	}
+
+	// Speech withdrawal cancels any active draft even when the provider does
+	// not emit a tool call (design §4.4, O12 fail-safe direction).
+	if sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting && !sealedEv.Canceled && ground.IsWithdrawal(sealedEv.Text) {
+		if s.cancelActiveDraftWithdrawnLocked() {
+			if notify := s.onOutboundReady; notify != nil {
+				s.mu.Unlock()
+				notify()
+				s.mu.Lock()
+			}
 		}
 	}
 

@@ -63,6 +63,10 @@ const (
 	MaxIdentifierLen = 128
 	// MaxReasonLen bounds client-supplied close/cancel reason lengths.
 	MaxReasonLen = 512
+	// MaxDraftBodyBytes bounds user-edited or user-composed draft message bodies.
+	MaxDraftBodyBytes = 4096
+	// MaxDraftActions bounds the actions list in draft.update.
+	MaxDraftActions = 8
 )
 
 // MessageType identifies a v1 control envelope on the Voice Mode WebSocket.
@@ -75,6 +79,7 @@ const (
 	TypeInputEnd       MessageType = "input.end"
 	TypePlaybackAck    MessageType = "playback.ack"
 	TypeCardAction     MessageType = "card.action"
+	TypeDraftAction    MessageType = "draft.action"
 	TypeActivityUpdate MessageType = "activity.update"
 	TypeSessionCancel  MessageType = "session.cancel"
 
@@ -85,6 +90,7 @@ const (
 	TypeSessionReady  MessageType = "session.ready"
 	TypeToolResult    MessageType = "tool.result"
 	TypeReplyCard     MessageType = "reply.card"
+	TypeDraftUpdate   MessageType = "draft.update"
 	TypePlaybackStart MessageType = "playback.start"
 	TypePlaybackEnd   MessageType = "playback.end"
 	TypeCaptionUpdate MessageType = "caption.update"
@@ -646,6 +652,15 @@ const CapabilityOfferStatusV1 = "offer_status_v1"
 // speech_failed_reason) on Hub control envelopes.
 const CapabilityDiagnosticsV1 = "diag_v1"
 
+// CapabilityDraft is the independent session capability (O5) that negotiates
+// server-authoritative draft.update / draft.action envelopes and the
+// user-initiated blank composer path.
+const CapabilityDraft = "draft"
+
+// CapabilityRecall is the independent session capability for voice recall
+// controls, negotiated orthogonally to auto_turns and draft.
+const CapabilityRecall = "recall"
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -720,6 +735,15 @@ type SessionReadyMessage struct {
 	// the client advertised diag_v1 in session.hello.capabilities.
 	DiagV1     bool   `json:"diag_v1,omitempty"`
 	SupportRef string `json:"support_ref,omitempty"`
+	// Draft is true only when the client requested and the Hub granted the
+	// draft capability for this session epoch (O5).
+	Draft bool `json:"draft,omitempty"`
+	// Recall is true only when the client requested and the Hub granted the
+	// recall capability for this session epoch.
+	Recall bool `json:"recall,omitempty"`
+	// Capabilities optionally lists granted session capability names. Omitted
+	// unless populated so strict legacy v1 decoders never see unknown fields.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -755,6 +779,14 @@ func (m SessionReadyMessage) Validate() error {
 	}
 	if m.ResumeFromSeq < 0 {
 		return errors.New("resume_from_seq must be >= 0")
+	}
+	if len(m.Capabilities) > MaxHelloCapabilities {
+		return fmt.Errorf("capabilities exceeds max count %d", MaxHelloCapabilities)
+	}
+	for _, c := range m.Capabilities {
+		if c == "" || len(c) > MaxCapabilityLen {
+			return fmt.Errorf("capability must be 1-%d bytes", MaxCapabilityLen)
+		}
 	}
 	return nil
 }
