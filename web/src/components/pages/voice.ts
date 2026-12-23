@@ -190,8 +190,7 @@ export class ScionPageVoice extends LitElement {
     sessionId: null,
     epoch: 0,
     playbackActive: false,
-    activePlaybackId: null,
-    utterancePlaybackIds: {},
+    activeReplyPlaybackMessageIds: [],
     error: null,
     replyCards: [],
     hydration: 'idle',
@@ -2422,11 +2421,8 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private async handleStopReplyCard(
-    messageId: string,
-    exactReadPlaybackId: string | null = null
-  ): Promise<void> {
-    this.activeController().stopCardPlayback(messageId, 'user_stop', { exactReadPlaybackId });
+  private async handleStopReplyCard(messageId: string): Promise<void> {
+    this.activeController().stopCardPlayback(messageId, 'user_stop');
     await this.updateComplete;
     const playBtn =
       this.renderRoot.querySelector<HTMLElement>(
@@ -3132,34 +3128,6 @@ export class ScionPageVoice extends LitElement {
       </ul>
     `;
   }
-
-  private findExactReadPlaybackForCard(cardMessageId: string): {
-    isFullReadTarget: boolean;
-    activeExactReadPlaybackId: string | null;
-  } {
-    const activePlaybackId = this.voiceState.playbackActive
-      ? (this.voiceState.activePlaybackId ?? null)
-      : null;
-    const utterancePlaybackIds = this.voiceState.utterancePlaybackIds ?? {};
-    let isFullReadTarget = false;
-    let activeExactReadPlaybackId: string | null = null;
-    for (const item of this.voiceState.feedItems) {
-      if (item.kind !== 'standalone_turn' || !item.answer) continue;
-      const mode = classifyStandaloneTurnRead(
-        item,
-        this.voiceState.replyCards,
-        this.voiceState.playbackActive
-      );
-      if (mode.kind !== 'full_read_in_feed' || mode.cardMessageId !== cardMessageId) continue;
-      isFullReadTarget = true;
-      const boundId = item.utteranceId ? utterancePlaybackIds[item.utteranceId] : undefined;
-      if (activePlaybackId && boundId && boundId === activePlaybackId) {
-        activeExactReadPlaybackId = boundId;
-      }
-    }
-    return { isFullReadTarget, activeExactReadPlaybackId };
-  }
-
   private renderReplyCardBody(entry: VoiceFeedReplyEntry, standalone: boolean): TemplateResult {
     const { card, captions, historyOnly } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
@@ -3225,18 +3193,24 @@ export class ScionPageVoice extends LitElement {
     const statusId = `reply-play-status-${card.message_id}`;
     const hasInlineStatus =
       isPreparing || Boolean(playState?.message) || card.playback_state === 'speech_failed';
-    const isCardPlaying =
-      (playState?.phase === 'playing' || card.playback_state === 'playing') &&
-      this.voiceState.playbackActive;
-    const { isFullReadTarget, activeExactReadPlaybackId } = this.findExactReadPlaybackForCard(
-      card.message_id
+    const isCardPlaying = Boolean(
+      this.voiceState.playbackActive &&
+      this.voiceState.activeReplyPlaybackMessageIds?.includes(card.message_id)
     );
+    const isFullReadTarget = this.voiceState.feedItems.some((item) => {
+      if (item.kind !== 'standalone_turn' || !item.answer) return false;
+      const mode = classifyStandaloneTurnRead(
+        item,
+        this.voiceState.replyCards,
+        this.voiceState.playbackActive
+      );
+      return mode.kind === 'full_read_in_feed' && mode.cardMessageId === card.message_id;
+    });
     const captionPres = classifyReplyCardCaptions(card.summary, selectedCaptions, isCardPlaying, {
       sender: card.sender,
       project: card.project,
     });
     const useSourceAsTranscript = captionPres.useSourceAsTranscript || isFullReadTarget;
-    const isTranscriptPlaying = isCardPlaying || activeExactReadPlaybackId !== null;
     const isHighlightedOriginal = this.highlightedOriginalCardId === card.message_id;
     return html`
       <div
@@ -3266,7 +3240,7 @@ export class ScionPageVoice extends LitElement {
               : nothing}
             ${useSourceAsTranscript
               ? html`<span class="transcript-badge" data-playback-transcript="source">
-                  ${isTranscriptPlaying ? 'Playing original' : 'Original transcript'}
+                  Original transcript
                 </span>`
               : nothing}
             ${showSummarizedBadge
@@ -3283,9 +3257,7 @@ export class ScionPageVoice extends LitElement {
               <div
                 id=${statusId}
                 class="play-status-inline"
-                role=${useSourceAsTranscript || this.cardPlayLiveText === playState.message
-                  ? nothing
-                  : 'status'}
+                role=${this.cardPlayLiveText === playState.message ? nothing : 'status'}
                 data-reply-play-status=${card.message_id}
                 data-play-phase="preparing"
                 data-play-attempt-seq=${playState.attemptSeq}
@@ -3299,9 +3271,7 @@ export class ScionPageVoice extends LitElement {
                 <div
                   id=${statusId}
                   class="scoped-warning"
-                  role=${useSourceAsTranscript || this.cardPlayLiveText === playState.message
-                    ? nothing
-                    : 'status'}
+                  role=${this.cardPlayLiveText === playState.message ? nothing : 'status'}
                   data-reply-play-status=${card.message_id}
                   data-play-phase=${playState.phase}
                   data-play-attempt-seq=${playState.attemptSeq}
@@ -3316,7 +3286,7 @@ export class ScionPageVoice extends LitElement {
                   <div
                     id=${statusId}
                     class="scoped-warning"
-                    role=${useSourceAsTranscript ? nothing : 'status'}
+                    role="status"
                     data-reply-play-status=${card.message_id}
                     data-play-phase="idle"
                     data-reply-speech-failed=${card.message_id}
@@ -3349,7 +3319,7 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${showLiveActions || safeLink || this.voiceState.recallFocusGranted || isTranscriptPlaying
+        ${showLiveActions || safeLink || this.voiceState.recallFocusGranted || isCardPlaying
           ? html`
               <div class="card-actions">
                 ${showLiveActions
@@ -3446,14 +3416,14 @@ export class ScionPageVoice extends LitElement {
                       </button>
                     `
                   : nothing}
-                ${isTranscriptPlaying
+                ${isCardPlaying
                   ? html`
                       <button
                         type="button"
                         class="secondary-button"
                         data-reply-stop-button=${card.message_id}
                         @click=${(): void => {
-                          void this.handleStopReplyCard(card.message_id, activeExactReadPlaybackId);
+                          void this.handleStopReplyCard(card.message_id);
                         }}
                       >
                         Stop
@@ -3944,13 +3914,7 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${readMode.kind === 'full_read_in_feed'
           ? html`<p class="transcript-indicator" data-full-read-indicator=${readMode.cardMessageId}>
-              ${this.voiceState.playbackActive &&
-              this.voiceState.activePlaybackId &&
-              item.utteranceId &&
-              this.voiceState.utterancePlaybackIds?.[item.utteranceId] ===
-                this.voiceState.activePlaybackId
-                ? `Reading full reply from ${readMode.source.label} — shown on the reply card below.`
-                : `Read full reply from ${readMode.source.label} — shown on the reply card below.`}
+              Read full reply from ${readMode.source.label} — shown on the reply card below.
             </p>`
           : nothing}
         ${item.memoryUsed && item.memoryUsed.length > 0
