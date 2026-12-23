@@ -3445,7 +3445,11 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
-    this.dispatchDraftEvent({ kind: 'transport.close' });
+    const sessionEvicted = info.errorCode === 'voice_config_changed' || info.code === 1001;
+    this.dispatchDraftEvent({
+      kind: 'transport.close',
+      ...(sessionEvicted ? { sessionEvicted: true } : {}),
+    });
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.
