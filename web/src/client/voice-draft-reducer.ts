@@ -208,7 +208,7 @@ export type VoiceDraftEvent =
   | { readonly kind: 'wire.tool_result'; readonly msg: ToolResultMessage }
   | { readonly kind: 'wire.session_error'; readonly code: SessionErrorCode }
   | { readonly kind: 'timer.timeout'; readonly actionId: string }
-  | { readonly kind: 'transport.close' }
+  | { readonly kind: 'transport.close'; readonly sessionEvicted?: boolean | undefined }
   | { readonly kind: 'session.identity_changed'; readonly userId?: string | undefined }
   | { readonly kind: 'session.access_lost'; readonly reason?: string | undefined }
   | { readonly kind: 'session.teardown' };
@@ -470,7 +470,9 @@ export function reduceVoiceDraftState(
               errorCode: 'delivery_unconfirmed',
               notice: COMPOSE_UNCONFIRMED_NOTICE,
             }
-          : state.composer;
+          : event.sessionEvicted && state.composer.phase === 'open'
+            ? createInitialComposerState()
+            : state.composer;
       const stoppedChanged = state.stoppedComposeActionIds.length > 0;
       if (
         !draftsChanged &&
@@ -1324,6 +1326,15 @@ export function reduceVoiceDraftState(
       if (event.code === 'unauthorized' || event.code === 'forbidden') {
         return {
           state: clearDraftsForAccessOrIdentityLoss(state, effects),
+          effects,
+        };
+      }
+      if (event.code === 'voice_config_changed' && state.composer.phase === 'open') {
+        return {
+          state: {
+            ...state,
+            composer: createInitialComposerState(),
+          },
           effects,
         };
       }
