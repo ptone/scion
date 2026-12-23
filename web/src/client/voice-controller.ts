@@ -1006,18 +1006,6 @@ export class VoiceController {
       clearTimeout(prevTimer);
       this.checkingTimers.delete(msg.utterance_id);
     }
-    if (
-      msg.state !== 'checking' &&
-      this.playbackActive &&
-      this.activePlaybackId &&
-      this.activePlaybackKind !== 'reply' &&
-      !this.utterancePlaybackIds[msg.utterance_id]
-    ) {
-      this.utterancePlaybackIds = {
-        ...this.utterancePlaybackIds,
-        [msg.utterance_id]: this.activePlaybackId,
-      };
-    }
     this.answerSources = {
       ...this.answerSources,
       [msg.utterance_id]: {
@@ -4332,21 +4320,20 @@ export class VoiceController {
       }
     }
 
-    if (msg.speaker === 'assistant' && msg.utterance_id) {
-      const boundPlaybackId =
-        msg.playback_id ??
-        (this.playbackActive &&
-        this.activePlaybackId &&
-        this.activePlaybackKind !== 'reply' &&
-        !this.utterancePlaybackIds[msg.utterance_id]
-          ? this.activePlaybackId
-          : undefined);
-      if (boundPlaybackId && this.utterancePlaybackIds[msg.utterance_id] !== boundPlaybackId) {
-        this.utterancePlaybackIds = {
-          ...this.utterancePlaybackIds,
-          [msg.utterance_id]: boundPlaybackId,
-        };
-      }
+    // Bind utterance -> playback_id strictly from server-provided caption.playback_id.
+    // Never infer from activePlaybackId, never rebind an already-bound utterance,
+    // and never share one playback_id across two utterances.
+    if (
+      msg.speaker === 'assistant' &&
+      msg.utterance_id &&
+      msg.playback_id &&
+      !this.utterancePlaybackIds[msg.utterance_id] &&
+      !Object.values(this.utterancePlaybackIds).includes(msg.playback_id)
+    ) {
+      this.utterancePlaybackIds = {
+        ...this.utterancePlaybackIds,
+        [msg.utterance_id]: msg.playback_id,
+      };
     }
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
     if (!this.captionMeta[msg.span_id]) {
@@ -4510,6 +4497,7 @@ export class VoiceController {
     // The Hub-side focus is not assumed to survive; an ask whose send outcome is
     // unknown must never be resent, so it stays disabled as "unknown".
     this.focusedMessageId = null;
+    this.utterancePlaybackIds = {};
     for (const t of this.askTimers.values()) clearTimeout(t);
     this.askTimers.clear();
     this.askUpdates = Object.fromEntries(
