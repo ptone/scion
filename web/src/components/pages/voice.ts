@@ -1842,8 +1842,8 @@ export class ScionPageVoice extends LitElement {
     const id = this.voiceState.focusedMessageId;
     const card = this.voiceState.replyCards.find((c) => c.message_id === id);
     return card
-      ? `Discussing: ${[card.sender, card.project].filter(Boolean).join(' · ')}`
-      : 'Discussing the selected conversation';
+      ? `Using this reply: ${[card.sender, card.project].filter(Boolean).join(' · ')}`
+      : 'Using this reply';
   }
 
   private handleConnectClick(): void {
@@ -2145,7 +2145,9 @@ export class ScionPageVoice extends LitElement {
         }
         continue;
       }
-      const readMode = classifyStandaloneTurnRead(item, next.replyCards, next.playbackActive);
+      const readMode = classifyStandaloneTurnRead(item, next.replyCards, next.playbackActive, {
+        allowStreamingPrefix: false,
+      });
       if (readMode.kind === 'full_read_in_feed') {
         this.announcedAnswers.set(id, msg.state);
         this.announcement = `Reading full reply from ${readMode.source.label}.`;
@@ -2325,8 +2327,8 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private async handleStopReplyCard(messageId: string): Promise<void> {
-    this.activeController().stopCardPlayback(messageId, 'user_stop');
+  private async handleStopReplyCard(messageId: string, isFullReadTarget = false): Promise<void> {
+    this.activeController().stopCardPlayback(messageId, 'user_stop', { isFullReadTarget });
     await this.updateComplete;
     const playBtn =
       this.renderRoot.querySelector<HTMLElement>(
@@ -3171,6 +3173,9 @@ export class ScionPageVoice extends LitElement {
               <div
                 id=${statusId}
                 class="play-status-inline"
+                role=${useSourceAsTranscript || this.cardPlayLiveText === playState.message
+                  ? nothing
+                  : 'status'}
                 data-reply-play-status=${card.message_id}
                 data-play-phase="preparing"
                 data-play-attempt-seq=${playState.attemptSeq}
@@ -3184,6 +3189,9 @@ export class ScionPageVoice extends LitElement {
                 <div
                   id=${statusId}
                   class="scoped-warning"
+                  role=${useSourceAsTranscript || this.cardPlayLiveText === playState.message
+                    ? nothing
+                    : 'status'}
                   data-reply-play-status=${card.message_id}
                   data-play-phase=${playState.phase}
                   data-play-attempt-seq=${playState.attemptSeq}
@@ -3198,6 +3206,7 @@ export class ScionPageVoice extends LitElement {
                   <div
                     id=${statusId}
                     class="scoped-warning"
+                    role=${useSourceAsTranscript ? nothing : 'status'}
                     data-reply-play-status=${card.message_id}
                     data-play-phase="disconnected"
                     data-reply-speech-failed=${card.message_id}
@@ -3210,6 +3219,7 @@ export class ScionPageVoice extends LitElement {
                     <div
                       id=${statusId}
                       class="scoped-warning"
+                      role=${useSourceAsTranscript ? nothing : 'status'}
                       data-reply-play-status=${card.message_id}
                       data-play-phase="idle"
                       data-reply-speech-failed=${card.message_id}
@@ -3242,7 +3252,7 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${showLiveActions || safeLink || this.voiceState.recallFocusGranted
+        ${showLiveActions || safeLink || this.voiceState.recallFocusGranted || isTranscriptPlaying
           ? html`
               <div class="card-actions">
                 ${showLiveActions
@@ -3325,20 +3335,6 @@ export class ScionPageVoice extends LitElement {
                               ${playButtonLabel}
                             </button>
                           `}
-                      ${isCardPlaying
-                        ? html`
-                            <button
-                              type="button"
-                              class="secondary-button"
-                              data-reply-stop-button=${card.message_id}
-                              @click=${(): void => {
-                                void this.handleStopReplyCard(card.message_id);
-                              }}
-                            >
-                              Stop
-                            </button>
-                          `
-                        : nothing}
                       <button
                         type="button"
                         class="secondary-button"
@@ -3350,6 +3346,20 @@ export class ScionPageVoice extends LitElement {
                         }}
                       >
                         Dismiss
+                      </button>
+                    `
+                  : nothing}
+                ${isTranscriptPlaying
+                  ? html`
+                      <button
+                        type="button"
+                        class="secondary-button"
+                        data-reply-stop-button=${card.message_id}
+                        @click=${(): void => {
+                          void this.handleStopReplyCard(card.message_id, isFullReadTarget);
+                        }}
+                      >
+                        Stop
                       </button>
                     `
                   : nothing}
@@ -3377,9 +3387,19 @@ export class ScionPageVoice extends LitElement {
           else ctrl.focusCard(messageId);
         }}
       >
-        Discuss this
+        Use for follow-up
       </button>
-      ${focused ? html`<span class="focus-chip" data-in-focus>In focus</span>` : nothing}
+      ${focused
+        ? html`<span class="focus-chip" data-in-focus>Using this reply</span>
+            <button
+              type="button"
+              class="secondary-button"
+              data-clear-focus
+              @click=${(): void => this.activeController().clearFocus()}
+            >
+              Clear
+            </button>`
+        : nothing}
     `;
   }
 
@@ -4509,11 +4529,12 @@ export class ScionPageVoice extends LitElement {
                     <button
                       type="button"
                       class="secondary-button"
+                      data-clear-focus-bar
                       @click=${(): void => this.activeController().clearFocus()}
                     >
-                      Clear focus
+                      Clear
                     </button>`
-                : html`<span role="alert">${this.voiceState.focusNotice}</span>
+                : html`<span role="status" aria-live="polite">${this.voiceState.focusNotice}</span>
                     <button
                       type="button"
                       class="secondary-button"
