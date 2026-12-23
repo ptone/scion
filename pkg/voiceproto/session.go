@@ -352,6 +352,7 @@ type Session struct {
 	draftNegotiated  bool
 	recallAllowed    bool
 	recallNegotiated bool
+	recallFocusV1    bool
 	draftTTL         time.Duration
 	drafts           *draftStore
 	// onBeforeConsumeDraft is an optional test-only synchronization hook
@@ -948,6 +949,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
 	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
+	s.recallFocusV1 = (s.recall.enabled || s.recallNegotiated) && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
@@ -1047,6 +1049,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	if s.directAnswers {
 		grantedCaps = append(grantedCaps, CapabilityDirectAnswers)
 	}
+	if s.recallFocusV1 {
+		grantedCaps = append(grantedCaps, CapabilityRecallFocusV1)
+	}
 	pendingCount := s.pendingCountLocked()
 	ready := SessionReadyMessage{
 		V:                  ProtocolVersion,
@@ -1102,6 +1107,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.memoryNegotiated {
 			granted = append(granted, CapabilityMemory)
+		}
+		if s.recallFocusV1 {
+			granted = append(granted, CapabilityRecallFocusV1)
 		}
 		ready.Capabilities = granted
 	}
@@ -1970,6 +1978,12 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 	}
 	if msg.Action == CardActionCancelMemory || msg.Action == CardActionRetryMemory {
 		return s.HandleMemoryCardAction(ctx, msg)
+	}
+	if msg.Action == CardActionFocus || msg.Action == CardActionClearFocus {
+		if err := msg.Validate(); err != nil {
+			return err
+		}
+		return s.HandleFocusCardAction(ctx, msg)
 	}
 	admitted, err := s.AdmitCardAction(msg)
 	if err != nil {
