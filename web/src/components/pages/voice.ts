@@ -186,6 +186,8 @@ export class ScionPageVoice extends LitElement {
     sessionId: null,
     epoch: 0,
     playbackActive: false,
+    activePlaybackId: null,
+    utterancePlaybackIds: {},
     error: null,
     replyCards: [],
     hydration: 'idle',
@@ -2296,8 +2298,11 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private async handleStopReplyCard(messageId: string, isFullReadTarget = false): Promise<void> {
-    this.activeController().stopCardPlayback(messageId, 'user_stop', { isFullReadTarget });
+  private async handleStopReplyCard(
+    messageId: string,
+    exactReadPlaybackId: string | null = null
+  ): Promise<void> {
+    this.activeController().stopCardPlayback(messageId, 'user_stop', { exactReadPlaybackId });
     await this.updateComplete;
     const playBtn =
       this.renderRoot.querySelector<HTMLElement>(
@@ -2973,22 +2978,32 @@ export class ScionPageVoice extends LitElement {
     const isCardPlaying =
       (playState?.phase === 'playing' || card.playback_state === 'playing') &&
       this.voiceState.playbackActive;
-    const isFullReadTarget = this.voiceState.feedItems.some((item) => {
-      if (item.kind !== 'standalone_turn' || !item.answer) return false;
+    const activePlaybackId = this.voiceState.playbackActive
+      ? (this.voiceState.activePlaybackId ?? null)
+      : null;
+    const utterancePlaybackIds = this.voiceState.utterancePlaybackIds ?? {};
+    let isFullReadTarget = false;
+    let activeExactReadPlaybackId: string | null = null;
+    for (const item of this.voiceState.feedItems) {
+      if (item.kind !== 'standalone_turn' || !item.answer) continue;
       const mode = classifyStandaloneTurnRead(
         item,
         this.voiceState.replyCards,
         this.voiceState.playbackActive
       );
-      return mode.kind === 'full_read_in_feed' && mode.cardMessageId === card.message_id;
-    });
+      if (mode.kind !== 'full_read_in_feed' || mode.cardMessageId !== card.message_id) continue;
+      isFullReadTarget = true;
+      const boundId = item.utteranceId ? utterancePlaybackIds[item.utteranceId] : undefined;
+      if (activePlaybackId && boundId === activePlaybackId) {
+        activeExactReadPlaybackId = boundId;
+      }
+    }
     const captionPres = classifyReplyCardCaptions(card.summary, captions, isCardPlaying, {
       sender: card.sender,
       project: card.project,
     });
     const useSourceAsTranscript = captionPres.useSourceAsTranscript || isFullReadTarget;
-    const isTranscriptPlaying =
-      isCardPlaying || (isFullReadTarget && this.voiceState.playbackActive);
+    const isTranscriptPlaying = isCardPlaying || activeExactReadPlaybackId !== null;
     const isHighlightedOriginal = this.highlightedOriginalCardId === card.message_id;
     return html`
       <div
@@ -3155,7 +3170,7 @@ export class ScionPageVoice extends LitElement {
                         class="secondary-button"
                         data-reply-stop-button=${card.message_id}
                         @click=${(): void => {
-                          void this.handleStopReplyCard(card.message_id, isFullReadTarget);
+                          void this.handleStopReplyCard(card.message_id, activeExactReadPlaybackId);
                         }}
                       >
                         Stop
@@ -3587,7 +3602,11 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${readMode.kind === 'full_read_in_feed'
           ? html`<p class="transcript-indicator" data-full-read-indicator=${readMode.cardMessageId}>
-              ${this.voiceState.playbackActive
+              ${this.voiceState.playbackActive &&
+              this.voiceState.activePlaybackId &&
+              item.utteranceId &&
+              this.voiceState.utterancePlaybackIds?.[item.utteranceId] ===
+                this.voiceState.activePlaybackId
                 ? `Reading full reply from ${readMode.source.label} — shown on the reply card below.`
                 : `Read full reply from ${readMode.source.label} — shown on the reply card below.`}
             </p>`
