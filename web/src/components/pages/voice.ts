@@ -2395,15 +2395,10 @@ export class ScionPageVoice extends LitElement {
     playBtn?.focus();
   }
 
-  private async handleGlobalStop(
-    event: Event,
-    fallbackSelector: '[data-copy-diagnostics]' | '[data-voice-feed-heading]'
+  private async restoreFocusAfterStop(
+    btn: HTMLElement,
+    fallbackSelector: '[data-voice-strip-mute]' | '[data-voice-feed-heading]'
   ): Promise<void> {
-    const btn = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-    const hadFocus =
-      btn !== null && (this.shadowRoot?.activeElement === btn || document.activeElement === btn);
-    this.activeController().stopPlayback('user_stop');
-    if (!hadFocus) return;
     await this.updateComplete;
     const activeAfter = this.shadowRoot?.activeElement;
     if (activeAfter && activeAfter !== btn && activeAfter.isConnected) {
@@ -2413,6 +2408,19 @@ export class ScionPageVoice extends LitElement {
       this.renderRoot.querySelector<HTMLElement>(fallbackSelector) ??
       this.renderRoot.querySelector<HTMLElement>('[data-voice-feed-heading]');
     target?.focus();
+  }
+
+  private async handleCheckingStop(event: Event): Promise<void> {
+    const btn = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const hadFocus =
+      btn !== null && (this.shadowRoot?.activeElement === btn || document.activeElement === btn);
+    const ctrl = this.activeController();
+    const hadPlayback = this.voiceState.playbackActive;
+    ctrl.stopPlayback('user_stop');
+    ctrl.stopAllCardAndCheckingActivity('user_stop', hadPlayback);
+    if (hadFocus && btn) {
+      await this.restoreFocusAfterStop(btn, '[data-voice-feed-heading]');
+    }
   }
 
   private renderSourceDisclosure(
@@ -2668,10 +2676,10 @@ export class ScionPageVoice extends LitElement {
             class="secondary-button"
             data-voice-stop
             @click=${(e: Event): void => {
-              void this.handleGlobalStop(e, '[data-voice-feed-heading]');
+              void this.handleCheckingStop(e);
             }}
           >
-            Stop
+            Stop checking
           </button>
         </div>
       </div>`;
@@ -3429,7 +3437,7 @@ export class ScionPageVoice extends LitElement {
                           void this.handleStopReplyCard(card.message_id);
                         }}
                       >
-                        Stop
+                        Stop playback
                       </button>
                     `
                   : nothing}
@@ -4253,19 +4261,22 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private handleToolbarStop(): void {
+  private async handleToolbarStop(event?: Event): Promise<void> {
+    const btn = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const hadFocus =
+      btn !== null && (this.shadowRoot?.activeElement === btn || document.activeElement === btn);
     const ctrl = this.activeController();
+    const hadPlayback = this.voiceState.playbackActive;
     ctrl.stopPlayback('user_stop');
-    if (this.voiceState.micState !== 'mic_off' || this.voiceState.localListening) {
-      ctrl.cancelActiveInput('cancel');
-      ctrl.micOff();
+    ctrl.stopAllCardAndCheckingActivity('user_stop', hadPlayback);
+    if (hadFocus && btn) {
+      await this.restoreFocusAfterStop(btn, '[data-voice-strip-mute]');
     }
   }
 
   private renderToolbarStrip(): TemplateResult {
     const proactive = this.proactiveState;
-    const isMicActive = this.voiceState.micState !== 'mic_off' || this.voiceState.localListening;
-    const showStop = this.voiceState.playbackActive || isMicActive;
+    const showStop = this.voiceState.playbackActive;
     const showListenHere =
       this.voiceState.connectionState === 'connected' &&
       proactive.allowAnnouncements &&
@@ -4375,10 +4386,12 @@ export class ScionPageVoice extends LitElement {
                 type="button"
                 class="secondary-button stop-button"
                 data-voice-strip-stop
-                @click=${(): void => this.handleToolbarStop()}
+                @click=${(e: Event): void => {
+                  void this.handleToolbarStop(e);
+                }}
               >
                 <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
-                Stop
+                Stop playback
               </button>
             `
           : nothing}
@@ -4387,16 +4400,8 @@ export class ScionPageVoice extends LitElement {
   }
 
   override render(): TemplateResult {
-    const {
-      error,
-      micState,
-      localListening,
-      connectionState,
-      memoryStatus,
-      memoryProposals,
-      memoryAnnouncement,
-    } = this.voiceState;
-    const isMicActive = micState !== 'mic_off' || localListening;
+    const { error, connectionState, memoryStatus, memoryProposals, memoryAnnouncement } =
+      this.voiceState;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const failedAttempt = diagnostics.lastFailedAttempt;
     const unreadCount = this.proactiveState.unreadPendingCount;
@@ -4461,20 +4466,6 @@ export class ScionPageVoice extends LitElement {
                     >
                       <sl-icon name="volume-up" aria-hidden="true"></sl-icon>
                       Listen here
-                    </button>
-                  `
-                : nothing}
-              ${this.voiceState.playbackActive
-                ? html`
-                    <button
-                      type="button"
-                      class="secondary-button"
-                      data-voice-stop
-                      @click=${(e: Event): void => {
-                        void this.handleGlobalStop(e, '[data-copy-diagnostics]');
-                      }}
-                    >
-                      Stop
                     </button>
                   `
                 : nothing}
