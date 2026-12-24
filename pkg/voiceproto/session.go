@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
@@ -218,6 +219,11 @@ type SessionConfig struct {
 	// DraftSink optionally overrides the built-in in-memory session draft store
 	// when receiving grounded Draft verdicts from Session.guardedSend.
 	DraftSink DraftSink
+	// ReadKinds is the set of read_context kinds the Hub declares to the
+	// provider adapter for the connection that created the session (nil: the
+	// four legacy kinds when recall is negotiated). Read gating inside the
+	// Session is set with SetReadKinds, which also replaces it on reattach.
+	ReadKinds []recall.Kind
 	// DraftTTL overrides DefaultDraftTTL (120s) for server-authoritative draft
 	// expiry (useful for deterministic expiry tests).
 	DraftTTL time.Duration
@@ -469,6 +475,7 @@ type Session struct {
 	onReplyDiag          func(ReplyDiagEvent)
 	playbackStartCheck   func(PlaybackKind, []string) error
 	extSubprotocol       bool
+	inboxReadV1          bool
 	continuity           bool
 	playbackGate         func(ctx context.Context) bool
 
@@ -965,6 +972,11 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
+	// inbox_read_v1 needs the ext subprotocol, the Hub enabling the inbox kind
+	// for this session, and the client asking for it. Never on other
+	// subprotocols.
+	s.inboxReadV1 = s.extSubprotocol && s.recall.enabled && recall.HasKind(s.recall.kinds, recall.KindInbox) &&
+		hello.HasCapability(CapabilityInboxReadV1)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -1124,6 +1136,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.recallFocusV1 {
 			granted = append(granted, CapabilityRecallFocusV1)
+		}
+		if s.inboxReadV1 {
+			granted = append(granted, CapabilityInboxReadV1)
 		}
 		ready.Capabilities = granted
 	}
@@ -1492,6 +1507,24 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			s.mu.Unlock()
 			return nil
 		}
+	}
+	if err != nil && errors.Is(err, ErrReadDisabled) && s.recall.enabled {
+		// The model called a read the session did not enable. Answer with the
+		// fixed unavailable outcome; nothing is read.
+		reqID := in.RequestID
+		out := recallOutcome{state: AnswerSourceUnavailable, text: RecallUnavailableText, asOf: s.clock().UTC()}
+		var rd *ReadDisabledError
+		if errors.As(err, &rd) && rd.Kind == recall.KindInbox {
+			out.answerKind, out.reason, out.text = AnswerKindInbox, AnswerReasonUnavailableHere, InboxUnavailableHereText
+		}
+		s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
+		s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err, Handled: true}
 	}
 	if err != nil {
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider failed to plan utterance", true, in.RequestID)

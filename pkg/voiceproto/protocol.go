@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -459,6 +460,11 @@ var (
 	ErrProviderUnavailable     = errors.New("voice provider unavailable")
 	ErrInvalidProviderResponse = errors.New("invalid voice provider response")
 
+	// ErrReadDisabled marks a read_context call (or a kind) the session did not
+	// declare: stale instructions, or a feature disabled mid-session. It is not
+	// an invalid provider response and is classified separately.
+	ErrReadDisabled = errors.New("voice read is not enabled for this session")
+
 	// ErrSpeechUnavailable marks a recoverable no-speech outcome: no usable
 	// audio could be produced for text the Hub already has.
 	ErrSpeechUnavailable = errors.New("voice speech unavailable")
@@ -790,6 +796,12 @@ const CapabilityRecallFocusV1 = "recall_focus_v1"
 // caption.update and assistant/hub answer.source frames.
 const CapabilityDirectAnswers = "direct_answers"
 
+// CapabilityInboxReadV1 is the session capability that lets the Hub declare the
+// closed inbox kind of read_context and send answer_kind "inbox" answer.source
+// frames. It requires SubprotocolV1Ext; it is never echoed on other
+// subprotocols.
+const CapabilityInboxReadV1 = "inbox_read_v1"
+
 // CapabilityMemory is the session capability that enables Voice Mode personal
 // memory envelopes (memory.status, memory.proposal, memory.invalidated, and
 // memory card actions) under SubprotocolV1Ext.
@@ -825,7 +837,7 @@ func validRenditionKind(r RenditionKind) bool {
 
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
-	MaxHelloCapabilities = 16
+	MaxHelloCapabilities = 24
 	MaxCapabilityLen     = 32
 )
 
@@ -2176,3 +2188,12 @@ func (m ReplyStateChangedMessage) Validate() error {
 	}
 	return nil
 }
+
+// ReadDisabledError wraps ErrReadDisabled with the kind the model asked for,
+// when known. It is content-free.
+type ReadDisabledError struct {
+	Kind recall.Kind
+}
+
+func (e *ReadDisabledError) Error() string { return ErrReadDisabled.Error() }
+func (e *ReadDisabledError) Unwrap() error { return ErrReadDisabled }
