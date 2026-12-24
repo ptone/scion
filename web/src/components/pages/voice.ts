@@ -2346,6 +2346,26 @@ export class ScionPageVoice extends LitElement {
     playBtn?.focus();
   }
 
+  private async handleGlobalStop(
+    event: Event,
+    fallbackSelector: '[data-copy-diagnostics]' | '[data-voice-feed-heading]'
+  ): Promise<void> {
+    const btn = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const hadFocus =
+      btn !== null && (this.shadowRoot?.activeElement === btn || document.activeElement === btn);
+    this.activeController().stopPlayback('user_stop');
+    if (!hadFocus) return;
+    await this.updateComplete;
+    const activeAfter = this.shadowRoot?.activeElement;
+    if (activeAfter && activeAfter !== btn && activeAfter.isConnected) {
+      return;
+    }
+    const target =
+      this.renderRoot.querySelector<HTMLElement>(fallbackSelector) ??
+      this.renderRoot.querySelector<HTMLElement>('[data-voice-feed-heading]');
+    target?.focus();
+  }
+
   private renderSourceDisclosure(
     disclosure: NonNullable<ScionPageVoice['openDisclosure']>
   ): TemplateResult {
@@ -2598,7 +2618,9 @@ export class ScionPageVoice extends LitElement {
             type="button"
             class="secondary-button"
             data-voice-stop
-            @click=${(): void => this.activeController().stopPlayback('user_stop')}
+            @click=${(e: Event): void => {
+              void this.handleGlobalStop(e, '[data-voice-feed-heading]');
+            }}
           >
             Stop
           </button>
@@ -4343,7 +4365,9 @@ export class ScionPageVoice extends LitElement {
                       type="button"
                       class="secondary-button"
                       data-voice-stop
-                      @click=${(): void => this.activeController().stopPlayback('user_stop')}
+                      @click=${(e: Event): void => {
+                        void this.handleGlobalStop(e, '[data-copy-diagnostics]');
+                      }}
                     >
                       Stop
                     </button>
