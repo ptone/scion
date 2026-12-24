@@ -2040,14 +2040,19 @@ export class ScionPageVoice extends LitElement {
       if (this.firstSnapshot) {
         this.lastCardPlayAnnouncementSeq = next.cardPlayAnnouncement.seq;
       } else if (next.cardPlayAnnouncement.seq !== this.lastCardPlayAnnouncementSeq) {
-        const { seq, text } = next.cardPlayAnnouncement;
+        const { seq, text, phase } = next.cardPlayAnnouncement;
         this.lastCardPlayAnnouncementSeq = seq;
-        this.cardPlayLiveText = '';
-        void this.updateComplete.then(() => {
-          if (this.lastCardPlayAnnouncementSeq === seq) {
-            this.cardPlayLiveText = text;
-          }
-        });
+        // Single-owner announcement boundary: [data-card-play-announcer] announces
+        // only start/playing state (preparing/playing); inline [data-reply-play-status]
+        // elements own failure/refusal/disconnected copy via role="status".
+        if (phase === 'preparing' || phase === 'playing') {
+          this.cardPlayLiveText = '';
+          void this.updateComplete.then(() => {
+            if (this.lastCardPlayAnnouncementSeq === seq) {
+              this.cardPlayLiveText = text;
+            }
+          });
+        }
       }
     }
     this.firstSnapshot = false;
@@ -2860,7 +2865,6 @@ export class ScionPageVoice extends LitElement {
               <div
                 id=${statusId}
                 class="play-status-inline"
-                role=${this.cardPlayLiveText === playState.message ? nothing : 'status'}
                 data-reply-play-status=${card.message_id}
                 data-play-phase="preparing"
                 data-play-attempt-seq=${playState.attemptSeq}
@@ -2874,7 +2878,7 @@ export class ScionPageVoice extends LitElement {
                 <div
                   id=${statusId}
                   class="scoped-warning"
-                  role=${this.cardPlayLiveText === playState.message ? nothing : 'status'}
+                  role="status"
                   data-reply-play-status=${card.message_id}
                   data-play-phase=${playState.phase}
                   data-play-attempt-seq=${playState.attemptSeq}
@@ -2889,9 +2893,7 @@ export class ScionPageVoice extends LitElement {
                   <div
                     id=${statusId}
                     class="scoped-warning"
-                    role=${this.cardPlayLiveText === CARD_PLAY_DISCONNECTED_COPY
-                      ? nothing
-                      : 'status'}
+                    role="status"
                     data-reply-play-status=${card.message_id}
                     data-play-phase="disconnected"
                     data-reply-speech-failed=${card.message_id}
