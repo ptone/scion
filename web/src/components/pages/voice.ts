@@ -3901,6 +3901,7 @@ export class ScionPageVoice extends LitElement {
   override render(): TemplateResult {
     const { error, connectionState, memoryStatus, memoryProposals, memoryAnnouncement } =
       this.voiceState;
+    const isMicActive = this.voiceState.micState !== 'mic_off' || this.voiceState.localListening;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const failedAttempt = diagnostics.lastFailedAttempt;
     const unreadCount = this.proactiveState.unreadPendingCount;
