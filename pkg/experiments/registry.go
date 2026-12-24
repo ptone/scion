@@ -689,8 +689,10 @@ const VoiceMode = "hub.voice_mode"
 // VoiceRecall gates verified reply recall for Voice Mode (ptone/scion#12544):
 // the read-only read_context tool, the scion.voice.v1.recall subprotocol, and
 // the Hub read seam behind them. Requires hub.voice_mode to be enabled as
-// well. Default off: while off, the Hub refuses the recall subprotocol, never
-// declares the tool to the provider, and the read seam fails closed.
+// well. Default off: while off, the Hub never offers the reply-history kinds
+// (replies, sent, agent_status, projects) to the provider and their read seam
+// fails closed. The inbox kind is governed by hub.voice_mode and
+// web.inbox_dashboard instead (ptone/scion#12683).
 const VoiceRecall = "hub.voice_recall"
 
 // VoiceReplyRenderer gates the optional, provider-neutral ReplyRenderer for
@@ -2178,7 +2180,7 @@ var compiled = []Experiment{
 	{
 		Name:        VoiceRecall,
 		Title:       "Voice Mode verified reply recall",
-		Description: "Lets Voice Mode answer questions about earlier agent replies from authorized Hub records, with the answer attributed to a verified source and no message sent (ptone/scion#12544). Requires `hub.voice_mode`. While off, the Hub refuses the recall WebSocket subprotocol, never declares the read-only lookup tool to the provider, and the read seam fails closed.",
+		Description: "Lets Voice Mode answer questions about earlier agent replies from authorized Hub records, with the answer attributed to a verified source and no message sent (ptone/scion#12544). Requires `hub.voice_mode`. While off, the Hub never offers the reply-history lookups (replies, sent, agent status, projects) to the provider and their read seam fails closed. The Scion Inbox summary read (ptone/scion#12683) is governed by `hub.voice_mode` and `web.inbox_dashboard`, not by this experiment.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
