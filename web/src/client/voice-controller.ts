@@ -221,6 +221,7 @@ export interface VoiceCardPlayState {
 export interface VoiceCardPlayAnnouncement {
   readonly seq: number;
   readonly text: string;
+  readonly phase?: VoiceCardPlayPhase;
 }
 
 export const CARD_PLAY_TIMEOUT_MS = 35_000;
@@ -2590,6 +2591,7 @@ export class VoiceController {
       this.cardPlayAnnouncement = {
         seq: this.nextCardPlayAnnouncementSeq++,
         text: next.announce,
+        phase: next.phase,
       };
     }
   }
