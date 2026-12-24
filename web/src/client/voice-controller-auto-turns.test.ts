@@ -889,9 +889,11 @@ describe('hands-free listening', () => {
         'play_retry_v1',
         'diag_v1',
         'catchup_recap_v1',
+        'recall',
         'recall_focus_v1',
         'reply_renderer_v1',
         'reply_state_v1',
+        'inbox_read_v1',
         'auto_turns',
       ]);
 
@@ -906,9 +908,11 @@ describe('hands-free listening', () => {
         'play_retry_v1',
         'diag_v1',
         'catchup_recap_v1',
+        'recall',
         'recall_focus_v1',
         'reply_renderer_v1',
         'reply_state_v1',
+        'inbox_read_v1',
       ]);
     });
 
