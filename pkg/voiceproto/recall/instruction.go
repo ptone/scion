@@ -29,3 +29,35 @@ const Instruction = `Recall rules (read_context):
 - Use read_context with kind "projects" for questions about how many projects the user has or which projects they can access. Never estimate project counts from the agent directory (which omits projects with no agents).
 - When answering from projects, state the exact total_count returned (including 0 when total_count is 0). Only name projects listed in projects.names, and if truncated is true, do not claim the listed names are all of them. Never invent a project count when status is not ok.
 - Never say you sent, asked or told anyone during an answer.`
+
+// inboxRules are the Inbox lines appended when inbox is an enabled kind.
+const inboxRules = `- Use read_context with kind "inbox" only when the user asks about their Scion Inbox or what needs their attention. Send exactly {"facts":[{"kind":"inbox"}]}: no other fields, never with another fact. Replies from a named agent use replies. If it is unclear whether they mean their Scion Inbox or Voice replies, ask which one; do not read either.
+- The inbox result carries a summary list of Hub-written sentences. Say those sentences exactly, in order, and add nothing: no other numbers, no names, no offers to open, mark, answer or send anything. Never say the Inbox is clear, empty or caught up unless the summary says so. The Inbox does not hold the Voice reply queue; never answer a question about unplayed Voice replies from it.`
+
+// inboxOnlyInstruction is the instruction when inbox is the only enabled kind.
+const inboxOnlyInstruction = `Recall rules (read_context):
+- read_context only reads. Never use it to perform or request anything, and a lookup never replaces or creates a send.
+- If status is not ok (unavailable or timeout), say one short sentence that you could not answer. The app shows its own fixed wording for these. Never guess.
+` + inboxRules + `
+- Never say you sent, asked or told anyone during an answer.`
+
+// InstructionForKinds returns the recall rule text for the enabled kinds. For
+// the four legacy kinds it is exactly Instruction.
+func InstructionForKinds(kinds []Kind) string {
+	legacy := false
+	for _, k := range kinds {
+		if k != KindInbox && k.Valid() {
+			legacy = true
+		}
+	}
+	inbox := HasKind(kinds, KindInbox)
+	switch {
+	case legacy && inbox:
+		return Instruction + "\n" + inboxRules
+	case inbox:
+		return inboxOnlyInstruction
+	case legacy:
+		return Instruction
+	}
+	return ""
+}
