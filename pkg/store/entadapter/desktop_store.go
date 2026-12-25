@@ -167,9 +167,10 @@ func (s *DesktopStore) ListDesktopsByProject(ctx context.Context, projectID stri
 }
 
 // CommitDesktopControl atomically commits active/pending operator and pause
-// state ONLY when control_generation == expectedGen and deleted_at IS NULL.
-// It never touches deleted_at or control_generation.
-func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expectedGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+// state ONLY when control_generation == expectedGen, pending_operator_id ==
+// expectedPending, and deleted_at IS NULL. It never touches deleted_at or
+// control_generation.
+func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expectedGen int64, expectedPending string, update store.DesktopControlUpdate) (*store.Desktop, error) {
 	if id == "" {
 		return nil, store.ErrNotFound
 	}
@@ -179,6 +180,7 @@ func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expe
 			desktop.IDEQ(id),
 			desktop.DeletedAtIsNil(),
 			desktop.ControlGenerationEQ(expectedGen),
+			desktop.PendingOperatorIDEQ(expectedPending),
 		).
 		SetActiveOperatorID(update.ActiveOperatorID).
 		SetActiveOperatorKind(update.ActiveOperatorKind).

@@ -569,13 +569,33 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Send incremental FBUR to ack observation, then confirm target -> 200 OK.
-	require.NoError(t, agentWS.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
+	// Wait for WS writer to complete refresh write, send correlated ack-observation, then confirm target -> 200 OK.
 	require.Eventually(t, func() bool {
-		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
+		r := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "agent-1", store.DesktopPrincipalAgent, nil)
 		defer func() { _ = r.Body.Close() }()
-		return r.StatusCode == http.StatusOK
+		var got DesktopResponse
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
+			return false
+		}
+		obs := got.Observations[0]
+		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq {
+			return false
+		}
+		ackR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/ack-observation", "agent-1", store.DesktopPrincipalAgent, AckObservationRequest{
+			ObservationSeq:    obs.DeliveredObservationSeq,
+			SessionGeneration: obs.SessionGeneration,
+			ControlGeneration: obs.ControlGeneration,
+			Width:             obs.Width,
+			Height:            obs.Height,
+		})
+		defer func() { _ = ackR.Body.Close() }()
+		return ackR.StatusCode == http.StatusOK
 	}, 2*time.Second, 20*time.Millisecond)
+
+	confirmResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
+	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)
+	_ = confirmResp.Body.Close()
+	_ = agentWS
 
 	// 1. Role downgrade of active operator to viewer immediately pauses control.
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
@@ -817,4 +837,155 @@ func TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak(t *tes
 	items, err := origStore.ListDesktopsByProject(context.Background(), proj.ID)
 	require.NoError(t, err)
 	assert.Empty(t, items, "failed create must leave zero active ownerless desktops")
+}
+
+func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHelper(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "precedence-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Precedence"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Connect real WS viewers for both o1 and o2 (no direct RecordFrameDeliveredToViewer).
+	wsO1, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+
+	// Synchronize:
+	//  1. T1 (o1 take) reserves gen 2 and parks before CommitDesktopControl.
+	//  2. T2 (o2 take) reserves gen 3 and parks before CommitDesktopControl.
+	//  3. While T2 is pending (PendingOperatorID="o2", ControlPaused=true),
+	//     verify ZERO input is admitted, then resume stale loser T1.
+	//     T1 MUST fail with 409 and perform ZERO host mutation!
+	//  4. Resume winner T2 to commit gen 3 and activate on host.
+	t1Parked := make(chan struct{})
+	t1Resume := make(chan struct{})
+	t2Parked := make(chan struct{})
+	t2Resume := make(chan struct{})
+
+	var hookCalls int
+	var hookMu sync.Mutex
+	env.handler.SetBeforeControlCommitHook(func() {
+		hookMu.Lock()
+		hookCalls++
+		call := hookCalls
+		hookMu.Unlock()
+		if call == 1 {
+			close(t1Parked)
+			<-t1Resume
+		} else if call == 2 {
+			close(t2Parked)
+			<-t2Resume
+		}
+	})
+
+	t1Code := make(chan int, 1)
+	go func() {
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+		t1Code <- r.StatusCode
+		_ = r.Body.Close()
+	}()
+	<-t1Parked
+
+	t2Code := make(chan int, 1)
+	go func() {
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+		t2Code <- r.StatusCode
+		_ = r.Body.Close()
+	}()
+	<-t2Parked
+
+	// Zero input admitted during pending!
+	stPending, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.True(t, stPending.ControlPaused)
+	assert.Empty(t, stPending.ActiveOperatorID)
+
+	// Resume stale loser T1 while winner T2 is STILL pending in flight.
+	close(t1Resume)
+	assert.Equal(t, http.StatusConflict, <-t1Code)
+
+	// Host and DB must still be undisturbed at T2's pending generation 3.
+	curPending, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), curPending.ControlGeneration)
+	assert.Equal(t, "o2", curPending.PendingOperatorID)
+	assert.True(t, curPending.ControlPaused)
+
+	// Now resume winner T2 to commit gen 3 and activate on host.
+	close(t2Resume)
+	assert.Equal(t, http.StatusOK, <-t2Code)
+
+	// Assert Hub DB == host StreamStatus: gen=3, active=o2, paused=false.
+	curWon, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), curWon.ControlGeneration)
+	assert.Equal(t, "o2", curWon.ActiveOperatorID)
+	assert.False(t, curWon.ControlPaused)
+
+	stWon, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, int64(3), stWon.ControlGeneration)
+	assert.Equal(t, "o2", stWon.ActiveOperatorID)
+	assert.False(t, stWon.ControlPaused)
+
+	// Delayed helper repeating pause at gen 2 or duplicate pause at activated
+	// gen 3 MUST be harmless (never undo winner o2).
+	ackDelayed2, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, 2)
+	require.NoError(t, err)
+	assert.False(t, ackDelayed2.Applied)
+	ackDelayed3, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, 3)
+	require.NoError(t, err)
+	assert.False(t, ackDelayed3.Applied)
+
+	// Drain renewed frames on both real WS viewers, send correlated ack for o2,
+	// and verify actual input: o2 accepted, o1 rejected!
+	_ = wsO2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, _ = wsO2.ReadMessage()
+	_ = wsO2.SetReadDeadline(time.Time{})
+
+	require.Eventually(t, func() bool {
+		r := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "o2", store.DesktopPrincipalHuman, nil)
+		defer func() { _ = r.Body.Close() }()
+		var got DesktopResponse
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
+			return false
+		}
+		obs := got.Observations[0]
+		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq || obs.ControlGeneration != 3 {
+			return false
+		}
+		ackR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/ack-observation", "o2", store.DesktopPrincipalHuman, AckObservationRequest{
+			ObservationSeq:    obs.DeliveredObservationSeq,
+			SessionGeneration: obs.SessionGeneration,
+			ControlGeneration: obs.ControlGeneration,
+			Width:             obs.Width,
+			Height:            obs.Height,
+		})
+		defer func() { _ = ackR.Body.Close() }()
+		return ackR.StatusCode == http.StatusOK
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// Send real RFB KeyEvents over both WebSockets: only winner o2's key reaches upstream!
+	alloc, found := mgr.GetByDesktopID(d.ID)
+	require.True(t, found)
+	require.NoError(t, wsO1.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'L')))
+	require.NoError(t, wsO2.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'W')))
+
+	require.Eventually(t, func() bool {
+		m := alloc.Mux.Gate().MetricsSnapshot()[3]
+		return m.Accepted == 1 && m.Rejected >= 1
+	}, 2*time.Second, 15*time.Millisecond)
+	m3 := alloc.Mux.Gate().MetricsSnapshot()[3]
+	assert.Equal(t, int64(1), m3.Accepted, "winning operator o2 input must be accepted")
+	assert.GreaterOrEqual(t, m3.RejectedByReason[desktop.RejectNotActiveOperator], int64(1), "losing participant o1 input must be rejected")
 }

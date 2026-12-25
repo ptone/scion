@@ -200,22 +200,42 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	require.NoError(t, err)
 	require.Equal(t, desktop.RFBMsgFramebufferUpdate, frame[0])
 
-	// 4. Take control -> observe fresh frame -> confirm target via real Hub route.
+	// 4. Take control -> read renewed full frame -> correlated ack-observation -> confirm target via real Hub routes.
 	resp = doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Request fresh full frame + incremental observation ack for the new generation.
-	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBFramebufferUpdateRequest(false, 0, 0, 1024, 768)))
+	// Read renewed full frame automatically scheduled on activation.
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _, err = ws.ReadMessage()
 	require.NoError(t, err)
-	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBFramebufferUpdateRequest(true, 0, 0, 1024, 768)))
+	_ = ws.SetReadDeadline(time.Time{})
 
 	require.Eventually(t, func() bool {
-		r := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"})
+		r := doReq(http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
 		defer func() { _ = r.Body.Close() }()
-		return r.StatusCode == http.StatusOK
+		var got desktops.DesktopResponse
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
+			return false
+		}
+		obs := got.Observations[0]
+		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq {
+			return false
+		}
+		ackR := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
+			ObservationSeq:    obs.DeliveredObservationSeq,
+			SessionGeneration: obs.SessionGeneration,
+			ControlGeneration: obs.ControlGeneration,
+			Width:             obs.Width,
+			Height:            obs.Height,
+		})
+		defer func() { _ = ackR.Body.Close() }()
+		return ackR.StatusCode == http.StatusOK
 	}, 2*time.Second, 20*time.Millisecond)
+
+	confirmResp := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"})
+	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)
+	_ = confirmResp.Body.Close()
 
 	// 5. Delete desktop via real Hub route -> closes stream & succeeds idempotently.
 	resp = doReq(http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)

@@ -119,10 +119,11 @@ type DesktopStore interface {
 	AdvanceDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
 
 	// CommitDesktopControl atomically commits control fields ONLY when
-	// control_generation == expectedGen and deleted_at IS NULL, without
-	// modifying deleted_at or control_generation. Returns ErrVersionConflict
-	// if another transition won concurrently, or ErrNotFound if deleted.
-	CommitDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
+	// control_generation == expectedGen, pending_operator_id == expectedPending,
+	// and deleted_at IS NULL, without modifying deleted_at or control_generation.
+	// Returns ErrVersionConflict if another transition won concurrently, or
+	// ErrNotFound if deleted.
+	CommitDesktopControl(ctx context.Context, id string, expectedGen int64, expectedPending string, update DesktopControlUpdate) (*Desktop, error)
 
 	// SyncDesktopControlGeneration atomically advances control_generation from
 	// expectedGen directly to targetGen (requiring targetGen > expectedGen and

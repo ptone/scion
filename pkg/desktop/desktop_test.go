@@ -353,10 +353,21 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 				assert.Equal(t, byte(0x77), upd[16])
 			}
 
-			// Acknowledge observation via incremental FramebufferUpdateRequest.
-			require.NoError(t, driverWS.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
-			require.NoError(t, observerWS.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
-			time.Sleep(30 * time.Millisecond)
+			// Wait for WS writer to complete frame write, then send explicit correlated observation ack.
+			require.Eventually(t, func() bool {
+				obs := mux.Gate().PrincipalObservations("driver")
+				if len(obs) == 0 || obs[0].DeliveredObservationSeq != obs[0].RequiredObservationSeq {
+					return false
+				}
+				return mux.Gate().AckObservationByPrincipal("driver", obs[0].DeliveredObservationSeq, obs[0].SessionGeneration, obs[0].ControlGeneration, obs[0].Width, obs[0].Height) == nil
+			}, 2*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				obs := mux.Gate().PrincipalObservations("observer")
+				if len(obs) == 0 || obs[0].DeliveredObservationSeq != obs[0].RequiredObservationSeq {
+					return false
+				}
+				return mux.Gate().AckObservationByPrincipal("observer", obs[0].DeliveredObservationSeq, obs[0].SessionGeneration, obs[0].ControlGeneration, obs[0].Width, obs[0].Height) == nil
+			}, 2*time.Second, 10*time.Millisecond)
 
 			// Observer keystroke is dropped; driver keystroke is accepted.
 			require.NoError(t, observerWS.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'O')))
@@ -795,4 +806,207 @@ func TestSimulation_MultiTabOperatorDisconnect(t *testing.T) {
 	require.NotNil(t, ack)
 	assert.True(t, gate.Status().ControlPaused)
 	assert.Equal(t, 1, hostPauses)
+}
+
+func TestSimulation_DuplicatePauseOnActivatedGenerationNeverUndoesActivation(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x66)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.UpdateFrame(live)
+
+	ack2 := gate.PauseAndAcknowledge(2)
+	assert.True(t, ack2.Applied)
+	assert.True(t, ack2.Paused)
+
+	require.NoError(t, gate.ActivateOperator(2, "op-winner", "human"))
+	gate.RegisterViewer("v-win", "op-winner", "human", "operator")
+	gate.RecordFrameDeliveredToViewer("v-win", live)
+	require.NoError(t, gate.AckViewerObservation("v-win"))
+
+	// Duplicate pause for already-activated generation 2 and lower generation 1
+	// MUST NEVER undo activation.
+	dup2 := gate.PauseAndAcknowledge(2)
+	assert.False(t, dup2.Applied)
+	assert.False(t, dup2.Paused)
+
+	low1 := gate.PauseAndAcknowledge(1)
+	assert.False(t, low1.Applied)
+	assert.False(t, low1.Paused)
+
+	st := gate.Status()
+	assert.Equal(t, int64(2), st.ControlGeneration)
+	assert.Equal(t, "op-winner", st.ActiveOperatorID)
+	assert.False(t, st.ControlPaused)
+
+	ok, reason := gate.SubmitInput("v-win", InputEvent{Kind: InputKindKey, Keysym: 'k', KeyDown: true, ControlGeneration: 2})
+	assert.True(t, ok, "winning operator input must remain accepted (reason=%s)", reason)
+}
+
+func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T) {
+	// Idle healthy source: delivers ONE initial frame and NEVER changes pixels
+	// during the idle renewal scenarios. ZERO direct calls to RecordFrameDeliveredToViewer.
+	live := MakeLiveTestFrame(32, 24, 1, 0x3A)
+	src := NewSyntheticCaptureSource(live)
+	mux := NewSessionMultiplexer("desk-idle-renew", "Idle Renew", 1, 1, src)
+	mux.Start(context.Background())
+	src.WaitStarted()
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			PrincipalID:   "op-1",
+			PrincipalKind: "human",
+			Role:          "owner",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// Connect viewer BEFORE activation (late activation scenario).
+	ws, initFrame := dialRFBViewer(t, wsURL)
+	require.Equal(t, byte(0x3A), initFrame[16])
+
+	// Send an incremental RFB request BEFORE activation; must NOT confer readiness on its own.
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
+	time.Sleep(25 * time.Millisecond)
+
+	// Late activation at gen 1: invalidates observation and schedules full-frame
+	// renewal on the idle desktop without upstream pixel change.
+	require.NoError(t, mux.ActivateOperator(1, "op-1", "human"))
+
+	// Read the renewed full frame pushed by activation (still same idle pixels 0x3A).
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, renewedFrame, err := ws.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, byte(0x3A), renewedFrame[16])
+	_ = ws.SetReadDeadline(time.Time{})
+
+	// Wait until WS writer records delivery, verify input is STILL blocked before correlated ack.
+	var snap ViewerObservationSnapshot
+	require.Eventually(t, func() bool {
+		obs := mux.Gate().PrincipalObservations("op-1")
+		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && !obs[0].NeedsRenewal {
+			snap = obs[0]
+			return true
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Input before correlated ack MUST be rejected.
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'X')))
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, src.InjectedEvents(), "input before correlated observation ack must be rejected")
+
+	// Correlated observation ack unlocks exactly one edit without upstream pixel change.
+	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'A')))
+	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, uint32('A'), src.InjectedEvents()[0].Keysym)
+
+	// Same-generation reset (RequireFreshObservation): advances observation_seq
+	// within gen 1, blocks input, and reissues full frame on idle desktop.
+	prevSeq := snap.RequiredObservationSeq
+	mux.RequireFreshObservation()
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, resetFrame, err := ws.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, byte(0x3A), resetFrame[16])
+	_ = ws.SetReadDeadline(time.Time{})
+
+	// Incremental request AFTER reset also does NOT confer readiness without correlated ack.
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'B')))
+	time.Sleep(30 * time.Millisecond)
+	assert.Len(t, src.InjectedEvents(), 1, "input after same-gen reset must stay blocked until new correlated ack")
+
+	// Old observation_seq ack MUST fail; new observation_seq ack succeeds.
+	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", prevSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	require.Eventually(t, func() bool {
+		obs := mux.Gate().PrincipalObservations("op-1")
+		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].RequiredObservationSeq > prevSeq {
+			snap = obs[0]
+			return true
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'C')))
+	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 2 }, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, uint32('C'), src.InjectedEvents()[1].Keysym)
+
+	// Blocked WS writer + early ack attempt + superseded refresh:
+	// Block the writer before WriteMessage; attempt early ack (MUST fail);
+	// supersede with RequireFreshObservation while old write is blocked;
+	// release old write (MUST confer ZERO readiness); then read and ack the
+	// superseding refresh!
+	writeEntered := make(chan struct{}, 4)
+	releaseWrite := make(chan struct{})
+	var blockOnce sync.Once
+	mux.SetBeforeWriteHook(func(viewerID string) {
+		blockOnce.Do(func() {
+			writeEntered <- struct{}{}
+			<-releaseWrite
+		})
+	})
+
+	mux.RequireFreshObservation()
+	<-writeEntered
+	blockedSnap := mux.Gate().PrincipalObservations("op-1")[0]
+	// Early ack before WriteMessage completes MUST fail!
+	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", blockedSnap.RequiredObservationSeq, blockedSnap.SessionGeneration, blockedSnap.ControlGeneration, blockedSnap.Width, blockedSnap.Height))
+
+	// Supersede while the old write is still blocked.
+	mux.RequireFreshObservation()
+	supersededSeq := blockedSnap.RequiredObservationSeq
+	close(releaseWrite)
+
+	// Drain frames until the superseding refresh write completes.
+	for i := 0; i < 2; i++ {
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, _ = ws.ReadMessage()
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+	mux.SetBeforeWriteHook(nil)
+
+	// Superseded seq ack MUST fail; current seq ack succeeds.
+	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", supersededSeq, blockedSnap.SessionGeneration, blockedSnap.ControlGeneration, blockedSnap.Width, blockedSnap.Height))
+	require.Eventually(t, func() bool {
+		obs := mux.Gate().PrincipalObservations("op-1")
+		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].RequiredObservationSeq > supersededSeq {
+			snap = obs[0]
+			return true
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+
+	// Capture lost (OutputPowerOff) invalidates readiness and blocks input.
+	src.PushFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: 1})
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'L')))
+	time.Sleep(30 * time.Millisecond)
+	assert.Len(t, src.InjectedEvents(), 2, "capture loss must block input")
+
+	// Geometry change (48x32) requires fresh write + new-geometry correlated ack.
+	resized := MakeLiveTestFrame(48, 32, 1, 0x5B)
+	src.PushFrame(resized)
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, resizedFrame, err := ws.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, byte(0x5B), resizedFrame[16])
+	_ = ws.SetReadDeadline(time.Time{})
+
+	require.Eventually(t, func() bool {
+		obs := mux.Gate().PrincipalObservations("op-1")
+		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].Width == 48 && obs[0].Height == 32 {
+			snap = obs[0]
+			return true
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond)
+	// Old geometry (32x24) ack MUST fail; new geometry (48x32) ack succeeds!
+	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, 32, 24))
+	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, 48, 32))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'R')))
+	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 3 }, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, uint32('R'), src.InjectedEvents()[2].Keysym)
 }

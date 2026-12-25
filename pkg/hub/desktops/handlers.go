@@ -85,29 +85,39 @@ type ConfirmTargetRequest struct {
 	TargetID string `json:"target_id"`
 }
 
+// AckObservationRequest is the JSON payload for POST /api/v1/desktops/{id}/control/ack-observation.
+type AckObservationRequest struct {
+	ObservationSeq    uint64 `json:"observation_seq"`
+	SessionGeneration int64  `json:"session_generation"`
+	ControlGeneration int64  `json:"control_generation"`
+	Width             uint16 `json:"width"`
+	Height            uint16 `json:"height"`
+}
+
 // DesktopResponse is the sanitized JSON representation of a Desktop.
 // It intentionally never exposes raw broker or host URLs.
 type DesktopResponse struct {
-	ID                  string                      `json:"id"`
-	ProjectID           string                      `json:"project_id"`
-	Name                string                      `json:"name"`
-	Status              string                      `json:"status"`
-	BrokerID            string                      `json:"broker_id,omitempty"`
-	TargetID            string                      `json:"target_id,omitempty"`
-	AllocationID        string                      `json:"allocation_id,omitempty"`
-	SessionGeneration   int64                       `json:"session_generation"`
-	ControlGeneration   int64                       `json:"control_generation"`
-	ActiveOperatorID    string                      `json:"active_operator_id,omitempty"`
-	ActiveOperatorKind  string                      `json:"active_operator_kind,omitempty"`
-	PendingOperatorID   string                      `json:"pending_operator_id,omitempty"`
-	PendingOperatorKind string                      `json:"pending_operator_kind,omitempty"`
-	ControlPaused       bool                        `json:"control_paused"`
-	FrameReady          bool                        `json:"frame_ready"`
-	GrayScreenDetected  bool                        `json:"gray_screen_detected"`
-	ViewerCount         int                         `json:"viewer_count"`
-	StreamPath          string                      `json:"stream_path"`
-	Participants        []*store.DesktopParticipant `json:"participants"`
-	ControlAck          *desktop.ControlAck         `json:"control_ack,omitempty"`
+	ID                  string                              `json:"id"`
+	ProjectID           string                              `json:"project_id"`
+	Name                string                              `json:"name"`
+	Status              string                              `json:"status"`
+	BrokerID            string                              `json:"broker_id,omitempty"`
+	TargetID            string                              `json:"target_id,omitempty"`
+	AllocationID        string                              `json:"allocation_id,omitempty"`
+	SessionGeneration   int64                               `json:"session_generation"`
+	ControlGeneration   int64                               `json:"control_generation"`
+	ActiveOperatorID    string                              `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind  string                              `json:"active_operator_kind,omitempty"`
+	PendingOperatorID   string                              `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind string                              `json:"pending_operator_kind,omitempty"`
+	ControlPaused       bool                                `json:"control_paused"`
+	FrameReady          bool                                `json:"frame_ready"`
+	GrayScreenDetected  bool                                `json:"gray_screen_detected"`
+	ViewerCount         int                                 `json:"viewer_count"`
+	StreamPath          string                              `json:"stream_path"`
+	Participants        []*store.DesktopParticipant         `json:"participants"`
+	ControlAck          *desktop.ControlAck                 `json:"control_ack,omitempty"`
+	Observations        []desktop.ViewerObservationSnapshot `json:"observations,omitempty"`
 }
 
 type apiError struct {
@@ -333,6 +343,9 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 				return
 			case "confirm-target":
 				h.handleControlConfirmTarget(w, r, d, caller)
+				return
+			case "ack-observation":
+				h.handleControlAckObservation(w, r, d, caller)
 				return
 			}
 		}
@@ -777,9 +790,50 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
+	var req AckObservationRequest
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
+	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
+		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
+		return
+	}
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
+		return
+	}
+	if err := adapter.AckObservation(r.Context(), d.BrokerID, d.ID, caller.PrincipalID, req.ObservationSeq, req.SessionGeneration, req.ControlGeneration, req.Width, req.Height); err != nil {
+		writeErr(w, http.StatusConflict, "observation_not_ready", "refresh write has not completed for the specified observation sequence and geometry")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"desktop_id":         d.ID,
+		"principal_id":       caller.PrincipalID,
+		"observation_seq":    req.ObservationSeq,
+		"session_generation": req.SessionGeneration,
+		"control_generation": req.ControlGeneration,
+		"acknowledged":       true,
+	})
+}
+
 // executeControlTransition implements the two-phase host-acknowledged control
-// transition using conditional compare-and-swap commits so concurrent pause,
-// revoke, or delete operations can never be clobbered.
+// transition with zero input admitted during pending and strict durable-state
+// precedence on any failed or ambiguous commit:
+//  1. Reserve G = expectedGen + 1 in DB (paused, pending=target).
+//  2. Host pause-ack at G (fences prior operator, discards queued input,
+//     releases held keys/modifiers).
+//  3. Recheck target eligibility/role before conditional DB commit.
+//  4. Conditional DB commit (WHERE id, deleted_at IS NULL, control_gen=G,
+//     pending_operator_id=target).
+//  5. On failed commit: classify authoritative DB row once using strict 5-row
+//     precedence (never mutate host on deleting, in-flight pending, active
+//     winner, or unreadable/wrong-instance; assist settled pause ONLY if host
+//     is strictly behind G without incrementing).
+//  6. Host activation at committed G (invalidating observation readiness and
+//     scheduling full-frame renewal).
 func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Request, d *store.Desktop, expectedGen int64, targetID, targetKind string, pauseOnly bool) {
 	updated, err := h.deps.Store().AdvanceDesktopControl(r.Context(), d.ID, expectedGen, store.DesktopControlUpdate{
 		ActiveOperatorID:    "",
@@ -824,13 +878,8 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := adapter.ActivateControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration, targetID, targetKind); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate operator")
-		return
-	}
-	// Require fresh frame observation and renewed target confirmation on handback.
-	_ = adapter.RequireFreshObservation(r.Context(), updated.BrokerID, updated.ID)
-
+	// Optional synchronization hook invoked while transition is pending (host
+	// paused, zero input admitted) before conditional DB commit.
 	h.hookMu.RLock()
 	hook := h.beforeCommitHook
 	h.hookMu.RUnlock()
@@ -838,10 +887,16 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		hook()
 	}
 
-	// Conditional commit: succeeds ONLY if control_generation == updated.ControlGeneration
-	// and deleted_at IS NULL, preventing whole-row clobbers of concurrent
-	// pause/revoke/delete transitions.
-	committed, err := h.deps.Store().CommitDesktopControl(r.Context(), updated.ID, updated.ControlGeneration, store.DesktopControlUpdate{
+	// Recheck target participant eligibility immediately before commit.
+	targetPart, partErr := h.deps.Store().GetDesktopParticipant(r.Context(), updated.ID, targetID)
+	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) {
+		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
+		return
+	}
+
+	// Conditional commit: succeeds ONLY if control_generation == updated.ControlGeneration,
+	// pending_operator_id == targetID, and deleted_at IS NULL.
+	committed, err := h.deps.Store().CommitDesktopControl(r.Context(), updated.ID, updated.ControlGeneration, targetID, store.DesktopControlUpdate{
 		ActiveOperatorID:    targetID,
 		ActiveOperatorKind:  targetKind,
 		PendingOperatorID:   "",
@@ -850,23 +905,13 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		Status:              store.DesktopStatusRunning,
 	})
 	if err != nil {
-		// Reconcile against the authoritative DB row rather than blindly
-		// pausing: only pause the host if DB is actually paused or deleted, so
-		// a losing transition never pauses a newer winning active operator.
-		if cur, getErr := h.deps.Store().GetDesktop(r.Context(), updated.ID); getErr == nil {
-			if cur.DeletedAt != nil || cur.ControlPaused {
-				_, _ = adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, cur.ControlGeneration)
-			}
-		}
-		if errors.Is(err, store.ErrVersionConflict) {
-			writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded before commit")
-			return
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusGone, "desktop_deleted", "desktop was deleted before commit")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to commit control transition")
+		h.handleFailedControlCommit(w, r, d, updated, adapter, err)
+		return
+	}
+
+	// Activate on host ONLY AFTER confirmed DB commit (zero input during pending).
+	if err := adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.ControlGeneration, targetID, targetKind); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate committed operator")
 		return
 	}
 
@@ -876,6 +921,48 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleFailedControlCommit reads authoritative DB state once and applies
+// strict 5-row durable-state precedence without speculative host mutations.
+func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Request, orig, reserved *store.Desktop, adapter BrokerAdapter, commitErr error) {
+	cur, getErr := h.deps.Store().GetDesktop(r.Context(), orig.ID)
+	// Row 5: missing, unreadable, inconsistent, or wrong instance -> zero host command.
+	if getErr != nil || cur == nil || cur.ID != orig.ID || cur.AllocationID != orig.AllocationID {
+		if errors.Is(commitErr, store.ErrNotFound) || errors.Is(getErr, store.ErrNotFound) {
+			writeErr(w, http.StatusGone, "desktop_deleted", "desktop no longer exists")
+			return
+		}
+		writeErr(w, http.StatusConflict, "control_state_uncertain", "unable to verify authoritative desktop state; reconciliation required")
+		return
+	}
+	// Row 1: deleting or deleted, regardless of other fields -> never activate; leave cleanup to deletion.
+	if cur.DeletedAt != nil || cur.Status == store.DesktopStatusDeleting || cur.Status == store.DesktopStatusDeleted {
+		writeErr(w, http.StatusGone, "desktop_deleted", "desktop was deleted before commit")
+		return
+	}
+	// Row 2: live, PendingOperatorID non-empty (even if ControlPaused) -> in flight; ZERO host mutation.
+	if cur.PendingOperatorID != "" {
+		writeErr(w, http.StatusConflict, "control_transition_in_flight", "another control transition is in flight")
+		return
+	}
+	// Row 3: live, no pending, unpaused with active operator -> preserve winner; ZERO host mutation.
+	if !cur.ControlPaused && cur.ActiveOperatorID != "" {
+		writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded by active operator")
+		return
+	}
+	// Row 4: live, no pending, no active, paused -> settled pause intent;
+	// assist ONLY by repeating existing pause at cur.ControlGeneration if host
+	// is strictly behind (never increment, never compute G+1).
+	if cur.ControlPaused && cur.ActiveOperatorID == "" && cur.PendingOperatorID == "" {
+		if st, ok := adapter.StreamStatus(r.Context(), cur.BrokerID, cur.ID); ok && st.ControlGeneration < cur.ControlGeneration {
+			_, _ = adapter.PauseAndAckControl(r.Context(), cur.BrokerID, cur.ID, cur.ControlGeneration)
+		}
+		writeErr(w, http.StatusConflict, "control_generation_conflict", "desktop control is paused")
+		return
+	}
+	// Inconsistent row -> zero host mutation.
+	writeErr(w, http.StatusConflict, "control_state_uncertain", "desktop control state changed concurrently")
 }
 
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -936,11 +1023,15 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 	var frameReady bool
 	grayDetected := true
 	var viewerCount int
+	var observations []desktop.ViewerObservationSnapshot
 	if adapter := h.deps.BrokerAdapter(); adapter != nil && d.BrokerID != "" {
 		if st, ok := adapter.StreamStatus(ctx, d.BrokerID, d.ID); ok {
 			frameReady = st.FrameReady
 			grayDetected = st.GrayScreenDetected
 			viewerCount = st.ViewerCount
+		}
+		if caller, ok := h.deps.CallerIdentity(ctx); ok {
+			observations = adapter.PrincipalObservations(ctx, d.BrokerID, d.ID, caller.PrincipalID)
 		}
 	}
 	return DesktopResponse{
@@ -964,5 +1055,6 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 		StreamPath:          "/api/v1/desktops/" + d.ID + "/stream",
 		Participants:        participants,
 		ControlAck:          ack,
+		Observations:        observations,
 	}, nil
 }

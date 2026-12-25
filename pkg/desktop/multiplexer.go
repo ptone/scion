@@ -75,27 +75,41 @@ type ViewerIdentity struct {
 	Role          string // "owner", "operator", "viewer"
 }
 
+// outboundFrame binds an encoded RFB framebuffer update to the exact capture
+// and observation metadata that produced it so the WS writer records delivery
+// only after WriteMessage succeeds and revalidates against current gate state.
+type outboundFrame struct {
+	payload    []byte
+	sessionGen int64
+	controlGen int64
+	obsSeq     uint64
+	width      uint16
+	height     uint16
+	frameSeq   uint64
+	healthy    bool
+}
+
 // viewerConn represents one connected downstream WebSocket RFB viewer.
 type viewerConn struct {
 	id          string
 	identity    ViewerIdentity
 	conn        *websocket.Conn
-	sendCh      chan []byte
+	sendCh      chan outboundFrame
 	closeOnce   sync.Once
 	closedCh    chan struct{}
 	sendBlocked atomic.Bool
 }
 
-func (v *viewerConn) enqueue(payload []byte) {
+func (v *viewerConn) enqueue(frame outboundFrame) {
 	select {
 	case <-v.closedCh:
 		return
 	default:
 	}
 	// Coalesce to the single latest frame: drop any unread older frame before
-	// inserting payload so memory is O(1) per viewer and viewers see fresh state.
+	// inserting frame so memory is O(1) per viewer and viewers see fresh state.
 	select {
-	case v.sendCh <- payload:
+	case v.sendCh <- frame:
 		return
 	default:
 		select {
@@ -104,7 +118,7 @@ func (v *viewerConn) enqueue(payload []byte) {
 		default:
 		}
 		select {
-		case v.sendCh <- payload:
+		case v.sendCh <- frame:
 		default:
 		}
 	}
@@ -124,19 +138,21 @@ func (v *viewerConn) close() {
 // connection order (driver-first or observer-first), while routing all
 // client-to-server input through the authoritative InputGate.
 type SessionMultiplexer struct {
-	mu           sync.RWMutex
-	desktopID    string
-	desktopName  string
-	source       CaptureSource
-	gate         *InputGate
-	viewers      map[string]*viewerConn
-	maxViewers   int
-	wsReadLimit  int64
-	latestFrame  *Framebuffer
-	closed       bool
-	cancelSource context.CancelFunc
-	viewerSeq    atomic.Int64
-	upgrader     websocket.Upgrader
+	mu              sync.RWMutex
+	desktopID       string
+	desktopName     string
+	source          CaptureSource
+	gate            *InputGate
+	viewers         map[string]*viewerConn
+	revocationEpoch uint64
+	maxViewers      int
+	wsReadLimit     int64
+	latestFrame     *Framebuffer
+	closed          bool
+	cancelSource    context.CancelFunc
+	viewerSeq       atomic.Int64
+	upgrader        websocket.Upgrader
+	beforeWriteHook func(viewerID string)
 }
 
 // NewSessionMultiplexer creates a single-capture multiplexer backed by source.
@@ -145,6 +161,7 @@ func NewSessionMultiplexer(desktopID, desktopName string, sessionGen, controlGen
 		desktopName = "Scion Desktop"
 	}
 	gate := NewInputGate(sessionGen, controlGen, source)
+	gate.SetInstanceID(desktopID)
 	m := &SessionMultiplexer{
 		desktopID:   desktopID,
 		desktopName: desktopName,
@@ -165,6 +182,93 @@ func NewSessionMultiplexer(desktopID, desktopName string, sessionGen, controlGen
 		m.onUpstreamFrame(initial)
 	}
 	return m
+}
+
+// SetBeforeWriteHook installs an optional hook invoked in the WebSocket writer
+// goroutine immediately before WriteMessage (for deterministic blocked-writer
+// and superseded-refresh tests).
+func (m *SessionMultiplexer) SetBeforeWriteHook(fn func(viewerID string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.beforeWriteHook = fn
+}
+
+// UpdatePrincipalRole updates the cached role for all live viewers of
+// principalID under m.mu and advances revocationEpoch so concurrent upgrades
+// observe the updated role atomically.
+func (m *SessionMultiplexer) UpdatePrincipalRole(principalID, newRole string) {
+	m.mu.Lock()
+	m.revocationEpoch++
+	for _, v := range m.viewers {
+		if v.identity.PrincipalID == principalID {
+			v.identity.Role = newRole
+		}
+	}
+	m.gate.UpdateViewerRoles(principalID, newRole)
+	m.mu.Unlock()
+}
+
+// ScheduleRenewal enqueues a complete healthy current full frame for every
+// connected viewer that currently owes observation renewal (including on an
+// idle desktop with no upstream pixel changes).
+func (m *SessionMultiplexer) ScheduleRenewal() {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return
+	}
+	cur := m.latestFrame
+	viewers := make([]*viewerConn, 0, len(m.viewers))
+	for _, v := range m.viewers {
+		viewers = append(viewers, v)
+	}
+	m.mu.RUnlock()
+
+	if cur == nil || cur.OutputPowerOff || !cur.CaptureHealthy || cur.CaptureStalled || cur.Width == 0 || cur.Height == 0 {
+		return
+	}
+	st := m.gate.Status()
+	if !st.FrameReady {
+		return
+	}
+	encoded := EncodeRFBFramebufferUpdateRaw(cur)
+	if len(encoded) == 0 {
+		return
+	}
+	for _, v := range viewers {
+		needs, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
+		if !needs || obsSeq == 0 {
+			continue
+		}
+		v.enqueue(outboundFrame{
+			payload:    encoded,
+			sessionGen: sessGen,
+			controlGen: ctrlGen,
+			obsSeq:     obsSeq,
+			width:      cur.Width,
+			height:     cur.Height,
+			frameSeq:   cur.Sequence,
+			healthy:    true,
+		})
+	}
+}
+
+// ActivateOperator activates principalID on the host gate for expectedGen and
+// immediately schedules full-frame renewal for connected viewers so idle
+// desktops progress without upstream pixel change.
+func (m *SessionMultiplexer) ActivateOperator(expectedGen int64, principalID, principalKind string) error {
+	if err := m.gate.ActivateOperator(expectedGen, principalID, principalKind); err != nil {
+		return err
+	}
+	m.ScheduleRenewal()
+	return nil
+}
+
+// RequireFreshObservation invalidates viewer observation readiness and
+// immediately schedules full-frame renewal for connected viewers.
+func (m *SessionMultiplexer) RequireFreshObservation() {
+	m.gate.RequireFreshObservation()
+	m.ScheduleRenewal()
 }
 
 // SetCheckOrigin overrides the WebSocket Origin validator (e.g. with the Hub's
@@ -220,6 +324,7 @@ func (m *SessionMultiplexer) LiveViewerCount() int {
 // were the active operator.
 func (m *SessionMultiplexer) DisconnectPrincipal(principalID string) {
 	m.mu.Lock()
+	m.revocationEpoch++
 	var toClose []*viewerConn
 	for id, v := range m.viewers {
 		if v.identity.PrincipalID == principalID {
@@ -291,10 +396,17 @@ func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
 	}
 	isHealthy := fb.CaptureHealthy && !fb.CaptureStalled && !fb.OutputPowerOff
 	for _, v := range viewers {
-		v.enqueue(encoded)
-		if isHealthy {
-			m.gate.RecordFrameDeliveredToViewer(v.id, fb)
-		}
+		_, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
+		v.enqueue(outboundFrame{
+			payload:    encoded,
+			sessionGen: sessGen,
+			controlGen: ctrlGen,
+			obsSeq:     obsSeq,
+			width:      fb.Width,
+			height:     fb.Height,
+			frameSeq:   fb.Sequence,
+			healthy:    isHealthy,
+		})
 	}
 }
 
@@ -342,7 +454,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		id:       viewerID,
 		identity: ident,
 		conn:     ws,
-		sendCh:   make(chan []byte, 1),
+		sendCh:   make(chan outboundFrame, 1),
 		closedCh: make(chan struct{}),
 	}
 
@@ -357,39 +469,66 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		return err
 	}
 
-	m.mu.Lock()
-	if m.closed || len(m.viewers) >= m.maxViewers {
-		m.mu.Unlock()
-		vc.close()
-		return errors.New("desktop session unavailable")
-	}
-	if recheck != nil {
-		role, stillAllowed := recheck()
-		if !stillAllowed {
+	// Register viewer without holding m.mu across DB I/O: check revocationEpoch
+	// before calling recheck outside the lock, then validate epoch + register
+	// both mux viewer and gate role atomically inside m.mu.
+	const maxRecheckAttempts = 3
+	registered := false
+	for attempt := 0; attempt < maxRecheckAttempts; attempt++ {
+		m.mu.RLock()
+		epochBefore := m.revocationEpoch
+		m.mu.RUnlock()
+
+		if recheck != nil {
+			role, stillAllowed := recheck()
+			if !stillAllowed {
+				vc.close()
+				return errors.New("participant access revoked during stream handshake")
+			}
+			if role != "" {
+				ident.Role = role
+				vc.identity.Role = role
+			}
+		}
+
+		m.mu.Lock()
+		if m.closed || len(m.viewers) >= m.maxViewers {
 			m.mu.Unlock()
 			vc.close()
-			return errors.New("participant access revoked during stream handshake")
+			return errors.New("desktop session unavailable")
 		}
-		if role != "" {
-			ident.Role = role
-			vc.identity.Role = role
+		if recheck != nil && m.revocationEpoch != epochBefore {
+			m.mu.Unlock()
+			continue
 		}
+		m.viewers[viewerID] = vc
+		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
+		latest = m.latestFrame
+		registered = true
+		m.mu.Unlock()
+		break
 	}
-	m.viewers[viewerID] = vc
-	latest = m.latestFrame
-	m.mu.Unlock()
+	if !registered {
+		vc.close()
+		return errors.New("concurrent revocation raced with stream registration")
+	}
 
-	m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
-
-	// Immediately deliver the latest non-empty frame so late-joining viewers
+	// Immediately enqueue the latest non-empty frame so late-joining viewers
 	// (in either driver-first or observer-first order) see the live screen
-	// right away without waiting for a new upstream change.
+	// right away; delivery is recorded strictly AFTER WriteMessage succeeds.
 	if latest != nil && !latest.OutputPowerOff && latest.Width > 0 && latest.Height > 0 {
 		if encoded := EncodeRFBFramebufferUpdateRaw(latest); len(encoded) > 0 {
-			vc.enqueue(encoded)
-			if latest.CaptureHealthy && !latest.CaptureStalled {
-				m.gate.RecordFrameDeliveredToViewer(viewerID, latest)
-			}
+			_, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(viewerID)
+			vc.enqueue(outboundFrame{
+				payload:    encoded,
+				sessionGen: sessGen,
+				controlGen: ctrlGen,
+				obsSeq:     obsSeq,
+				width:      latest.Width,
+				height:     latest.Height,
+				frameSeq:   latest.Sequence,
+				healthy:    latest.CaptureHealthy && !latest.CaptureStalled,
+			})
 		}
 	}
 
@@ -398,22 +537,31 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		delete(m.viewers, viewerID)
 		m.mu.Unlock()
 		// Disconnecting a viewer leaves the underlying desktop allocation alive
-		// and pauses control if the active operator disconnected.
+		// and pauses control if the active operator's last tab disconnected.
 		m.gate.UnregisterViewer(viewerID)
 		vc.close()
 	}()
 
-	// Writer goroutine.
+	// Writer goroutine: delivery is recorded strictly AFTER WriteMessage succeeds.
 	go func() {
 		for {
 			select {
 			case <-vc.closedCh:
 				return
-			case payload := <-vc.sendCh:
+			case item := <-vc.sendCh:
+				m.mu.RLock()
+				hook := m.beforeWriteHook
+				m.mu.RUnlock()
+				if hook != nil {
+					hook(viewerID)
+				}
 				_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := ws.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+				if err := ws.WriteMessage(websocket.BinaryMessage, item.payload); err != nil {
 					vc.close()
 					return
+				}
+				if item.healthy && item.obsSeq > 0 {
+					m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
 				}
 			}
 		}
@@ -428,23 +576,28 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		if msgType != websocket.BinaryMessage || len(data) == 0 {
 			continue
 		}
-		// Handle FramebufferUpdateRequest as both a frame refresh request and
-		// (when incremental after a valid frame was already delivered) an
-		// observation-readiness acknowledgement for this connection.
+		// FramebufferUpdateRequest NEVER confers observation readiness on its
+		// own; an incremental request while renewal is owed triggers a full
+		// refresh even on an idle desktop with unchanged pixels.
 		if data[0] == RFBMsgFramebufferUpdateRequest && len(data) >= 10 {
 			incremental := data[1] != 0
-			if incremental {
-				_ = m.gate.AckViewerObservation(viewerID)
-			} else {
+			needs, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(viewerID)
+			if !incremental || needs {
 				m.mu.RLock()
 				cur := m.latestFrame
 				m.mu.RUnlock()
 				if cur != nil && !cur.OutputPowerOff && cur.Width > 0 && cur.Height > 0 {
 					if encoded := EncodeRFBFramebufferUpdateRaw(cur); len(encoded) > 0 {
-						vc.enqueue(encoded)
-						if cur.CaptureHealthy && !cur.CaptureStalled {
-							m.gate.RecordFrameDeliveredToViewer(viewerID, cur)
-						}
+						vc.enqueue(outboundFrame{
+							payload:    encoded,
+							sessionGen: sessGen,
+							controlGen: ctrlGen,
+							obsSeq:     obsSeq,
+							width:      cur.Width,
+							height:     cur.Height,
+							frameSeq:   cur.Sequence,
+							healthy:    cur.CaptureHealthy && !cur.CaptureStalled,
+						})
 					}
 				}
 			}

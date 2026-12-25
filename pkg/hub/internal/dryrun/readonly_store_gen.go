@@ -346,7 +346,7 @@ func (r *ReadOnlyStore) CloseUsageGroupChargingEpisodeIfInactive(_ context.Conte
 	return nil, false, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) CommitDesktopControl(_ context.Context, _ string, _ int64, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+func (r *ReadOnlyStore) CommitDesktopControl(_ context.Context, _ string, _ int64, _ string, _ store.DesktopControlUpdate) (*store.Desktop, error) {
 	return nil, ErrReadOnly
 }
 

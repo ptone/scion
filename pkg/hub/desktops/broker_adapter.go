@@ -169,7 +169,8 @@ func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, d
 	return alloc.Mux.Gate().PauseAndAcknowledge(newControlGen), nil
 }
 
-// ActivateControl enables principalID on the host input gate for controlGen.
+// ActivateControl enables principalID on the host input gate for controlGen
+// and schedules full-frame renewal for connected viewers.
 func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID string, controlGen int64, principalID, principalKind string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
@@ -179,7 +180,35 @@ func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desk
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.Gate().ActivateOperator(controlGen, principalID, principalKind)
+	return alloc.Mux.ActivateOperator(controlGen, principalID, principalKind)
+}
+
+// AckObservation records a correlated viewer observation acknowledgment after
+// the WebSocket writer completed writing that refresh.
+func (a *LocalBrokerAdapter) AckObservation(ctx context.Context, brokerID, desktopID, principalID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.Gate().AckObservationByPrincipal(principalID, obsSeq, sessionGen, controlGen, width, height)
+}
+
+// PrincipalObservations returns correlated observation snapshots for
+// principalID's live viewer connections.
+func (a *LocalBrokerAdapter) PrincipalObservations(ctx context.Context, brokerID, desktopID, principalID string) []desktop.ViewerObservationSnapshot {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return nil
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	return alloc.Mux.Gate().PrincipalObservations(principalID)
 }
 
 // ConfirmTarget records explicit operator/agent target confirmation on the host
@@ -197,7 +226,7 @@ func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, deskto
 }
 
 // RequireFreshObservation invalidates viewer observation and target confirmation
-// on the host input gate.
+// on the host input gate and schedules full-frame renewal.
 func (a *LocalBrokerAdapter) RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
@@ -207,12 +236,12 @@ func (a *LocalBrokerAdapter) RequireFreshObservation(ctx context.Context, broker
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	alloc.Mux.Gate().RequireFreshObservation()
+	alloc.Mux.RequireFreshObservation()
 	return nil
 }
 
 // UpdatePrincipalRole updates the cached role of live viewer connections for
-// principalID.
+// principalID atomically under the multiplexer lock.
 func (a *LocalBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
@@ -222,7 +251,7 @@ func (a *LocalBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, 
 	if !ok || alloc.Mux == nil {
 		return nil
 	}
-	alloc.Mux.Gate().UpdateViewerRoles(principalID, newRole)
+	alloc.Mux.UpdatePrincipalRole(principalID, newRole)
 	return nil
 }
 
