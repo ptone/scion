@@ -41,6 +41,8 @@ import {
   computeStats,
   mapLogicalHostPointToCss,
   runComparison,
+  verifyTextInsertionAtSelection,
+  classifyObserverMutation,
 } from './compare.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -73,6 +75,8 @@ function createMockDesktopServer() {
     failReadbackWhenLocked: false,
     failReadbackAfterCalls: 0,
     readbackCalls: 0,
+    insertAtCaret: true,
+    ignoreKeyChars: '',
     revision: 1,
   };
   const sseClients = new Set();
@@ -80,6 +84,7 @@ function createMockDesktopServer() {
   function broadcast() {
     const payload = `data: ${JSON.stringify({
       text: state.text,
+      selStart: state.selStart,
       clicks: state.clicks,
       lastClick: state.lastClick,
       locked: state.locked,
@@ -98,9 +103,22 @@ function createMockDesktopServer() {
     }
   }
 
+  // Host editors insert at the caret; insertAtCaret=false keeps the legacy append-only behavior.
+  function insertText(chunk) {
+    if (state.insertAtCaret) {
+      state.text = state.text.slice(0, state.selStart) + chunk + state.text.slice(state.selStart);
+      state.selStart += chunk.length;
+    } else {
+      state.text += chunk;
+      state.selStart = state.text.length;
+    }
+  }
+
   function resetState(overrides = {}) {
-    state.text = '';
-    state.selStart = 0;
+    state.text = overrides.text ?? '';
+    state.selStart = overrides.selStart ?? 0;
+    state.insertAtCaret = overrides.insertAtCaret ?? true;
+    state.ignoreKeyChars = overrides.ignoreKeyChars ?? '';
     state.clicks = 0;
     state.lastClick = null;
     state.focused = true;
@@ -252,7 +270,9 @@ function createMockDesktopServer() {
       ctx.font = '20px monospace';
       ctx.fillText('Clicks: ' + currentState.clicks, pad + 18, 102);
 
-      const shownText = '> ' + currentState.text.slice(-48);
+      // Show a window around the caret so mid-line insertions are visible.
+      const caret = typeof currentState.selStart === 'number' ? currentState.selStart : currentState.text.length;
+      const shownText = '> ' + currentState.text.slice(Math.max(0, caret - 40), caret + 8);
       ctx.fillStyle = '#003049';
       ctx.font = '24px monospace';
       ctx.fillText(shownText, pad + 18, 152);
@@ -480,12 +500,14 @@ function createMockDesktopServer() {
               }
             } else if (msg.type === 'end') {
               state.selStart = state.text.length;
-            } else if (msg.type === 'key' && typeof msg.char === 'string') {
-              state.text += msg.char;
-              state.selStart = state.text.length;
+            } else if (
+              msg.type === 'key' &&
+              typeof msg.char === 'string' &&
+              !state.ignoreKeyChars.includes(msg.char)
+            ) {
+              insertText(msg.char);
             } else if (msg.type === 'paste' && typeof msg.text === 'string') {
-              state.text += msg.text;
-              state.selStart = state.text.length;
+              insertText(msg.text);
             }
             state.revision += 1;
             broadcast();
@@ -566,6 +588,7 @@ function createMockDesktopServer() {
     server,
     state,
     resetState,
+    getText: () => state.text,
     async listen() {
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const { port } = server.address();
@@ -591,7 +614,72 @@ async function assertValidPng(filePath) {
   );
 }
 
+function runInsertionOracleChecks() {
+  const before = { text: 'abcdefghijklmnopqrstuvwxyz0123', selStart: 10, selEnd: 10 };
+  for (const inserted of ['OK', 'CONT', 'RECONNECT-EDIT']) {
+    const after = { text: `${before.text.slice(0, 10)}${inserted}${before.text.slice(10)}` };
+    assert.equal(
+      verifyTextInsertionAtSelection(before, after, inserted),
+      true,
+      `mid-line insertion of ${inserted} should pass`,
+    );
+    // End-append is no longer a valid result when the caret is mid-line.
+    assert.equal(
+      verifyTextInsertionAtSelection(before, { text: `${before.text}${inserted}` }, inserted),
+      false,
+    );
+    // Corrupted prefix, suffix, or inserted text must fail.
+    assert.equal(
+      verifyTextInsertionAtSelection(before, { text: `X${after.text.slice(1)}` }, inserted),
+      false,
+    );
+    assert.equal(
+      verifyTextInsertionAtSelection(before, { text: `${after.text.slice(0, -1)}X` }, inserted),
+      false,
+    );
+    assert.equal(
+      verifyTextInsertionAtSelection(before, { text: after.text.replace(inserted, 'zz') }, inserted),
+      false,
+    );
+  }
+  // Non-empty selection is replaced by the insertion.
+  assert.equal(
+    verifyTextInsertionAtSelection({ text: 'hello world', selStart: 5, selEnd: 11 }, { text: 'helloOK' }, 'OK'),
+    true,
+  );
+  // Fail closed on missing or inconsistent selection / non-string text.
+  for (const bad of [
+    { text: 'abc', selStart: null, selEnd: null },
+    { text: 'abc', selStart: 1, selEnd: null },
+    { text: 'abc', selStart: 1.5, selEnd: 2 },
+    { text: 'abc', selStart: 2, selEnd: 1 },
+    { text: 'abc', selStart: -1, selEnd: 1 },
+    { text: 'abc', selStart: 1, selEnd: 4 },
+    { text: 5, selStart: 0, selEnd: 0 },
+  ]) {
+    assert.equal(verifyTextInsertionAtSelection(bad, { text: 'abcOK' }, 'OK'), false);
+  }
+  assert.equal(
+    verifyTextInsertionAtSelection({ text: 'abc', selStart: 3, selEnd: 3 }, { text: null }, 'OK'),
+    false,
+  );
+
+  // Observer mutation is derived only from observer-caused signals.
+  const clean = {
+    driverSurfaceChangedByObserver: false,
+    observerSurfaceChangedByObserver: false,
+    hostUnchangedByObserver: true,
+  };
+  assert.equal(classifyObserverMutation(clean), false);
+  assert.equal(classifyObserverMutation({ ...clean, hostUnchangedByObserver: null }), false);
+  assert.equal(classifyObserverMutation({ ...clean, hostUnchangedByObserver: false }), true);
+  assert.equal(classifyObserverMutation({ ...clean, driverSurfaceChangedByObserver: true }), true);
+  assert.equal(classifyObserverMutation({ ...clean, observerSurfaceChangedByObserver: true }), true);
+  console.log('[PASS] selection-aware insertion oracle and observer-mutation classifier');
+}
+
 async function runUnitChecks() {
+  runInsertionOracleChecks();
   const parsed = parseArgs([
     '--transport=novnc',
     '--url',
@@ -770,6 +858,81 @@ async function runSelfTests() {
     console.log(
       '[PASS] TightVNC/noVNC full run (caret-exclusive ROI, both join orders, host resize, CDP shaping labels)',
     );
+
+    // 1b. Caret mid-line: second-viewer follow-ups and reconnect edit land at the caret
+    const midText = 'abcdefghijklmnopqrstuvwxyz0123';
+    const novncEnv = {
+      ...process.env,
+      NOVNC_URL: `${baseUrl}/vnc.html`,
+      VNC_CTRL_PASS: MOCK_CTRL_PASS,
+      VNC_VIEW_PASS: MOCK_VIEW_PASS,
+    };
+    mock.resetState({ text: midText, selStart: 10, insertAtCaret: true });
+    const { report: midSvReport } = await runComparison(
+      {
+        transport: 'novnc',
+        scenario: 'second-viewer',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: path.join(tmpRoot, 'novnc-mid-second-viewer'),
+      },
+      novncEnv,
+    );
+    const midSv = midSvReport.scenarios['second-viewer'];
+    assert.equal(midSv.observerIsolation, 'enforced_read_only');
+    assert.equal(midSv.driverContinuityAfterObserverDisconnectBothOrders, true);
+    for (const order of [midSv.orders.driverThenObserver, midSv.orders.observerThenDriver]) {
+      assert.equal(order.observerRestrictions.driverStillFunctionalWithoutRefocus, true);
+      assert.equal(order.independentDisconnect.driverContinuityAfterObserverDisconnect, true);
+    }
+    assert.equal(mock.getText().endsWith('CONT'), false, 'caret must still be mid-line');
+    console.log('[PASS] second-viewer scores mid-line OK/CONT insertions');
+
+    // Observer-mutation vs driver-continuity split: failed driver follow-up must not
+    // be reported as observer mutation.
+    mock.resetState({ text: midText, selStart: 10, insertAtCaret: true, ignoreKeyChars: 'OK' });
+    const { report: splitReport } = await runComparison(
+      {
+        transport: 'novnc',
+        scenario: 'second-viewer',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: path.join(tmpRoot, 'novnc-split'),
+      },
+      novncEnv,
+    );
+    const splitSv = splitReport.scenarios['second-viewer'];
+    for (const order of [splitSv.orders.driverThenObserver, splitSv.orders.observerThenDriver]) {
+      assert.equal(order.observerRestrictions.hostUnchangedByObserver, true);
+      assert.equal(order.observerRestrictions.driverStillFunctionalWithoutRefocus, false);
+      assert.equal(order.observerRestrictions.driverDisplaced, true);
+      assert.equal(order.observerRestrictions.classification, 'enforced_read_only');
+    }
+    assert.equal(splitSv.observerIsolation, 'enforced_read_only');
+    console.log('[PASS] failed driver follow-up does not reclassify observer as unrestricted');
+
+    mock.resetState({ text: midText, selStart: 10, insertAtCaret: true });
+    const { report: midRcReport } = await runComparison(
+      {
+        transport: 'novnc',
+        scenario: 'reconnect',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: path.join(tmpRoot, 'novnc-mid-reconnect'),
+      },
+      novncEnv,
+    );
+    const midRc = midRcReport.scenarios.reconnect;
+    assert.equal(midRc.postReconnectEditLanded, true);
+    assert.equal(mock.getText().includes('RECONNECT-EDIT'), true);
+    assert.equal(mock.getText().endsWith('RECONNECT-EDIT'), false, 'post-click caret must be mid-line');
+    console.log('[PASS] reconnect edit scored from post-click caret (mid-line)');
 
     // -------------------------------------------------------------------------
     // 2. Fail-closed observer enforcement when readback is absent or passwords equal

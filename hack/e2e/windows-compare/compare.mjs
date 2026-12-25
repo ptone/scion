@@ -1332,8 +1332,11 @@ async function runTypingScenario(browser, opts, targetCfg, outDir, secrets) {
     let isolatedHostVerification = null;
     if (opts.readbackCmd) {
       if (hostBeforeRes.ok && hostAfterIsoRes.ok) {
-        const expectedText = hostBeforeRes.state.text + opts.text;
-        const exactMatch = hostAfterIsoRes.state.text === expectedText;
+        const exactMatch = verifyTextInsertionAtSelection(
+          hostBeforeRes.state,
+          hostAfterIsoRes.state,
+          opts.text,
+        );
         isolatedHostVerification = {
           status: 'ok',
           exactMatch,
@@ -1380,7 +1383,11 @@ async function runTypingScenario(browser, opts, targetCfg, outDir, secrets) {
       surfaceChanged: burstPostSample.digest !== burstPreSample.digest,
       hostExactMatch:
         burstBeforeRes.ok && burstAfterRes.ok
-          ? burstAfterRes.state.text === burstBeforeRes.state.text + opts.burstText
+          ? verifyTextInsertionAtSelection(
+              burstBeforeRes.state,
+              burstAfterRes.state,
+              opts.burstText,
+            )
           : null,
       readbackErrorKind:
         opts.readbackCmd && (!burstBeforeRes.ok || !burstAfterRes.ok)
@@ -1584,7 +1591,7 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
       const driverStillFunctionalWithoutRefocus =
         drvFollowDelta.changed &&
         (hostPreFollowupRes.ok && hostPostFollowupRes.ok
-          ? hostPostFollowupRes.state.text === `${hostPreFollowupRes.state.text}OK`
+          ? verifyTextInsertionAtSelection(hostPreFollowupRes.state, hostPostFollowupRes.state, 'OK')
           : true);
 
       const observerAttemptPng = await captureSurfacePng(
@@ -1593,16 +1600,17 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
         path.join(outDir, `second-viewer-observer-attempt-${suffix}.png`),
       );
 
-      // Fail closed unless server-enforced read-only is positively proven.
-      const anyMutation =
-        driverSurfaceChangedByObserver ||
-        observerSurfaceChangedByObserver ||
-        hostUnchangedByObserver === false ||
-        !driverStillFunctionalWithoutRefocus;
+      // Observer mutation is judged only from observer-caused signals; driver
+      // continuity is reported separately and never implies observer mutation.
+      const observerMutated = classifyObserverMutation({
+        driverSurfaceChangedByObserver,
+        observerSurfaceChangedByObserver,
+        hostUnchangedByObserver,
+      });
 
       let classification;
       let unprovenReason = null;
-      if (anyMutation) {
+      if (observerMutated) {
         classification = 'transport_gap_unrestricted_observer';
       } else if (targetCfg.observerClientViewOnlyToggle) {
         classification = 'client_toggle_server_enforcement_unproven';
@@ -1649,7 +1657,7 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
         driverContinuityAfterObserverDisconnect:
           drvDiscDelta.changed &&
           (hostPreDiscRes.ok && hostPostDiscRes.ok
-            ? hostPostDiscRes.state.text === `${hostPreDiscRes.state.text}CONT`
+            ? verifyTextInsertionAtSelection(hostPreDiscRes.state, hostPostDiscRes.state, 'CONT')
             : true),
         note: 'Voluntary observer disconnect confirms continuity only; selective server revocation requires separate host-side verification.',
       };
@@ -1711,6 +1719,36 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
       observerThenDriver,
     },
   };
+}
+
+/** True when any observer-caused signal shows the observer mutated the session. */
+export function classifyObserverMutation({
+  driverSurfaceChangedByObserver,
+  observerSurfaceChangedByObserver,
+  hostUnchangedByObserver,
+}) {
+  return (
+    driverSurfaceChangedByObserver ||
+    observerSurfaceChangedByObserver ||
+    hostUnchangedByObserver === false
+  );
+}
+
+/**
+ * Selection-aware insertion oracle. The host editor inserts at the caret, so
+ * the expected result is: unchanged prefix + inserted text + unchanged suffix.
+ * Fails closed when the caret/selection is unavailable or inconsistent.
+ */
+export function verifyTextInsertionAtSelection(beforeState, afterState, expectedInserted) {
+  if (!beforeState || !afterState) return false;
+  if (typeof beforeState.text !== 'string' || typeof afterState.text !== 'string') return false;
+  if (typeof expectedInserted !== 'string') return false;
+  const { selStart, selEnd } = beforeState;
+  if (!Number.isInteger(selStart) || !Number.isInteger(selEnd)) return false;
+  if (!(selStart >= 0 && selStart <= selEnd && selEnd <= beforeState.text.length)) return false;
+  const prefix = beforeState.text.slice(0, selStart);
+  const suffix = beforeState.text.slice(selEnd);
+  return afterState.text === prefix + expectedInserted + suffix;
 }
 
 /**
@@ -1946,7 +1984,7 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       postResizeEditLanded:
         editDelta.changed &&
         (hostPreEditRes.ok && hostAfterEditRes.ok
-          ? hostAfterEditRes.state.text === `${hostPreEditRes.state.text}RESIZE-OK`
+          ? verifyTextInsertionAtSelection(hostPreEditRes.state, hostAfterEditRes.state, 'RESIZE-OK')
           : true),
       steps,
       artifacts: { postEditPng },
@@ -2019,9 +2057,8 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir, secrets) {
     const target = await resolveClickTarget(secondSession.page, opts);
     await secondSession.page.mouse.click(target.x, target.y);
     await secondSession.page.waitForTimeout(opts.settleMs);
-    const hostPreEditRes = hostAfterRes.ok
-      ? hostAfterRes
-      : await safeReadHostEditorState(opts, secrets);
+    // Read after the click settles: the click moves the caret.
+    const hostPreEditRes = await safeReadHostEditorState(opts, secrets);
     const editorOffset = { x: opts.editorX, y: opts.editorY };
     const editWatch = secondSession.page.evaluate(
       ({ sel, roi, offset, timeoutMs }) =>
@@ -2053,7 +2090,7 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir, secrets) {
       postReconnectEditLanded:
         editDelta.changed &&
         (hostPreEditRes.ok && hostPostEditRes.ok
-          ? hostPostEditRes.state.text === `${hostPreEditRes.state.text}RECONNECT-EDIT`
+          ? verifyTextInsertionAtSelection(hostPreEditRes.state, hostPostEditRes.state, 'RECONNECT-EDIT')
           : true),
       artifacts: {
         beforePng,
