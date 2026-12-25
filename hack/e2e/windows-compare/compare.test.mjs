@@ -55,6 +55,7 @@ const MOCK_VIEW_PASS = 'ViewPass_Disposable_4419';
 function createMockDesktopServer() {
   const state = {
     text: '',
+    selStart: 0,
     clicks: 0,
     lastClick: null,
     focused: true,
@@ -64,6 +65,7 @@ function createMockDesktopServer() {
     displayWidth: 1280,
     displayHeight: 768,
     resizeEvents: [],
+    misScaledClick: false,
     kickPreviousOnJoin: false,
     failReadbackWhenLocked: false,
     failReadbackAfterCalls: 0,
@@ -95,6 +97,7 @@ function createMockDesktopServer() {
 
   function resetState(overrides = {}) {
     state.text = '';
+    state.selStart = 0;
     state.clicks = 0;
     state.lastClick = null;
     state.focused = true;
@@ -104,6 +107,7 @@ function createMockDesktopServer() {
     state.displayWidth = overrides.displayWidth ?? 1280;
     state.displayHeight = overrides.displayHeight ?? 768;
     state.resizeEvents = [];
+    state.misScaledClick = overrides.misScaledClick ?? false;
     state.kickPreviousOnJoin = overrides.kickPreviousOnJoin ?? false;
     state.failReadbackWhenLocked = overrides.failReadbackWhenLocked ?? false;
     state.failReadbackAfterCalls = overrides.failReadbackAfterCalls ?? 0;
@@ -321,7 +325,9 @@ function createMockDesktopServer() {
 
     window.addEventListener('keydown', (e) => {
       if (!authenticated || kicked) return;
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === 'End') {
+        sendInput({ type: 'end' });
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         sendInput({ type: 'key', char: e.key });
       }
     });
@@ -407,8 +413,8 @@ function createMockDesktopServer() {
           title: 'Untitled - Notepad',
           focused: state.focused && !state.locked,
           text: state.text,
-          selStart: state.text.length,
-          selEnd: state.text.length,
+          selStart: state.selStart,
+          selEnd: state.selStart,
         }),
       );
       return;
@@ -452,10 +458,17 @@ function createMockDesktopServer() {
             if (msg.type === 'click') {
               state.clicks += 1;
               state.lastClick = { x: msg.x, y: msg.y };
+              if (!state.misScaledClick && state.text.length > 0 && msg.x <= 120) {
+                state.selStart = Math.min(state.text.length - 1, Math.max(0, Math.floor((msg.x - 40) / 14)));
+              }
+            } else if (msg.type === 'end') {
+              state.selStart = state.text.length;
             } else if (msg.type === 'key' && typeof msg.char === 'string') {
               state.text += msg.char;
+              state.selStart = state.text.length;
             } else if (msg.type === 'paste' && typeof msg.text === 'string') {
               state.text += msg.text;
+              state.selStart = state.text.length;
             }
             state.revision += 1;
             broadcast();
@@ -802,6 +815,70 @@ async function runSelfTests() {
     assert.equal(resizeFailReport.scenarios.resize.steps[1].intrinsicMatchesTarget, false);
     console.log('[PASS] resize detects silent host-resize failure (intrinsicMatchesTarget=false)');
 
+    // 4b. Mis-scaled post-resize click misses text area (caret does not move)
+    mock.resetState({ hostDrivenSize: true, displayWidth: 1280, displayHeight: 768, misScaledClick: true });
+    const misScaledDir = path.join(tmpRoot, 'resize-misscaled-click');
+    const { report: misScaledReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'resize',
+        typeDelayMs: 20,
+        resizeCmd,
+        readbackCmd,
+        outDir: misScaledDir,
+      },
+      trEnv,
+    );
+    assert.equal(
+      misScaledReport.scenarios.resize.postResizeClickTargetVerified,
+      false,
+      'Expected postResizeClickTargetVerified=false when click does not move caret',
+    );
+    console.log('[PASS] resize detects mis-scaled click that fails to move caret');
+
+    // 4c. Failing --resize-cmd with {WIDTH}/{HEIGHT} and secret marker leaks nothing
+    mock.resetState({ hostDrivenSize: true, displayWidth: 1280, displayHeight: 768 });
+    const resizeSecretDir = path.join(tmpRoot, 'resize-secret-fail');
+    const resizeSecretMarker = 'RESIZE_SECRET_MARKER_888';
+    const failingResizeTemplate = `node -e "console.error('${resizeSecretMarker}_{WIDTH}x{HEIGHT}'); process.exit(1)"`;
+    const { stdout: resizeSecretStdout, stderr: resizeSecretStderr } = await execFileAsync(
+      process.execPath,
+      [
+        COMPARE_SCRIPT,
+        '--transport=tailremote',
+        '--scenario=resize',
+        '--type-delay-ms=20',
+        `--resize-cmd=${failingResizeTemplate}`,
+        '--readback-cmd',
+        readbackCmd,
+        '--out-dir',
+        resizeSecretDir,
+      ],
+      { env: trEnv },
+    );
+    const resizeSecretRaw = await fs.readFile(path.join(resizeSecretDir, 'report.json'), 'utf8');
+    for (const leaked of [resizeSecretMarker, '1920x1080', 'console.error']) {
+      if (leaked === '1920x1080') {
+        // 1920x1080 appears in PNG filename; check specifically that marker+substituted token never leaks
+        assert.equal(
+          resizeSecretRaw.includes(`${resizeSecretMarker}_1920x1080`),
+          false,
+          'Substituted resize command leaked into report.json',
+        );
+      } else {
+        assert.equal(resizeSecretStdout.includes(leaked), false, `Leaked "${leaked}" in stdout`);
+        assert.equal(resizeSecretStderr.includes(leaked), false, `Leaked "${leaked}" in stderr`);
+        assert.equal(resizeSecretRaw.includes(leaked), false, `Leaked "${leaked}" in report.json`);
+      }
+    }
+    const resizeSecretReport = JSON.parse(resizeSecretRaw);
+    assert.equal(resizeSecretReport.scenarios.resize.steps[1].hostResizeOk, false);
+    assert.equal(
+      resizeSecretReport.scenarios.resize.steps[1].hostResizeErrorKind,
+      'resize_cmd_failed',
+    );
+    console.log('[PASS] failing substituted --resize-cmd leaks zero command text or markers');
+
     // -------------------------------------------------------------------------
     // 5. Lock-privacy with blinking 530ms caret:
     //    - maskOnLock=false (blinking caret on stale frame) => stale_frame_privacy_leak
@@ -851,6 +928,31 @@ async function runSelfTests() {
     assert.equal(lockMask.lockPixelsRetained, false);
     await assert.rejects(fs.access(path.join(lockMaskDir, 'lock-after.png')));
     console.log('[PASS] lock-privacy detects real mask/clear and tolerates post-lock readback failure');
+
+    // 5c. Failing --lock-cmd (exit 1) classifies as lock_command_failed, NOT stale_frame_privacy_leak
+    mock.resetState({ maskOnLock: true });
+    const lockCmdFailDir = path.join(tmpRoot, 'lock-cmd-fail');
+    const lockFailMarker = 'LOCK_CMD_SECRET_MARKER_555';
+    const { report: lockCmdFailReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'lock-privacy',
+        lockCmd: `node -e "console.error('${lockFailMarker}'); process.exit(1)"`,
+        waitForLockMs: 500,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: lockCmdFailDir,
+      },
+      trEnv,
+    );
+    const lockCmdFail = lockCmdFailReport.scenarios['lock-privacy'];
+    assert.equal(lockCmdFail.status, 'failed');
+    assert.equal(lockCmdFail.classification, 'lock_command_failed');
+    assert.equal(lockCmdFail.errorKind, 'lock_cmd_failed');
+    assert.notEqual(lockCmdFail.staleFrameLeak, true);
+    const lockCmdFailRaw = await fs.readFile(path.join(lockCmdFailDir, 'report.json'), 'utf8');
+    assert.equal(lockCmdFailRaw.includes(lockFailMarker), false);
+    console.log('[PASS] lock-privacy classifies failing --lock-cmd as lock_command_failed (not privacy leak)');
 
     // -------------------------------------------------------------------------
     // 6. Mid-run --readback-cmd failure resilience (earlier results preserved)

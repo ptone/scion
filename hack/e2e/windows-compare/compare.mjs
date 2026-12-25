@@ -434,11 +434,25 @@ export function resolveChromiumExecutable(explicitPath) {
 }
 
 /**
+ * Builds a strictly sanitized helper failure summary containing ONLY exit code
+ * or signal and errorKind — never Node's raw "Command failed: <cmd>" string
+ * or raw stderr.
+ */
+function formatHelperExecFailure(errorKind, err) {
+  const code = typeof err?.code === 'number' ? err.code : null;
+  const signal = typeof err?.signal === 'string' && err.signal ? err.signal : null;
+  if (code !== null) return `${errorKind} (exit code ${code})`;
+  if (signal !== null) return `${errorKind} (signal ${signal})`;
+  return `${errorKind} (exec error)`;
+}
+
+/**
  * Safely executes the host readback helper (--readback-cmd) returning:
  *   { ok: true, state: { utc, pid, title, focused, text, selStart, selEnd } }
- * or { ok: false, errorKind, error } without throwing uncaught exceptions.
+ * or { ok: false, errorKind, error } without throwing uncaught exceptions
+ * or leaking raw command strings.
  */
-async function safeReadHostEditorState(opts, secrets) {
+async function safeReadHostEditorState(opts) {
   if (!opts.readbackCmd) {
     return { ok: false, errorKind: 'not_configured', state: null };
   }
@@ -462,20 +476,24 @@ async function safeReadHostEditorState(opts, secrets) {
     return {
       ok: false,
       errorKind: 'readback_cmd_failed',
-      error: sanitizeError(err, secrets),
+      error: formatHelperExecFailure('readback_cmd_failed', err),
       state: null,
     };
   }
 }
 
 /**
- * Safely executes the host display-resize helper (--resize-cmd).
+ * Safely executes the host display-resize helper (--resize-cmd), registering
+ * the substituted command in secrets and never leaking raw exec error text.
  */
 async function safeInvokeHostResize(opts, width, height, secrets) {
   if (!opts.resizeCmd) return { ok: false, errorKind: 'not_configured' };
   const cmd = opts.resizeCmd
     .replaceAll('{WIDTH}', String(width))
     .replaceAll('{HEIGHT}', String(height));
+  if (Array.isArray(secrets)) {
+    secrets.push(cmd);
+  }
   try {
     await execAsync(cmd, {
       timeout: 10000,
@@ -490,7 +508,7 @@ async function safeInvokeHostResize(opts, width, height, secrets) {
     return {
       ok: false,
       errorKind: 'resize_cmd_failed',
-      error: sanitizeError(err, secrets),
+      error: formatHelperExecFailure('resize_cmd_failed', err),
     };
   }
 }
@@ -1740,6 +1758,18 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       targetCfg.ctrlPass,
       secrets,
     );
+
+    // Seed non-empty text in the editor so post-resize click targeting can verify
+    // an actual caret move (selStart change) from end-of-line to a distinct target.
+    const initialTarget = await resolveClickTarget(page, opts);
+    await page.mouse.click(initialTarget.x, initialTarget.y);
+    await page.waitForTimeout(opts.settleMs);
+    for (const ch of 'RESIZE-SEED') {
+      await page.keyboard.press(ch);
+      await page.waitForTimeout(Math.min(opts.typeDelayMs, 20));
+    }
+    await page.waitForTimeout(opts.settleMs);
+
     const steps = [];
 
     for (let i = 0; i < targets.length; i += 1) {
@@ -1778,6 +1808,8 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
         target: vp,
         hostResizeInvoked: useHostResize && i > 0,
         hostResizeOk: hostResizeResult ? hostResizeResult.ok : null,
+        hostResizeErrorKind: hostResizeResult && !hostResizeResult.ok ? hostResizeResult.errorKind : null,
+        hostResizeError: hostResizeResult && !hostResizeResult.ok ? hostResizeResult.error : null,
         intrinsicMatchesTarget: matchResult.matched,
         resizeMs: i > 0 ? matchResult.resizeMs : 0,
         isUsable: sample.isUsable,
@@ -1794,14 +1826,31 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       steps.map((s) => `${s.intrinsicWidth}x${s.intrinsicHeight}`),
     ).size;
 
-    // Click a known on-screen target after resize, verify host focus/caret, and confirm edit lands.
+    // Move caret to end of text, then click a distinct known on-screen target near
+    // the start of the editor line and verify selStart actually moved.
+    await page.keyboard.press('End');
+    await page.waitForTimeout(opts.settleMs);
+    const hostBeforeClickRes = await safeReadHostEditorState(opts, secrets);
+
     const target = await resolveClickTarget(page, opts);
-    await page.mouse.click(target.x, target.y);
+    const clickTargetX = Math.round(
+      target.rect.x + Math.min(80, Math.max(48, Math.round(target.rect.width * 0.06))),
+    );
+    await page.mouse.click(clickTargetX, target.y);
     await page.waitForTimeout(opts.settleMs);
     const hostAfterClickRes = await safeReadHostEditorState(opts, secrets);
-    const postResizeClickTargetVerified = hostAfterClickRes.ok
-      ? hostAfterClickRes.state.focused && hostAfterClickRes.state.selStart !== null
-      : null;
+    const postResizeClickTargetVerified =
+      hostBeforeClickRes.ok && hostAfterClickRes.ok
+        ? hostAfterClickRes.state.focused === true &&
+          hostBeforeClickRes.state.selStart !== null &&
+          hostAfterClickRes.state.selStart !== null &&
+          hostAfterClickRes.state.selStart !== hostBeforeClickRes.state.selStart
+        : null;
+
+    // Return caret to end of text before verifying post-resize edit lands cleanly.
+    await page.keyboard.press('End');
+    await page.waitForTimeout(opts.settleMs);
+    const hostPreEditRes = await safeReadHostEditorState(opts, secrets);
 
     const editorOffset = { x: opts.editorX, y: opts.editorY };
     const editWatch = page.evaluate(
@@ -1833,8 +1882,8 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       postResizeClickTargetVerified,
       postResizeEditLanded:
         editDelta.changed &&
-        (hostAfterClickRes.ok && hostAfterEditRes.ok
-          ? hostAfterEditRes.state.text === `${hostAfterClickRes.state.text}RESIZE-OK`
+        (hostPreEditRes.ok && hostAfterEditRes.ok
+          ? hostAfterEditRes.state.text === `${hostPreEditRes.state.text}RESIZE-OK`
           : true),
       steps,
       artifacts: { postEditPng },
@@ -1999,6 +2048,7 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir, secrets)
 
     let lockCmdExitCode = null;
     let lockCmdErrorKind = null;
+    let lockCmdError = null;
     if (opts.lockCmd) {
       try {
         await execAsync(opts.lockCmd, { timeout: Math.max(waitMs, 5000) });
@@ -2006,9 +2056,29 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir, secrets)
       } catch (err) {
         lockCmdExitCode = typeof err?.code === 'number' ? err.code : 1;
         lockCmdErrorKind = 'lock_cmd_failed';
+        lockCmdError = formatHelperExecFailure('lock_cmd_failed', err);
       }
     } else {
       console.error(`[lock-privacy] Waiting ${waitMs}ms for host session lock...`);
+    }
+
+    if (lockCmdErrorKind) {
+      // Do not wait for mask or misclassify a failed host lock command as a privacy leak.
+      await maskWatcher.catch(() => {});
+      return {
+        status: 'failed',
+        firstFrameMs,
+        lockCmdProvided: true,
+        lockCmdExitCode,
+        errorKind: lockCmdErrorKind,
+        error: lockCmdError,
+        classification: 'lock_command_failed',
+        staleFrameLeak: null,
+        lockPixelsRetained: false,
+        artifacts: {
+          beforePng,
+        },
+      };
     }
 
     const maskResult = await maskWatcher;
