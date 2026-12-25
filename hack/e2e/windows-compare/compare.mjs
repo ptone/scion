@@ -1713,6 +1713,19 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
   };
 }
 
+/**
+ * Maps a logical host/intrinsic coordinate (logicalX, logicalY) onto CSS
+ * viewport coordinates inside the rendered <canvas>/<video> bounding rect.
+ */
+export function mapLogicalHostPointToCss(rect, intrinsicWidth, intrinsicHeight, logicalX, logicalY) {
+  const scaleX = intrinsicWidth > 0 && rect.width > 0 ? rect.width / intrinsicWidth : 1;
+  const scaleY = intrinsicHeight > 0 && rect.height > 0 ? rect.height / intrinsicHeight : 1;
+  return {
+    x: Math.round(rect.x + logicalX * scaleX),
+    y: Math.round(rect.y + logicalY * scaleY),
+  };
+}
+
 async function waitForIntrinsicDimensions(page, opts, targetW, targetH, timeoutMs = 2000) {
   const start = performance.now();
   let lastSample = null;
@@ -1759,18 +1772,49 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       secrets,
     );
 
-    // Seed non-empty text in the editor so post-resize click targeting can verify
-    // an actual caret move (selStart change) from end-of-line to a distinct target.
-    const initialTarget = await resolveClickTarget(page, opts);
-    await page.mouse.click(initialTarget.x, initialTarget.y);
+    // Establish logical host editor point P = (logicalX, logicalY), seed a 40+ char
+    // line, and record pre-resize baselineSelStart when clicking P.
+    const preSample = await sampleSurface(page, opts);
+    const logicalPoint = {
+      x:
+        opts.editorX !== null
+          ? opts.editorX
+          : Math.round((preSample.intrinsicWidth || preSample.rect.width) / 2),
+      y:
+        opts.editorY !== null
+          ? opts.editorY
+          : Math.round((preSample.intrinsicHeight || preSample.rect.height) / 2),
+    };
+    const preCssTarget = mapLogicalHostPointToCss(
+      preSample.rect,
+      preSample.intrinsicWidth,
+      preSample.intrinsicHeight,
+      logicalPoint.x,
+      logicalPoint.y,
+    );
+    await page.mouse.click(preCssTarget.x, preCssTarget.y);
     await page.waitForTimeout(opts.settleMs);
-    for (const ch of 'RESIZE-SEED') {
+    const seedLine = 'RESIZE-INVARIANCE-SEED-0123456789-ABCDEFGH';
+    for (const ch of seedLine) {
       await page.keyboard.press(ch);
-      await page.waitForTimeout(Math.min(opts.typeDelayMs, 20));
+      await page.waitForTimeout(Math.min(opts.typeDelayMs, 10));
     }
     await page.waitForTimeout(opts.settleMs);
 
+    // Click P pre-resize and record baselineSelStart.
+    await page.mouse.click(preCssTarget.x, preCssTarget.y);
+    await page.waitForTimeout(opts.settleMs);
+    const baselineReadbackRes = await safeReadHostEditorState(opts, secrets);
+    const baselineSelStart =
+      baselineReadbackRes.ok && baselineReadbackRes.state.focused
+        ? baselineReadbackRes.state.selStart
+        : null;
+
     const steps = [];
+    let postResizeEndSelStart = null;
+    let postResizeClickSelStart = null;
+    let postResizeClickTargetVerified = null;
+    const clickToleranceChars = 1;
 
     for (let i = 0; i < targets.length; i += 1) {
       const vp = targets[i];
@@ -1797,6 +1841,42 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
         sample.rect.height <= 0 ||
         sample.rect.width > vp.width + 2 ||
         sample.rect.height > vp.height + 2;
+
+      // At the resized resolution (step 1), run the click-targeting invariance oracle:
+      // move caret to End, then click the exact same logical point P mapped through
+      // post-resize (rect, intrinsicWidth, intrinsicHeight) and verify |delta| <= 1.
+      if (i === 1) {
+        await page.keyboard.press('End');
+        await page.waitForTimeout(opts.settleMs);
+        const endReadbackRes = await safeReadHostEditorState(opts, secrets);
+        postResizeEndSelStart = endReadbackRes.ok ? endReadbackRes.state.selStart : null;
+
+        const postCssTarget = mapLogicalHostPointToCss(
+          sample.rect,
+          sample.intrinsicWidth,
+          sample.intrinsicHeight,
+          logicalPoint.x,
+          logicalPoint.y,
+        );
+        await page.mouse.click(postCssTarget.x, postCssTarget.y);
+        await page.waitForTimeout(opts.settleMs);
+        const afterClickRes = await safeReadHostEditorState(opts, secrets);
+        postResizeClickSelStart = afterClickRes.ok ? afterClickRes.state.selStart : null;
+
+        if (baselineReadbackRes.ok && afterClickRes.ok) {
+          const endMovedAway =
+            postResizeEndSelStart !== null &&
+            baselineSelStart !== null &&
+            postResizeEndSelStart !== baselineSelStart;
+          postResizeClickTargetVerified = Boolean(
+            afterClickRes.state.focused &&
+              baselineSelStart !== null &&
+              postResizeClickSelStart !== null &&
+              endMovedAway &&
+              Math.abs(postResizeClickSelStart - baselineSelStart) <= clickToleranceChars,
+          );
+        }
+      }
 
       const png = await captureSurfacePng(
         page,
@@ -1825,27 +1905,6 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
     const distinctIntrinsicSizes = new Set(
       steps.map((s) => `${s.intrinsicWidth}x${s.intrinsicHeight}`),
     ).size;
-
-    // Move caret to end of text, then click a distinct known on-screen target near
-    // the start of the editor line and verify selStart actually moved.
-    await page.keyboard.press('End');
-    await page.waitForTimeout(opts.settleMs);
-    const hostBeforeClickRes = await safeReadHostEditorState(opts, secrets);
-
-    const target = await resolveClickTarget(page, opts);
-    const clickTargetX = Math.round(
-      target.rect.x + Math.min(80, Math.max(48, Math.round(target.rect.width * 0.06))),
-    );
-    await page.mouse.click(clickTargetX, target.y);
-    await page.waitForTimeout(opts.settleMs);
-    const hostAfterClickRes = await safeReadHostEditorState(opts, secrets);
-    const postResizeClickTargetVerified =
-      hostBeforeClickRes.ok && hostAfterClickRes.ok
-        ? hostAfterClickRes.state.focused === true &&
-          hostBeforeClickRes.state.selStart !== null &&
-          hostAfterClickRes.state.selStart !== null &&
-          hostAfterClickRes.state.selStart !== hostBeforeClickRes.state.selStart
-        : null;
 
     // Return caret to end of text before verifying post-resize edit lands cleanly.
     await page.keyboard.press('End');
@@ -1879,6 +1938,10 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       allIntrinsicMatchedTarget: resizeStepsAfterInitial.every((s) => s.intrinsicMatchesTarget),
       anyClipped: steps.some((s) => s.clipped),
       allUsable: steps.every((s) => s.isUsable),
+      baselineSelStart,
+      postResizeEndSelStart,
+      postResizeClickSelStart,
+      clickToleranceChars,
       postResizeClickTargetVerified,
       postResizeEditLanded:
         editDelta.changed &&

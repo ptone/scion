@@ -39,6 +39,7 @@ import {
   sanitizeUrl,
   sanitizeError,
   computeStats,
+  mapLogicalHostPointToCss,
   runComparison,
 } from './compare.mjs';
 
@@ -66,6 +67,8 @@ function createMockDesktopServer() {
     displayHeight: 768,
     resizeEvents: [],
     misScaledClick: false,
+    editorOriginX: 58,
+    postResizeClickScaleX: 1.0,
     kickPreviousOnJoin: false,
     failReadbackWhenLocked: false,
     failReadbackAfterCalls: 0,
@@ -108,6 +111,8 @@ function createMockDesktopServer() {
     state.displayHeight = overrides.displayHeight ?? 768;
     state.resizeEvents = [];
     state.misScaledClick = overrides.misScaledClick ?? false;
+    state.editorOriginX = overrides.editorOriginX ?? 58;
+    state.postResizeClickScaleX = overrides.postResizeClickScaleX ?? 1.0;
     state.kickPreviousOnJoin = overrides.kickPreviousOnJoin ?? false;
     state.failReadbackWhenLocked = overrides.failReadbackWhenLocked ?? false;
     state.failReadbackAfterCalls = overrides.failReadbackAfterCalls ?? 0;
@@ -458,8 +463,20 @@ function createMockDesktopServer() {
             if (msg.type === 'click') {
               state.clicks += 1;
               state.lastClick = { x: msg.x, y: msg.y };
-              if (!state.misScaledClick && state.text.length > 0 && msg.x <= 120) {
-                state.selStart = Math.min(state.text.length - 1, Math.max(0, Math.floor((msg.x - 40) / 14)));
+              const effectiveX =
+                state.resizeEvents.length > 0
+                  ? Math.round(msg.x * state.postResizeClickScaleX)
+                  : msg.x;
+              if (
+                !state.misScaledClick &&
+                state.text.length > 0 &&
+                effectiveX >= state.editorOriginX &&
+                effectiveX <= state.displayWidth - 40
+              ) {
+                state.selStart = Math.min(
+                  state.text.length - 1,
+                  Math.max(0, Math.floor((effectiveX - state.editorOriginX) / 14)),
+                );
               }
             } else if (msg.type === 'end') {
               state.selStart = state.text.length;
@@ -619,7 +636,16 @@ async function runUnitChecks() {
   assert.equal(stats.medianMs, 55);
   assert.equal(stats.p95Ms, 100);
 
-  console.log('[PASS] unit checks (CLI flags, --roi, URL/error sanitization, stats)');
+  const mapped = mapLogicalHostPointToCss(
+    { x: 10, y: 20, width: 960, height: 540 },
+    1920,
+    1080,
+    320,
+    140,
+  );
+  assert.deepEqual(mapped, { x: 170, y: 90 });
+
+  console.log('[PASS] unit checks (CLI flags, --roi, coordinate mapping, URL/error sanitization, stats)');
 }
 
 async function runSelfTests() {
@@ -822,6 +848,8 @@ async function runSelfTests() {
       {
         transport: 'tailremote',
         scenario: 'resize',
+        editorX: 220,
+        editorY: 140,
         typeDelayMs: 20,
         resizeCmd,
         readbackCmd,
@@ -835,6 +863,72 @@ async function runSelfTests() {
       'Expected postResizeClickTargetVerified=false when click does not move caret',
     );
     console.log('[PASS] resize detects mis-scaled click that fails to move caret');
+
+    // 4b2. 1.2x post-resize mis-scaling inside editor text (moves off End, but shifts caret beyond tolerance)
+    mock.resetState({
+      hostDrivenSize: true,
+      displayWidth: 1280,
+      displayHeight: 768,
+      editorOriginX: 58,
+      postResizeClickScaleX: 1.2,
+    });
+    const scale12Dir = path.join(tmpRoot, 'resize-scale-12x');
+    const { report: scale12Report } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'resize',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        resizeCmd,
+        readbackCmd,
+        outDir: scale12Dir,
+      },
+      trEnv,
+    );
+    const scale12Resize = scale12Report.scenarios.resize;
+    assert.notEqual(
+      scale12Resize.postResizeClickSelStart,
+      scale12Resize.postResizeEndSelStart,
+      '1.2x mis-scaled click should still land inside text (moving caret off End)',
+    );
+    assert.equal(
+      scale12Resize.postResizeClickTargetVerified,
+      false,
+      '1.2x mis-scaled click inside text must fail invariance oracle',
+    );
+    assert.equal(scale12Resize.clickToleranceChars, 1);
+    console.log('[PASS] resize invariance oracle rejects 1.2x mis-scaled click inside editor text');
+
+    // 4b3. Non-edge --editor-x=320 layout (editor starts at x=260; x=48..80 would miss completely)
+    mock.resetState({
+      hostDrivenSize: true,
+      displayWidth: 1280,
+      displayHeight: 768,
+      editorOriginX: 260,
+      postResizeClickScaleX: 1.0,
+    });
+    const nonEdgeDir = path.join(tmpRoot, 'resize-editor-x-320');
+    const { report: nonEdgeReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'resize',
+        editorX: 320,
+        editorY: 140,
+        typeDelayMs: 20,
+        resizeCmd,
+        readbackCmd,
+        outDir: nonEdgeDir,
+      },
+      trEnv,
+    );
+    const nonEdgeResize = nonEdgeReport.scenarios.resize;
+    assert.equal(nonEdgeResize.postResizeClickTargetVerified, true);
+    assert.ok(nonEdgeResize.baselineSelStart !== null && nonEdgeResize.baselineSelStart > 0);
+    assert.ok(
+      Math.abs(nonEdgeResize.postResizeClickSelStart - nonEdgeResize.baselineSelStart) <= 1,
+    );
+    console.log('[PASS] resize invariance oracle passes non-edge --editor-x=320 layout');
 
     // 4c. Failing --resize-cmd with {WIDTH}/{HEIGHT} and secret marker leaks nothing
     mock.resetState({ hostDrivenSize: true, displayWidth: 1280, displayHeight: 768 });
