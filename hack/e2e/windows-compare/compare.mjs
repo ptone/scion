@@ -2107,10 +2107,8 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir, secrets) {
       exactDigestMatch,
       visualSimilarity,
       hostDraftAndCaretPreserved,
-      sessionPreserved:
-        hostDraftAndCaretPreserved !== null
-          ? hostDraftAndCaretPreserved
-          : exactDigestMatch || visualSimilarity >= 0.95,
+      // Host readback is the only proof; digest/similarity stay visual telemetry.
+      sessionPreserved: hostDraftAndCaretPreserved,
       postReconnectEditLanded: editVerdict(
         editDelta.changed,
         hostPreEditRes,

@@ -79,6 +79,8 @@ function createMockDesktopServer() {
     readbackCalls: 0,
     insertAtCaret: true,
     ignoreKeyChars: '',
+    ctrlAuthCount: 0,
+    mutateOnCtrlAuth: 0,
     revision: 1,
   };
   const sseClients = new Set();
@@ -121,6 +123,8 @@ function createMockDesktopServer() {
     state.selStart = overrides.selStart ?? 0;
     state.insertAtCaret = overrides.insertAtCaret ?? true;
     state.ignoreKeyChars = overrides.ignoreKeyChars ?? '';
+    state.ctrlAuthCount = 0;
+    state.mutateOnCtrlAuth = overrides.mutateOnCtrlAuth ?? 0;
     state.clicks = 0;
     state.lastClick = null;
     state.focused = true;
@@ -456,6 +460,14 @@ function createMockDesktopServer() {
         try {
           const { password } = JSON.parse(body || '{}');
           if (password === MOCK_CTRL_PASS) {
+            state.ctrlAuthCount += 1;
+            if (state.mutateOnCtrlAuth && state.ctrlAuthCount === state.mutateOnCtrlAuth) {
+              // Simulates the draft changing while the viewer was disconnected.
+              state.text += '!';
+              state.selStart = state.text.length;
+              state.revision += 1;
+              broadcast();
+            }
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ ok: true, role: 'ctrl' }));
           } else if (password === MOCK_VIEW_PASS) {
@@ -948,6 +960,38 @@ async function runSelfTests() {
     assert.equal(mock.getText().endsWith('RECONNECT-EDIT'), false, 'post-click caret must be mid-line');
     console.log('[PASS] reconnect edit scored from post-click caret (mid-line)');
 
+    // 1b2. sessionPreserved follows host readback: true when preserved, false when draft differs
+    mock.resetState({ text: midText, selStart: 10 });
+    const { report: keptReport } = await runComparison(
+      {
+        transport: 'novnc',
+        scenario: 'reconnect',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: path.join(tmpRoot, 'novnc-session-kept'),
+      },
+      novncEnv,
+    );
+    assert.equal(keptReport.scenarios.reconnect.sessionPreserved, true);
+    mock.resetState({ text: midText, selStart: 10, mutateOnCtrlAuth: 2 });
+    const { report: lostReport } = await runComparison(
+      {
+        transport: 'novnc',
+        scenario: 'reconnect',
+        editorX: 220,
+        editorY: 140,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: path.join(tmpRoot, 'novnc-session-lost'),
+      },
+      novncEnv,
+    );
+    assert.equal(lostReport.scenarios.reconnect.hostDraftAndCaretPreserved, false);
+    assert.equal(lostReport.scenarios.reconnect.sessionPreserved, false);
+    console.log('[PASS] reconnect sessionPreserved is true/false from host readback');
+
     // 1c. Missing or failing readback leaves edit/continuity verdicts unproven (null)
     const failingReadbackCmd = `node -e "process.exit(1)"`;
     for (const [label, rb] of [
@@ -977,6 +1021,8 @@ async function runSelfTests() {
       }
       assert.equal(nullReport.scenarios.resize.postResizeEditLanded, null, label);
       assert.equal(nullReport.scenarios.reconnect.postReconnectEditLanded, null, label);
+      assert.equal(nullReport.scenarios.reconnect.hostDraftAndCaretPreserved, null, label);
+      assert.equal(nullReport.scenarios.reconnect.sessionPreserved, null, label);
     }
     console.log('[PASS] edit/continuity verdicts are null (unproven) without usable readback');
 
