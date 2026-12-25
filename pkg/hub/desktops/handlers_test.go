@@ -879,10 +879,11 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 		hookCalls++
 		call := hookCalls
 		hookMu.Unlock()
-		if call == 1 {
+		switch call {
+		case 1:
 			close(t1Parked)
 			<-t1Resume
-		} else if call == 2 {
+		case 2:
 			close(t2Parked)
 			<-t2Resume
 		}
