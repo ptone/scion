@@ -1588,11 +1588,12 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
       const drvFollowDelta = await drvFollowWatch;
       const hostPostFollowupRes = await safeReadHostEditorState(opts, secrets);
 
-      const driverStillFunctionalWithoutRefocus =
-        drvFollowDelta.changed &&
-        (hostPreFollowupRes.ok && hostPostFollowupRes.ok
-          ? verifyTextInsertionAtSelection(hostPreFollowupRes.state, hostPostFollowupRes.state, 'OK')
-          : true);
+      const driverStillFunctionalWithoutRefocus = editVerdict(
+        drvFollowDelta.changed,
+        hostPreFollowupRes,
+        hostPostFollowupRes,
+        'OK',
+      );
 
       const observerAttemptPng = await captureSurfacePng(
         observerSession.page,
@@ -1633,7 +1634,8 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
         observerSurfaceChangedByObserver,
         hostUnchangedByObserver,
         driverStillFunctionalWithoutRefocus,
-        driverDisplaced: !driverStillFunctionalWithoutRefocus,
+        driverDisplaced:
+          driverStillFunctionalWithoutRefocus === null ? null : !driverStillFunctionalWithoutRefocus,
         artifacts: { observerAttemptPng },
       };
 
@@ -1654,11 +1656,12 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
       const drvDiscDelta = await drvDiscWatch;
       const hostPostDiscRes = await safeReadHostEditorState(opts, secrets);
       const independentDisconnectResult = {
-        driverContinuityAfterObserverDisconnect:
-          drvDiscDelta.changed &&
-          (hostPreDiscRes.ok && hostPostDiscRes.ok
-            ? verifyTextInsertionAtSelection(hostPreDiscRes.state, hostPostDiscRes.state, 'CONT')
-            : true),
+        driverContinuityAfterObserverDisconnect: editVerdict(
+          drvDiscDelta.changed,
+          hostPreDiscRes,
+          hostPostDiscRes,
+          'CONT',
+        ),
         note: 'Voluntary observer disconnect confirms continuity only; selective server revocation requires separate host-side verification.',
       };
 
@@ -1711,14 +1714,34 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets
       driverThenObserver.observerRestrictions.classification,
       observerThenDriver.observerRestrictions.classification,
     ]),
-    driverContinuityAfterObserverDisconnectBothOrders:
-      driverThenObserver.independentDisconnect.driverContinuityAfterObserverDisconnect &&
+    driverContinuityAfterObserverDisconnectBothOrders: allTriState([
+      driverThenObserver.independentDisconnect.driverContinuityAfterObserverDisconnect,
       observerThenDriver.independentDisconnect.driverContinuityAfterObserverDisconnect,
+    ]),
     orders: {
       driverThenObserver,
       observerThenDriver,
     },
   };
+}
+
+/**
+ * Tri-state edit verdict: true/false when both host readbacks succeeded, null
+ * (unproven) when either is missing or failed. Pixel change alone never proves a landed edit.
+ */
+export function editVerdict(visualChanged, hostPreRes, hostPostRes, expectedInserted) {
+  if (!hostPreRes?.ok || !hostPostRes?.ok) return null;
+  return Boolean(
+    visualChanged &&
+      verifyTextInsertionAtSelection(hostPreRes.state, hostPostRes.state, expectedInserted),
+  );
+}
+
+/** Rolls up tri-state legs: false if any leg is false, null if any is null, else true. */
+export function allTriState(legs) {
+  if (legs.some((v) => v === false)) return false;
+  if (legs.some((v) => v === null || v === undefined)) return null;
+  return true;
 }
 
 /** True when any observer-caused signal shows the observer mutated the session. */
@@ -1981,11 +2004,12 @@ async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
       postResizeClickSelStart,
       clickToleranceChars,
       postResizeClickTargetVerified,
-      postResizeEditLanded:
-        editDelta.changed &&
-        (hostPreEditRes.ok && hostAfterEditRes.ok
-          ? verifyTextInsertionAtSelection(hostPreEditRes.state, hostAfterEditRes.state, 'RESIZE-OK')
-          : true),
+      postResizeEditLanded: editVerdict(
+        editDelta.changed,
+        hostPreEditRes,
+        hostAfterEditRes,
+        'RESIZE-OK',
+      ),
       steps,
       artifacts: { postEditPng },
     };
@@ -2087,11 +2111,12 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir, secrets) {
         hostDraftAndCaretPreserved !== null
           ? hostDraftAndCaretPreserved
           : exactDigestMatch || visualSimilarity >= 0.95,
-      postReconnectEditLanded:
-        editDelta.changed &&
-        (hostPreEditRes.ok && hostPostEditRes.ok
-          ? verifyTextInsertionAtSelection(hostPreEditRes.state, hostPostEditRes.state, 'RECONNECT-EDIT')
-          : true),
+      postReconnectEditLanded: editVerdict(
+        editDelta.changed,
+        hostPreEditRes,
+        hostPostEditRes,
+        'RECONNECT-EDIT',
+      ),
       artifacts: {
         beforePng,
         afterPng,

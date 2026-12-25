@@ -43,6 +43,8 @@ import {
   runComparison,
   verifyTextInsertionAtSelection,
   classifyObserverMutation,
+  editVerdict,
+  allTriState,
 } from './compare.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -675,6 +677,18 @@ function runInsertionOracleChecks() {
   assert.equal(classifyObserverMutation({ ...clean, hostUnchangedByObserver: false }), true);
   assert.equal(classifyObserverMutation({ ...clean, driverSurfaceChangedByObserver: true }), true);
   assert.equal(classifyObserverMutation({ ...clean, observerSurfaceChangedByObserver: true }), true);
+  const okRes = (text, sel) => ({ ok: true, state: { text, selStart: sel, selEnd: sel } });
+  const badRes = { ok: false, state: null };
+  assert.equal(editVerdict(true, okRes('ab', 1), okRes('aXb', 2), 'X'), true);
+  assert.equal(editVerdict(false, okRes('ab', 1), okRes('aXb', 2), 'X'), false);
+  assert.equal(editVerdict(true, okRes('ab', 1), okRes('ab', 1), 'X'), false);
+  assert.equal(editVerdict(true, badRes, okRes('aXb', 2), 'X'), null);
+  assert.equal(editVerdict(true, okRes('ab', 1), badRes, 'X'), null);
+  assert.equal(editVerdict(true, undefined, undefined, 'X'), null);
+  assert.equal(allTriState([true, true]), true);
+  assert.equal(allTriState([true, null]), null);
+  assert.equal(allTriState([null, false]), false);
+  assert.equal(allTriState([false, true]), false);
   console.log('[PASS] selection-aware insertion oracle and observer-mutation classifier');
 }
 
@@ -933,6 +947,38 @@ async function runSelfTests() {
     assert.equal(mock.getText().includes('RECONNECT-EDIT'), true);
     assert.equal(mock.getText().endsWith('RECONNECT-EDIT'), false, 'post-click caret must be mid-line');
     console.log('[PASS] reconnect edit scored from post-click caret (mid-line)');
+
+    // 1c. Missing or failing readback leaves edit/continuity verdicts unproven (null)
+    const failingReadbackCmd = `node -e "process.exit(1)"`;
+    for (const [label, rb] of [
+      ['no-readback', undefined],
+      ['failing-readback', failingReadbackCmd],
+    ]) {
+      mock.resetState({ text: midText, selStart: 10 });
+      const { report: nullReport } = await runComparison(
+        {
+          transport: 'novnc',
+          scenario: 'all',
+          editorX: 220,
+          editorY: 140,
+          typeDelayMs: 20,
+          resizeCmd,
+          ...(rb ? { readbackCmd: rb } : {}),
+          outDir: path.join(tmpRoot, `novnc-unproven-edits-${label}`),
+        },
+        novncEnv,
+      );
+      const nsv = nullReport.scenarios['second-viewer'];
+      assert.equal(nsv.driverContinuityAfterObserverDisconnectBothOrders, null, label);
+      for (const order of [nsv.orders.driverThenObserver, nsv.orders.observerThenDriver]) {
+        assert.equal(order.observerRestrictions.driverStillFunctionalWithoutRefocus, null, label);
+        assert.equal(order.observerRestrictions.driverDisplaced, null, label);
+        assert.equal(order.independentDisconnect.driverContinuityAfterObserverDisconnect, null, label);
+      }
+      assert.equal(nullReport.scenarios.resize.postResizeEditLanded, null, label);
+      assert.equal(nullReport.scenarios.reconnect.postReconnectEditLanded, null, label);
+    }
+    console.log('[PASS] edit/continuity verdicts are null (unproven) without usable readback');
 
     // -------------------------------------------------------------------------
     // 2. Fail-closed observer enforcement when readback is absent or passwords equal
