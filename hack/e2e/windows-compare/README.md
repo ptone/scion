@@ -116,8 +116,10 @@ node hack/e2e/windows-compare/compare.mjs \
 | `--url` | `TR_URL` or `NOVNC_URL` | Optional CLI override for target loopback URL |
 | `--observer-url` | same as `--url` | Optional CLI override for observer URL |
 | `--scenario` | `all` | `all`, `typing`, `second-viewer`, `resize`, `reconnect`, or `lock-privacy` |
-| `--network` | `lan` | `lan` (unthrottled) or `constrained` (10 Mbps down / 5 Mbps up / 60 ms RTT via CDP) |
+| `--network` | `lan` | `lan` (unthrottled) or `constrained` (CDP `10/5 Mbps, 60 ms RTT` — shapes HTTP only; `websocket: "unverified"`, `webrtc: "not_shaped"`) |
 | `--editor-x`, `--editor-y` | surface center | Click offset (px) inside the detected surface to focus Notepad |
+| `--roi` | auto (full-res centered on editor) | Full-resolution surface ROI (`x,y,w,h`) for caret-exclusive typing latency proxy |
+| `--caret-calibration-ms` | `650` | Idle ROI calibration window (ms) to measure and exclude blinking-caret pixel delta |
 | `--canvas-selector` | auto (`canvas, video`) | Custom CSS selector (searched across light DOM and Shadow DOM) |
 | `--out-dir` | `/tmp/win-compare-evidence` | Output directory for `report.json` and surface-only PNGs |
 | `--chromium` | env / Playwright default | Explicit Chromium binary path |
@@ -159,7 +161,7 @@ node hack/e2e/windows-compare/compare.test.mjs
 | **Resize accuracy (`1280x768` ↔ `1920x1080`)** | Yes — invokes `--resize-cmd`, verifies surface adaptation, no clipping, and post-resize edit | Inspect text clarity and scroll smoothness after resize |
 | **Reconnect continuity (unsaved draft + caret)** | Yes — closes context, reconnects fresh context, verifies `reconnectMs`, draft + `selStart`/`selEnd` caret (`--readback-cmd`), and exact next edit | Confirm same Windows session ID and unattended idle recovery |
 | **Lock-screen / privacy masking** | Yes — triggers `--lock-cmd`, measures `maskLatencyMs`, flags `stale_frame_privacy_leak`, probes post-lock input blocking, retains zero lock pixels | Document asymmetric coverage if only one end-of-run lock is possible; verify unattended startup separately |
-| **Constrained network profile** | Partial — Playwright CDP `10/5 Mbps, 60 ms RTT` (HTTP/WS only; VM-local loopback excludes real WAN/UDP jitter) | Note VM-local results exclude real network delay; use OS-level traffic shaping for WebRTC UDP if needed |
+| **Constrained network profile** | Partial — Playwright CDP `10/5 Mbps, 60 ms RTT` emits `networkShaping: { http: "cdp", websocket: "unverified", webrtc: "not_shaped" }` (VM-local loopback excludes real WAN/UDP jitter) | Use OS-level network shaping (e.g., Clumsy / WinDivert / `tc`) for true WebSocket and WebRTC UDP shaping |
 | **TailRemote single-stream, licensing, maintenance & input routing** | **No (Scope Gap)** | Assess whether a supported TailRemote interface keeps one private host stream, fans out to independent viewers, routes all input through Scion, and price any fork/transcoding vs. VNC |
 | **Host CPU & bandwidth telemetry (1 vs. 2 viewers)** | **No (Scope Gap)** | Capture Windows PerfMon CPU, memory, and loopback/NIC traffic with 1 then 2 viewers |
 | **Windows 100% vs. 150% DPI scaling readability** | **No (Scope Gap)** | Switch Windows OS display scaling between 100% and 150% and evaluate readability |

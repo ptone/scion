@@ -23,7 +23,8 @@
  *     (--transport=novnc, env NOVNC_URL, VNC_CTRL_PASS, VNC_VIEW_PASS)
  *
  * Supports host helper hooks (--readback-cmd, --resize-cmd, --lock-cmd),
- * strict secret/token sanitization, and zero cloud VM or external calls.
+ * caret-calibrated full-resolution ROI sampling, large-area lock masking
+ * detection, per-scenario error isolation, and strict secret/error sanitization.
  */
 
 import fs from 'node:fs/promises';
@@ -56,6 +57,7 @@ export const DEFAULT_OPTIONS = {
   network: 'lan',
   editorX: null,
   editorY: null,
+  roi: null,
   canvasSelector: '',
   outDir: '/tmp/win-compare-evidence',
   chromium: '',
@@ -67,6 +69,7 @@ export const DEFAULT_OPTIONS = {
   resizeCmd: '',
   lockCmd: '',
   waitForLockMs: null,
+  caretCalibrationMs: 650,
   firstFrameTimeoutMs: 15000,
   keyTimeoutMs: 2000,
   settleMs: 150,
@@ -88,7 +91,7 @@ export const CHROMIUM_CONTAINER_ARGS = [
 /**
  * Strips userinfo, query parameters, hash fragments, and path tokens
  * (such as TailRemote's /t/<token>) so no credentials or access tokens
- * are ever written to logs, stdout, or report.json.
+ * are ever written to logs, stdout, stderr, or report.json.
  */
 export function sanitizeUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -102,6 +105,60 @@ export function sanitizeUrl(rawUrl) {
   } catch {
     return '[invalid-url]';
   }
+}
+
+/**
+ * Sanitizes arbitrary error messages/objects by stripping known secrets,
+ * raw URLs/tokens, passwords, and raw host helper command strings.
+ */
+export function sanitizeError(err, secrets = []) {
+  let msg = '';
+  if (typeof err === 'string') {
+    msg = err;
+  } else if (err && typeof err === 'object') {
+    const parts = [err.message || String(err)];
+    if (typeof err.stderr === 'string' && err.stderr.trim()) {
+      parts.push(err.stderr.trim());
+    }
+    msg = parts.join(' | ');
+  } else {
+    msg = String(err ?? 'unknown error');
+  }
+
+  // Strip known literal secrets/commands (longest first to avoid partial leftovers).
+  const uniqueSecrets = [...new Set(secrets.filter((s) => typeof s === 'string' && s.length > 0))]
+    .sort((a, b) => b.length - a.length);
+  for (const secret of uniqueSecrets) {
+    msg = msg.split(secret).join('[REDACTED]');
+  }
+
+  // Sanitize any remaining http(s) URLs embedded in error text.
+  msg = msg.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => sanitizeUrl(match));
+
+  // Keep error messages concise and single-line safe.
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+/**
+ * Builds the list of sensitive strings that must never appear in stdout,
+ * stderr, or report.json.
+ */
+export function collectSecrets(opts, targetCfg, env = process.env) {
+  return [
+    opts?.url,
+    opts?.observerUrl,
+    opts?.readbackCmd,
+    opts?.resizeCmd,
+    opts?.lockCmd,
+    targetCfg?.url,
+    targetCfg?.observerUrl,
+    targetCfg?.ctrlPass,
+    targetCfg?.viewPass,
+    env?.TR_URL,
+    env?.NOVNC_URL,
+    env?.VNC_CTRL_PASS,
+    env?.VNC_VIEW_PASS,
+  ].filter((v) => typeof v === 'string' && v.length > 0);
 }
 
 /**
@@ -121,7 +178,6 @@ export function hasClientViewOnlyFlag(rawUrl) {
 /**
  * Resolves effective URLs and VNC passwords from CLI overrides or VM-local
  * process.env (TR_URL, NOVNC_URL, VNC_CTRL_PASS, VNC_VIEW_PASS).
- * Never logs or persists any resolved secret values.
  */
 export function resolveTargetConfig(opts, env = process.env) {
   const defaultEnvUrl =
@@ -138,7 +194,25 @@ export function resolveTargetConfig(opts, env = process.env) {
     urlSource: opts.url ? 'cli' : defaultEnvUrl ? 'env' : 'missing',
     observerClientViewOnlyToggle: hasClientViewOnlyFlag(observerUrl),
     vncPasswordsConfigured: Boolean(ctrlPass && viewPass),
+    vncPasswordsDistinct: Boolean(ctrlPass && viewPass && ctrlPass !== viewPass),
   };
+}
+
+/**
+ * Parses --roi=x,y,w,h into a validated ROI rectangle.
+ */
+export function parseRoi(raw) {
+  const parts = String(raw)
+    .split(',')
+    .map((p) => Number(p.trim()));
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    throw new Error(`Invalid --roi value "${raw}": expected x,y,w,h`);
+  }
+  const [x, y, width, height] = parts;
+  if (x < 0 || y < 0 || width < 16 || height < 16) {
+    throw new Error(`Invalid --roi bounds "${raw}": x,y >= 0 and w,h >= 16 required`);
+  }
+  return { x, y, width, height };
 }
 
 /**
@@ -155,6 +229,7 @@ export function parseArgs(argv) {
     network: 'network',
     'editor-x': 'editorX',
     'editor-y': 'editorY',
+    roi: 'roi',
     'canvas-selector': 'canvasSelector',
     'out-dir': 'outDir',
     chromium: 'chromium',
@@ -166,6 +241,7 @@ export function parseArgs(argv) {
     'resize-cmd': 'resizeCmd',
     'lock-cmd': 'lockCmd',
     'wait-for-lock-ms': 'waitForLockMs',
+    'caret-calibration-ms': 'caretCalibrationMs',
     'first-frame-timeout-ms': 'firstFrameTimeoutMs',
     'key-timeout-ms': 'keyTimeoutMs',
     'settle-ms': 'settleMs',
@@ -176,6 +252,7 @@ export function parseArgs(argv) {
     'typeDelayMs',
     'burstDelayMs',
     'waitForLockMs',
+    'caretCalibrationMs',
     'firstFrameTimeoutMs',
     'keyTimeoutMs',
     'settleMs',
@@ -216,7 +293,9 @@ export function parseArgs(argv) {
       throw new Error(`Unknown flag: --${flagName}`);
     }
 
-    if (numericFields.has(prop)) {
+    if (prop === 'roi') {
+      opts.roi = parseRoi(flagValue);
+    } else if (numericFields.has(prop)) {
       const parsed = Number(flagValue);
       if (!Number.isFinite(parsed) || parsed < 0) {
         throw new Error(`Invalid numeric value for --${flagName}: ${flagValue}`);
@@ -355,48 +434,73 @@ export function resolveChromiumExecutable(explicitPath) {
 }
 
 /**
- * Executes the host readback helper (--readback-cmd) returning JSON:
- *   { utc, pid, title, focused, text, selStart, selEnd }
+ * Safely executes the host readback helper (--readback-cmd) returning:
+ *   { ok: true, state: { utc, pid, title, focused, text, selStart, selEnd } }
+ * or { ok: false, errorKind, error } without throwing uncaught exceptions.
  */
-async function readHostEditorState(opts) {
-  if (!opts.readbackCmd) return null;
-  const { stdout } = await execAsync(opts.readbackCmd, { timeout: 5000 });
-  const parsed = JSON.parse(stdout.trim());
-  return {
-    utc: parsed.utc ?? null,
-    pid: parsed.pid ?? null,
-    title: parsed.title ?? null,
-    focused: Boolean(parsed.focused),
-    text: typeof parsed.text === 'string' ? parsed.text : '',
-    selStart: typeof parsed.selStart === 'number' ? parsed.selStart : null,
-    selEnd: typeof parsed.selEnd === 'number' ? parsed.selEnd : null,
-  };
+async function safeReadHostEditorState(opts, secrets) {
+  if (!opts.readbackCmd) {
+    return { ok: false, errorKind: 'not_configured', state: null };
+  }
+  try {
+    const { stdout } = await execAsync(opts.readbackCmd, { timeout: 5000 });
+    const parsed = JSON.parse(stdout.trim());
+    return {
+      ok: true,
+      errorKind: null,
+      state: {
+        utc: parsed.utc ?? null,
+        pid: parsed.pid ?? null,
+        title: parsed.title ?? null,
+        focused: Boolean(parsed.focused),
+        text: typeof parsed.text === 'string' ? parsed.text : '',
+        selStart: typeof parsed.selStart === 'number' ? parsed.selStart : null,
+        selEnd: typeof parsed.selEnd === 'number' ? parsed.selEnd : null,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      errorKind: 'readback_cmd_failed',
+      error: sanitizeError(err, secrets),
+      state: null,
+    };
+  }
 }
 
 /**
- * Executes the host display-resize helper (--resize-cmd) with TARGET_WIDTH and
- * TARGET_HEIGHT env vars and optional {WIDTH}/{HEIGHT} command placeholders.
+ * Safely executes the host display-resize helper (--resize-cmd).
  */
-async function invokeHostResize(opts, width, height) {
-  if (!opts.resizeCmd) return null;
+async function safeInvokeHostResize(opts, width, height, secrets) {
+  if (!opts.resizeCmd) return { ok: false, errorKind: 'not_configured' };
   const cmd = opts.resizeCmd
     .replaceAll('{WIDTH}', String(width))
     .replaceAll('{HEIGHT}', String(height));
-  await execAsync(cmd, {
-    timeout: 10000,
-    env: {
-      ...process.env,
-      TARGET_WIDTH: String(width),
-      TARGET_HEIGHT: String(height),
-    },
-  });
-  return { width, height };
+  try {
+    await execAsync(cmd, {
+      timeout: 10000,
+      env: {
+        ...process.env,
+        TARGET_WIDTH: String(width),
+        TARGET_HEIGHT: String(height),
+      },
+    });
+    return { ok: true, width, height };
+  } catch (err) {
+    return {
+      ok: false,
+      errorKind: 'resize_cmd_failed',
+      error: sanitizeError(err, secrets),
+    };
+  }
 }
 
 /**
- * In-page helper script injected via addInitScript so every page has
- * Shadow-DOM surface detection, fast offscreen pixel digest sampling,
- * rAF change watchers, and capture-phase keydown/keyup instrumentation.
+ * In-page instrumentation injected via addInitScript:
+ * - Shadow-DOM surface auto-detection
+ * - Coarse 8x8 luma grid & color-bucket sampling (for first-frame & large-area lock mask detection)
+ * - Full-resolution 1:1 ROI pixel diffing with idle caret-blink calibration
+ * - Capture-phase keydown/keyup instrumentation
  */
 function installPageInstrumentation() {
   if (window.__winCompareInstalled) return;
@@ -468,6 +572,27 @@ function installPageInstrumentation() {
     return best;
   }
 
+  function getIntrinsicSize(el) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'video') {
+      return {
+        ready: el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0,
+        width: el.videoWidth || 0,
+        height: el.videoHeight || 0,
+        tag,
+      };
+    }
+    if (tag === 'canvas') {
+      return {
+        ready: el.width > 0 && el.height > 0,
+        width: el.width || 0,
+        height: el.height || 0,
+        tag,
+      };
+    }
+    return { ready: false, width: 0, height: 0, tag };
+  }
+
   let sampleCanvas = null;
   let sampleCtx = null;
   const SAMPLE_W = 160;
@@ -488,41 +613,18 @@ function installPageInstrumentation() {
     if (!el) {
       return { found: false, isUsable: false, reason: 'no_surface_element' };
     }
-    const tag = el.tagName.toLowerCase();
+    const info = getIntrinsicSize(el);
     const rect = el.getBoundingClientRect();
-
-    let intrinsicWidth = 0;
-    let intrinsicHeight = 0;
-    if (tag === 'video') {
-      if (el.readyState < 2 || el.videoWidth === 0 || el.videoHeight === 0) {
-        return {
-          found: true,
-          tag,
-          isUsable: false,
-          reason: 'video_not_ready',
-          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-          intrinsicWidth: el.videoWidth || 0,
-          intrinsicHeight: el.videoHeight || 0,
-        };
-      }
-      intrinsicWidth = el.videoWidth;
-      intrinsicHeight = el.videoHeight;
-    } else if (tag === 'canvas') {
-      if (el.width === 0 || el.height === 0) {
-        return {
-          found: true,
-          tag,
-          isUsable: false,
-          reason: 'canvas_zero_size',
-          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-          intrinsicWidth: 0,
-          intrinsicHeight: 0,
-        };
-      }
-      intrinsicWidth = el.width;
-      intrinsicHeight = el.height;
-    } else {
-      return { found: true, tag, isUsable: false, reason: 'unsupported_tag' };
+    if (!info.ready) {
+      return {
+        found: true,
+        tag: info.tag,
+        isUsable: false,
+        reason: info.tag === 'video' ? 'video_not_ready' : 'canvas_zero_size',
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        intrinsicWidth: info.width,
+        intrinsicHeight: info.height,
+      };
     }
 
     const ctx = ensureSampleCanvas();
@@ -532,7 +634,7 @@ function installPageInstrumentation() {
     } catch (err) {
       return {
         found: true,
-        tag,
+        tag: info.tag,
         isUsable: false,
         reason: `draw_error:${err?.name || 'unknown'}`,
       };
@@ -544,7 +646,7 @@ function installPageInstrumentation() {
     } catch (err) {
       return {
         found: true,
-        tag,
+        tag: info.tag,
         isUsable: false,
         reason: `readback_error:${err?.name || 'unknown'}`,
       };
@@ -582,21 +684,33 @@ function installPageInstrumentation() {
       (h1 >>> 0).toString(16).padStart(8, '0') +
       (h2 >>> 0).toString(16).padStart(8, '0');
 
+    // 8x8 coarse cell mean luminance grid (64 cells) for large-area change & similarity checks.
     const grid = [];
+    const cellW = SAMPLE_W / 8;
+    const cellH = SAMPLE_H / 8;
     for (let gy = 0; gy < 8; gy += 1) {
+      const y0 = Math.floor(gy * cellH);
+      const y1 = Math.floor((gy + 1) * cellH);
       for (let gx = 0; gx < 8; gx += 1) {
-        const px = Math.floor(((gx + 0.5) * SAMPLE_W) / 8);
-        const py = Math.floor(((gy + 0.5) * SAMPLE_H) / 8);
-        const idx = (py * SAMPLE_W + px) * 4;
-        const luma = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
-        grid.push(luma);
+        const x0 = Math.floor(gx * cellW);
+        const x1 = Math.floor((gx + 1) * cellW);
+        let cSum = 0;
+        let cCount = 0;
+        for (let py = y0; py < y1; py += 2) {
+          for (let px = x0; px < x1; px += 2) {
+            const idx = (py * SAMPLE_W + px) * 4;
+            cSum += (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+            cCount += 1;
+          }
+        }
+        grid.push(cCount > 0 ? Math.round(cSum / cCount) : 0);
       }
     }
 
     const isUsable = nonZeroAlpha > totalPixels * 0.5 && buckets.size >= 2;
     return {
       found: true,
-      tag,
+      tag: info.tag,
       isUsable,
       digest,
       uniqueColorBuckets: buckets.size,
@@ -607,49 +721,227 @@ function installPageInstrumentation() {
         width: Math.round(rect.width * 100) / 100,
         height: Math.round(rect.height * 100) / 100,
       },
-      intrinsicWidth,
-      intrinsicHeight,
+      intrinsicWidth: info.width,
+      intrinsicHeight: info.height,
       coarseGrid: grid,
       ts: performance.now(),
     };
   }
 
-  function waitForPixelChange(customSelector, baselineDigest, timeoutMs) {
+  // Full-resolution 1:1 ROI canvas for caret-exclusive key-to-visible-edit sampling.
+  let roiCanvas = null;
+  let roiCtx = null;
+
+  function resolveEffectiveRoi(el, roiSpec, editorOffset) {
+    const info = getIntrinsicSize(el);
+    const rect = el.getBoundingClientRect();
+    const iw = info.width;
+    const ih = info.height;
+
+    let x;
+    let y;
+    let w;
+    let h;
+
+    if (roiSpec) {
+      x = Math.round(roiSpec.x);
+      y = Math.round(roiSpec.y);
+      w = Math.round(roiSpec.width);
+      h = Math.round(roiSpec.height);
+    } else {
+      const scaleX = rect.width > 0 ? iw / rect.width : 1;
+      const scaleY = rect.height > 0 ? ih / rect.height : 1;
+      const cx =
+        editorOffset && editorOffset.x !== null
+          ? Math.round(editorOffset.x * scaleX)
+          : Math.round(iw / 2);
+      const cy =
+        editorOffset && editorOffset.y !== null
+          ? Math.round(editorOffset.y * scaleY)
+          : Math.round(ih / 2);
+      w = editorOffset && editorOffset.x !== null ? Math.min(640, iw) : Math.min(960, Math.round(iw * 0.85));
+      h = editorOffset && editorOffset.y !== null ? Math.min(260, ih) : Math.min(540, Math.round(ih * 0.75));
+      x = Math.max(0, Math.min(iw - w, cx - Math.round(w / 2)));
+      y = Math.max(0, Math.min(ih - h, cy - Math.round(h / 2)));
+    }
+
+    x = Math.max(0, Math.min(iw - 1, x));
+    y = Math.max(0, Math.min(ih - 1, y));
+    w = Math.max(16, Math.min(iw - x, w));
+    h = Math.max(16, Math.min(ih - y, h));
+    return { x, y, width: w, height: h };
+  }
+
+  function captureRoiPixels(customSelector, roiSpec, editorOffset) {
+    const el = findSurfaceElement(customSelector);
+    if (!el) return null;
+    const info = getIntrinsicSize(el);
+    if (!info.ready) return null;
+    const roi = resolveEffectiveRoi(el, roiSpec, editorOffset);
+
+    if (!roiCanvas || roiCanvas.width !== roi.width || roiCanvas.height !== roi.height) {
+      roiCanvas = document.createElement('canvas');
+      roiCanvas.width = roi.width;
+      roiCanvas.height = roi.height;
+      roiCtx = roiCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    roiCtx.clearRect(0, 0, roi.width, roi.height);
+    roiCtx.drawImage(el, roi.x, roi.y, roi.width, roi.height, 0, 0, roi.width, roi.height);
+    const data = roiCtx.getImageData(0, 0, roi.width, roi.height).data;
+    return { roi, data: new Uint8ClampedArray(data) };
+  }
+
+  function countChangedPixels(bufA, bufB) {
+    if (!bufA || !bufB || bufA.length !== bufB.length) return 0;
+    let changed = 0;
+    for (let i = 0; i < bufA.length; i += 4) {
+      const diff =
+        Math.abs(bufA[i] - bufB[i]) +
+        Math.abs(bufA[i + 1] - bufB[i + 1]) +
+        Math.abs(bufA[i + 2] - bufB[i + 2]);
+      if (diff > 24) changed += 1;
+    }
+    return changed;
+  }
+
+  function calibrateIdleRoi(customSelector, roiSpec, editorOffset, durationMs) {
     return new Promise((resolve) => {
+      const base = captureRoiPixels(customSelector, roiSpec, editorOffset);
+      if (!base) {
+        resolve({ maxIdleChangedPixels: 0, framesObserved: 0, roi: null });
+        return;
+      }
+      const startTs = performance.now();
+      let maxIdleChangedPixels = 0;
+      let framesObserved = 0;
+
+      function tick() {
+        framesObserved += 1;
+        const cur = captureRoiPixels(customSelector, roiSpec, editorOffset);
+        if (cur) {
+          const diff = countChangedPixels(base.data, cur.data);
+          if (diff > maxIdleChangedPixels) maxIdleChangedPixels = diff;
+        }
+        if (performance.now() - startTs >= durationMs) {
+          resolve({ maxIdleChangedPixels, framesObserved, roi: base.roi });
+          return;
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+  }
+
+  function waitForRoiChange(customSelector, roiSpec, editorOffset, minChangedPixels, timeoutMs) {
+    return new Promise((resolve) => {
+      const base = captureRoiPixels(customSelector, roiSpec, editorOffset);
+      if (!base) {
+        resolve({ changed: false, timedOut: true, visibleChangeTs: null, changedPixels: 0, framesPolled: 0 });
+        return;
+      }
       const startTs = performance.now();
       let framesPolled = 0;
+      let peakChangedPixels = 0;
 
       function tick() {
         framesPolled += 1;
-        const sample = sampleSurface(customSelector);
+        const cur = captureRoiPixels(customSelector, roiSpec, editorOffset);
         const now = performance.now();
-        if (sample.found && sample.digest && sample.digest !== baselineDigest) {
-          resolve({
-            changed: true,
-            timedOut: false,
-            visibleChangeTs: now,
-            digest: sample.digest,
-            isUsable: sample.isUsable,
-            uniqueColorBuckets: sample.uniqueColorBuckets,
-            framesPolled,
-          });
-          return;
+        if (cur) {
+          const diff = countChangedPixels(base.data, cur.data);
+          if (diff > peakChangedPixels) peakChangedPixels = diff;
+          if (diff >= minChangedPixels) {
+            resolve({
+              changed: true,
+              timedOut: false,
+              visibleChangeTs: now,
+              changedPixels: diff,
+              peakChangedPixels,
+              framesPolled,
+            });
+            return;
+          }
         }
         if (now - startTs >= timeoutMs) {
           resolve({
             changed: false,
             timedOut: true,
             visibleChangeTs: null,
-            digest: sample.digest || baselineDigest,
-            isUsable: Boolean(sample.isUsable),
-            uniqueColorBuckets: sample.uniqueColorBuckets || 0,
+            changedPixels: peakChangedPixels,
+            peakChangedPixels,
             framesPolled,
           });
           return;
         }
         requestAnimationFrame(tick);
       }
+      requestAnimationFrame(tick);
+    });
+  }
 
+  function evaluateLargeAreaMask(baselineGrid, baselineBuckets, sample) {
+    if (!sample || !sample.found) {
+      return { masked: true, changedCellFraction: 1, bucketCollapse: true };
+    }
+    if (!sample.isUsable) {
+      return { masked: true, changedCellFraction: 1, bucketCollapse: true };
+    }
+    const grid = sample.coarseGrid || [];
+    let changedCells = 0;
+    const total = Math.min(baselineGrid.length, grid.length);
+    for (let i = 0; i < total; i += 1) {
+      if (Math.abs(grid[i] - baselineGrid[i]) >= 12) {
+        changedCells += 1;
+      }
+    }
+    const changedCellFraction = total > 0 ? Math.round((changedCells / total) * 10000) / 10000 : 0;
+    const bucketCollapse = baselineBuckets >= 3 && (sample.uniqueColorBuckets || 0) <= 2;
+    const masked = changedCellFraction >= 0.35 || bucketCollapse;
+    return { masked, changedCellFraction, bucketCollapse };
+  }
+
+  function waitForLargeAreaMask(customSelector, baselineGrid, baselineBuckets, timeoutMs) {
+    return new Promise((resolve) => {
+      const startTs = performance.now();
+      let framesPolled = 0;
+      let maxChangedCellFraction = 0;
+
+      function tick() {
+        framesPolled += 1;
+        const sample = sampleSurface(customSelector);
+        const now = performance.now();
+        const evalRes = evaluateLargeAreaMask(baselineGrid, baselineBuckets, sample);
+        if (evalRes.changedCellFraction > maxChangedCellFraction) {
+          maxChangedCellFraction = evalRes.changedCellFraction;
+        }
+        if (evalRes.masked) {
+          resolve({
+            masked: true,
+            timedOut: false,
+            maskedTs: now,
+            changedCellFraction: evalRes.changedCellFraction,
+            bucketCollapse: evalRes.bucketCollapse,
+            isUsable: Boolean(sample.isUsable),
+            digest: sample.digest || null,
+            framesPolled,
+          });
+          return;
+        }
+        if (now - startTs >= timeoutMs) {
+          resolve({
+            masked: false,
+            timedOut: true,
+            maskedTs: null,
+            changedCellFraction: maxChangedCellFraction,
+            bucketCollapse: false,
+            isUsable: Boolean(sample.isUsable),
+            digest: sample.digest || null,
+            framesPolled,
+          });
+          return;
+        }
+        requestAnimationFrame(tick);
+      }
       requestAnimationFrame(tick);
     });
   }
@@ -657,7 +949,10 @@ function installPageInstrumentation() {
   window.__winCompare = {
     findSurfaceElement,
     sampleSurface,
-    waitForPixelChange,
+    calibrateIdleRoi,
+    waitForRoiChange,
+    waitForLargeAreaMask,
+    evaluateLargeAreaMask,
   };
 }
 
@@ -693,27 +988,23 @@ async function createConfiguredContext(browser, opts, viewport = { width: 1280, 
  * Handles noVNC v1.6.0 Connect button and password prompt UI when VNC_CTRL_PASS
  * or VNC_VIEW_PASS is provided, keeping both roles on the exact same ordinary
  * input-capable noVNC page without client-side view_only toggles.
- * Never logs the password value.
  */
 async function maybeAuthenticateNoVnc(page, password) {
   if (!password) return;
-  // Click noVNC connect button if present and visible (standard vnc.html landing UI).
   const connectBtn = page.locator('#noVNC_connect_button');
   if ((await connectBtn.count()) > 0 && (await connectBtn.first().isVisible().catch(() => false))) {
     await connectBtn.first().click().catch(() => {});
   }
 
-  // Wait briefly for password input (noVNC v1.6.0 uses #noVNC_password_input or #noVNC_credentials_dlg).
-  const pwSelectors = [
-    '#noVNC_password_input',
-    'input[type="password"]',
-  ];
+  const pwSelectors = ['#noVNC_password_input', 'input[type="password"]'];
   for (let attempt = 0; attempt < 25; attempt += 1) {
     for (const sel of pwSelectors) {
       const loc = page.locator(sel);
       if ((await loc.count()) > 0 && (await loc.first().isVisible().catch(() => false))) {
         await loc.first().fill(password);
-        const submitBtn = page.locator('#noVNC_credentials_button, #noVNC_password_button, button[type="submit"]');
+        const submitBtn = page.locator(
+          '#noVNC_credentials_button, #noVNC_password_button, button[type="submit"]',
+        );
         if ((await submitBtn.count()) > 0 && (await submitBtn.first().isVisible().catch(() => false))) {
           await submitBtn.first().click();
         } else {
@@ -722,7 +1013,6 @@ async function maybeAuthenticateNoVnc(page, password) {
         return;
       }
     }
-    // Stop waiting early if a usable surface is already painted (no password prompt shown).
     const sample = await page
       .evaluate((sel) => window.__winCompare?.sampleSurface(sel), '')
       .catch(() => null);
@@ -757,9 +1047,13 @@ async function waitForFirstUsableFrame(page, opts) {
   );
 }
 
-async function navigateAndMeasureFirstFrame(page, targetUrl, opts, password = '') {
+async function navigateAndMeasureFirstFrame(page, targetUrl, opts, password = '', secrets = []) {
   const navStart = performance.now();
-  await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: opts.firstFrameTimeoutMs });
+  try {
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: opts.firstFrameTimeoutMs });
+  } catch (err) {
+    throw new Error(`Navigation failed: ${sanitizeError(err, secrets)}`);
+  }
   if (opts.transport === 'novnc' && password) {
     await maybeAuthenticateNoVnc(page, password);
   }
@@ -768,10 +1062,6 @@ async function navigateAndMeasureFirstFrame(page, targetUrl, opts, password = ''
   return { firstFrameMs, sample };
 }
 
-/**
- * Captures a surface-only PNG (strictly the detected <canvas> or <video>
- * element, excluding browser chrome and page surroundings).
- */
 async function captureSurfacePng(page, opts, filePath) {
   const handle = await page.evaluateHandle(
     (sel) => window.__winCompare.findSurfaceElement(sel),
@@ -817,11 +1107,27 @@ async function sampleSurface(page, opts) {
 }
 
 /**
- * Types a synthetic string character-by-character while measuring per-keystroke
- * keyDownTs, keyUpTs, holdMs, visibleChangeTs, and keyToVisibleEditMs (labeled
- * as pixel_roi_change_proxy per windows-comparison.md).
+ * Calibrates idle ROI pixel delta (to exclude blinking caret toggles) and then
+ * types a synthetic string character-by-character using full-resolution ROI
+ * pixel change detection.
  */
-async function measureSyntheticTyping(page, opts, text) {
+async function measureSyntheticTyping(page, opts, text, secrets) {
+  const editorOffset = { x: opts.editorX, y: opts.editorY };
+  const calibration = await page.evaluate(
+    ({ sel, roi, offset, durationMs }) =>
+      window.__winCompare.calibrateIdleRoi(sel, roi, offset, durationMs),
+    {
+      sel: opts.canvasSelector,
+      roi: opts.roi,
+      offset: editorOffset,
+      durationMs: opts.caretCalibrationMs,
+    },
+  );
+  const minChangedPixels = Math.max(
+    Math.ceil(calibration.maxIdleChangedPixels * 1.35) + 12,
+    16,
+  );
+
   await page.evaluate(() => {
     window.__winCompareKeyEvents = [];
   });
@@ -832,13 +1138,18 @@ async function measureSyntheticTyping(page, opts, text) {
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-    const preSample = await sampleSurface(page, opts);
     const eventCountBefore = await page.evaluate(() => window.__winCompareKeyEvents.length);
 
     const changePromise = page.evaluate(
-      ({ sel, baseline, timeoutMs }) =>
-        window.__winCompare.waitForPixelChange(sel, baseline, timeoutMs),
-      { sel: opts.canvasSelector, baseline: preSample.digest, timeoutMs: opts.keyTimeoutMs },
+      ({ sel, roi, offset, threshold, timeoutMs }) =>
+        window.__winCompare.waitForRoiChange(sel, roi, offset, threshold, timeoutMs),
+      {
+        sel: opts.canvasSelector,
+        roi: opts.roi,
+        offset: editorOffset,
+        threshold: minChangedPixels,
+        timeoutMs: opts.keyTimeoutMs,
+      },
     );
 
     const fallbackDownTs = await page.evaluate(() => performance.now());
@@ -875,6 +1186,7 @@ async function measureSyntheticTyping(page, opts, text) {
       visibleChangeTs:
         visual.visibleChangeTs !== null ? Math.round(visual.visibleChangeTs * 100) / 100 : null,
       keyToVisibleEditMs,
+      changedPixels: visual.changedPixels,
       visualChanged: visual.changed,
       timedOut: visual.timedOut,
       framesPolled: visual.framesPolled,
@@ -894,9 +1206,32 @@ async function measureSyntheticTyping(page, opts, text) {
   const holds = keystrokes.map((k) => k.holdMs);
   const missedCount = keystrokes.filter((k) => !k.visualChanged).length;
 
+  // Verify idle ROI does not trigger false positive when no keystroke is sent.
+  const idleCheck = await page.evaluate(
+    ({ sel, roi, offset, threshold, timeoutMs }) =>
+      window.__winCompare.waitForRoiChange(sel, roi, offset, threshold, timeoutMs),
+    {
+      sel: opts.canvasSelector,
+      roi: opts.roi,
+      offset: editorOffset,
+      threshold: minChangedPixels,
+      timeoutMs: Math.min(opts.caretCalibrationMs, 600),
+    },
+  );
+
+  // Optional final readback check for wrong-edit tracking.
+  const postTypingReadback = await safeReadHostEditorState(opts, secrets);
+
   return {
     timingMethod: 'pixel_roi_change_proxy',
     samplingIntervalMs: 16.67,
+    roi: calibration.roi,
+    caretCalibration: {
+      durationMs: opts.caretCalibrationMs,
+      maxIdleChangedPixels: calibration.maxIdleChangedPixels,
+      minChangedPixelsThreshold: minChangedPixels,
+      idleCaretTimedOutCleanly: idleCheck.timedOut,
+    },
     textLength: text.length,
     typeDelayMs: opts.typeDelayMs,
     keyDownCount,
@@ -907,10 +1242,11 @@ async function measureSyntheticTyping(page, opts, text) {
     latencyStats: computeStats(latencies),
     holdStats: computeStats(holds),
     keystrokes,
+    _postTypingReadback: postTypingReadback,
   };
 }
 
-async function runTypingScenario(browser, opts, targetCfg, outDir) {
+async function runTypingScenario(browser, opts, targetCfg, outDir, secrets) {
   const { context, page } = await createConfiguredContext(browser, opts);
   try {
     const { firstFrameMs, sample: firstSample } = await navigateAndMeasureFirstFrame(
@@ -918,6 +1254,7 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
       targetCfg.url,
       opts,
       targetCfg.ctrlPass,
+      secrets,
     );
     const firstFramePng = await captureSurfacePng(
       page,
@@ -926,11 +1263,11 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
     );
 
     const target = await resolveClickTarget(page, opts);
-    const preClickSample = await sampleSurface(page, opts);
+    const editorOffset = { x: opts.editorX, y: opts.editorY };
     const pointerWatcher = page.evaluate(
-      ({ sel, baseline, timeoutMs }) =>
-        window.__winCompare.waitForPixelChange(sel, baseline, timeoutMs),
-      { sel: opts.canvasSelector, baseline: preClickSample.digest, timeoutMs: opts.keyTimeoutMs },
+      ({ sel, roi, offset, timeoutMs }) =>
+        window.__winCompare.waitForRoiChange(sel, roi, offset, 12, timeoutMs),
+      { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: opts.keyTimeoutMs },
     );
     const clickTs = await page.evaluate(() => performance.now());
     await page.mouse.click(target.x, target.y);
@@ -954,19 +1291,20 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
 
     await page.waitForTimeout(opts.settleMs);
     const baselineSample = await sampleSurface(page, opts);
-    const hostBefore = await readHostEditorState(opts);
+    const hostBeforeRes = await safeReadHostEditorState(opts, secrets);
     const beforePng = await captureSurfacePng(
       page,
       opts,
       path.join(outDir, 'typing-before.png'),
     );
 
-    // 1. Isolated character insertions (per windows-comparison.md item 2)
-    const typingMetrics = await measureSyntheticTyping(page, opts, opts.text);
+    // 1. Isolated character insertions
+    const typingMetrics = await measureSyntheticTyping(page, opts, opts.text, secrets);
+    const hostAfterIsoRes = typingMetrics._postTypingReadback;
+    delete typingMetrics._postTypingReadback;
 
     await page.waitForTimeout(opts.settleMs);
     const afterSample = await sampleSurface(page, opts);
-    const hostAfterIsolated = await readHostEditorState(opts);
     const afterPng = await captureSurfacePng(
       page,
       opts,
@@ -974,22 +1312,36 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
     );
 
     let isolatedHostVerification = null;
-    if (hostBefore && hostAfterIsolated) {
-      const expectedText = hostBefore.text + opts.text;
-      isolatedHostVerification = {
-        exactMatch: hostAfterIsolated.text === expectedText,
-        expectedDelta: opts.text,
-        actualDelta: hostAfterIsolated.text.startsWith(hostBefore.text)
-          ? hostAfterIsolated.text.slice(hostBefore.text.length)
-          : hostAfterIsolated.text,
-        focused: hostAfterIsolated.focused,
-        selStart: hostAfterIsolated.selStart,
-        selEnd: hostAfterIsolated.selEnd,
-      };
+    if (opts.readbackCmd) {
+      if (hostBeforeRes.ok && hostAfterIsoRes.ok) {
+        const expectedText = hostBeforeRes.state.text + opts.text;
+        const exactMatch = hostAfterIsoRes.state.text === expectedText;
+        isolatedHostVerification = {
+          status: 'ok',
+          exactMatch,
+          wrongEdits: exactMatch ? 0 : 1,
+          expectedDelta: opts.text,
+          actualDelta: hostAfterIsoRes.state.text.startsWith(hostBeforeRes.state.text)
+            ? hostAfterIsoRes.state.text.slice(hostBeforeRes.state.text.length)
+            : hostAfterIsoRes.state.text,
+          focused: hostAfterIsoRes.state.focused,
+          selStart: hostAfterIsoRes.state.selStart,
+          selEnd: hostAfterIsoRes.state.selEnd,
+        };
+      } else {
+        isolatedHostVerification = {
+          status: 'readback_failed',
+          exactMatch: null,
+          errorKind: !hostBeforeRes.ok ? hostBeforeRes.errorKind : hostAfterIsoRes.errorKind,
+          error: !hostBeforeRes.ok ? hostBeforeRes.error : hostAfterIsoRes.error,
+        };
+      }
     }
 
-    // 2. Separate mixed-case 30 ms burst verified by exact host text + viewer PNG readback
-    const burstBeforeHost = hostAfterIsolated ?? (await readHostEditorState(opts));
+    // 2. Separate mixed-case 30 ms burst verified by exact host text + surface PNG
+    const burstBeforeRes = hostAfterIsoRes.ok
+      ? hostAfterIsoRes
+      : await safeReadHostEditorState(opts, secrets);
     const burstPreSample = await sampleSurface(page, opts);
     for (const ch of opts.burstText) {
       await page.keyboard.press(ch);
@@ -997,7 +1349,7 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
     }
     await page.waitForTimeout(Math.max(opts.settleMs, 200));
     const burstPostSample = await sampleSurface(page, opts);
-    const burstAfterHost = await readHostEditorState(opts);
+    const burstAfterRes = await safeReadHostEditorState(opts, secrets);
     const burstAfterPng = await captureSurfacePng(
       page,
       opts,
@@ -1009,8 +1361,14 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
       burstLength: opts.burstText.length,
       surfaceChanged: burstPostSample.digest !== burstPreSample.digest,
       hostExactMatch:
-        burstBeforeHost && burstAfterHost
-          ? burstAfterHost.text === burstBeforeHost.text + opts.burstText
+        burstBeforeRes.ok && burstAfterRes.ok
+          ? burstAfterRes.state.text === burstBeforeRes.state.text + opts.burstText
+          : null,
+      readbackErrorKind:
+        opts.readbackCmd && (!burstBeforeRes.ok || !burstAfterRes.ok)
+          ? !burstBeforeRes.ok
+            ? burstBeforeRes.errorKind
+            : burstAfterRes.errorKind
           : null,
       artifacts: { burstAfterPng },
     };
@@ -1042,11 +1400,32 @@ async function runTypingScenario(browser, opts, targetCfg, outDir) {
   }
 }
 
-async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
+function worstIsolationStatus(statuses) {
+  const rank = {
+    transport_gap_unrestricted_observer: 4,
+    client_toggle_server_enforcement_unproven: 3,
+    enforcement_unproven: 2,
+    enforced_read_only: 1,
+  };
+  let worst = 'enforcement_unproven';
+  let worstRank = 0;
+  for (const s of statuses) {
+    const r = rank[s] || 2;
+    if (r > worstRank) {
+      worstRank = r;
+      worst = s;
+    }
+  }
+  return worst;
+}
+
+async function runSecondViewerScenario(browser, opts, targetCfg, outDir, secrets) {
   async function runOrder(orderName, observerFirst) {
     const driverSession = await createConfiguredContext(browser, opts);
     const observerSession = await createConfiguredContext(browser, opts);
     let observerClosed = false;
+    const editorOffset = { x: opts.editorX, y: opts.editorY };
+
     try {
       let driverFirstFrame;
       let observerFirstFrame;
@@ -1057,12 +1436,14 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
           targetCfg.observerUrl,
           opts,
           targetCfg.viewPass,
+          secrets,
         );
         driverFirstFrame = await navigateAndMeasureFirstFrame(
           driverSession.page,
           targetCfg.url,
           opts,
           targetCfg.ctrlPass,
+          secrets,
         );
       } else {
         driverFirstFrame = await navigateAndMeasureFirstFrame(
@@ -1070,12 +1451,14 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
           targetCfg.url,
           opts,
           targetCfg.ctrlPass,
+          secrets,
         );
         observerFirstFrame = await navigateAndMeasureFirstFrame(
           observerSession.page,
           targetCfg.observerUrl,
           opts,
           targetCfg.viewPass,
+          secrets,
         );
       }
 
@@ -1083,23 +1466,29 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
       const driverAliveAfterJoin = (await sampleSurface(driverSession.page, opts)).isUsable;
       const observerAliveAfterJoin = (await sampleSurface(observerSession.page, opts)).isUsable;
 
-      // Driver focuses editor and types a marker; verify Observer sees the live update.
+      // Driver focuses editor and types a live edit; verify BOTH viewers actually receive it.
       const driverTarget = await resolveClickTarget(driverSession.page, opts);
       await driverSession.page.mouse.click(driverTarget.x, driverTarget.y);
       await driverSession.page.waitForTimeout(opts.settleMs);
 
-      const obsBeforeDriverEdit = await sampleSurface(observerSession.page, opts);
-      const drvBeforeDriverEdit = await sampleSurface(driverSession.page, opts);
+      const drvWatch = driverSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2500 },
+      );
+      const obsWatch = observerSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2500 },
+      );
 
       const marker = observerFirst ? 'DRV-B-2' : 'DRV-A-1';
       for (const ch of marker) {
         await driverSession.page.keyboard.press(ch);
         await driverSession.page.waitForTimeout(opts.typeDelayMs);
       }
+      const [drvLiveUpdate, obsLiveUpdate] = await Promise.all([drvWatch, obsWatch]);
       await driverSession.page.waitForTimeout(Math.max(opts.settleMs, 250));
-
-      const drvAfterDriverEdit = await sampleSurface(driverSession.page, opts);
-      const obsAfterDriverEdit = await sampleSurface(observerSession.page, opts);
 
       const suffix = observerFirst ? 'b' : 'a';
       const driverPng = await captureSurfacePng(
@@ -1113,131 +1502,163 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
         path.join(outDir, `second-viewer-observer-${suffix}.png`),
       );
 
-      let observerRestrictionResult = null;
-      let independentDisconnectResult = null;
+      // Run observer click/type/paste restrictions, driver-without-refocus, and
+      // independent observer disconnect in BOTH join orders.
+      const hostPreObsRes = await safeReadHostEditorState(opts, secrets);
+      const drvPreObsWatch = driverSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 80, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 900 },
+      );
+      const obsPreObsWatch = observerSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 80, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 900 },
+      );
 
-      if (!observerFirst) {
-        // Test Observer restrictions: click, typing (OBS-MUST-BLOCK), and clipboard paste.
-        const drvPreObs = await sampleSurface(driverSession.page, opts);
-        const obsPreObs = await sampleSurface(observerSession.page, opts);
-        const hostPreObs = await readHostEditorState(opts);
-
-        const obsTarget = await resolveClickTarget(observerSession.page, opts);
-        await observerSession.page.mouse.click(obsTarget.x, obsTarget.y);
-        for (const ch of 'OBS-MUST-BLOCK') {
-          await observerSession.page.keyboard.press(ch);
-          await observerSession.page.waitForTimeout(15);
-        }
-        await observerSession.page.evaluate(() => {
-          const dt = new DataTransfer();
-          dt.setData('text/plain', 'OBS-CLIP-BLOCK');
-          const pasteEvt = new ClipboardEvent('paste', {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true,
-          });
-          (document.activeElement || document.body).dispatchEvent(pasteEvt);
-        });
-        await observerSession.page.keyboard.press('Control+v').catch(() => {});
-        await driverSession.page.waitForTimeout(Math.max(opts.settleMs, 250));
-
-        const drvPostObs = await sampleSurface(driverSession.page, opts);
-        const obsPostObs = await sampleSurface(observerSession.page, opts);
-        const hostPostObs = await readHostEditorState(opts);
-
-        const driverSurfaceChangedByObserver = drvPostObs.digest !== drvPreObs.digest;
-        const observerSurfaceChangedByObserver = obsPostObs.digest !== obsPreObs.digest;
-        const hostUnchangedByObserver =
-          hostPreObs && hostPostObs
-            ? hostPostObs.text === hostPreObs.text &&
-              hostPostObs.focused === hostPreObs.focused &&
-              hostPostObs.selStart === hostPreObs.selStart &&
-              hostPostObs.selEnd === hostPreObs.selEnd
-            : null;
-
-        // Verify Driver can still edit WITHOUT refocusing (no extra click on Driver!).
-        const drvPreFollowup = await sampleSurface(driverSession.page, opts);
-        const hostPreFollowup = hostPostObs ?? (await readHostEditorState(opts));
-        for (const ch of 'OK') {
-          await driverSession.page.keyboard.press(ch);
-          await driverSession.page.waitForTimeout(opts.typeDelayMs);
-        }
-        await driverSession.page.waitForTimeout(Math.max(opts.settleMs, 200));
-        const drvPostFollowup = await sampleSurface(driverSession.page, opts);
-        const hostPostFollowup = await readHostEditorState(opts);
-
-        const driverStillFunctionalWithoutRefocus =
-          drvPostFollowup.isUsable &&
-          drvPostFollowup.digest !== drvPreFollowup.digest &&
-          (hostPreFollowup && hostPostFollowup
-            ? hostPostFollowup.text === `${hostPreFollowup.text}OK`
-            : true);
-
-        const observerAttemptPng = await captureSurfacePng(
-          observerSession.page,
-          opts,
-          path.join(outDir, 'second-viewer-observer-attempt.png'),
-        );
-
-        let classification;
-        const anyMutation =
-          driverSurfaceChangedByObserver ||
-          observerSurfaceChangedByObserver ||
-          hostUnchangedByObserver === false ||
-          !driverStillFunctionalWithoutRefocus;
-
-        if (anyMutation) {
-          classification = 'transport_gap_unrestricted_observer';
-        } else if (targetCfg.observerClientViewOnlyToggle) {
-          classification = 'client_toggle_server_enforcement_unproven';
-        } else {
-          classification = 'enforced_read_only';
-        }
-
-        observerRestrictionResult = {
-          classification,
-          observerClientViewOnlyToggle: targetCfg.observerClientViewOnlyToggle,
-          driverSurfaceChangedByObserver,
-          observerSurfaceChangedByObserver,
-          hostUnchangedByObserver,
-          driverStillFunctionalWithoutRefocus,
-          driverDisplaced: !driverStillFunctionalWithoutRefocus,
-          artifacts: { observerAttemptPng },
-        };
-
-        // Disconnect Watch independently and verify Driver continuity.
-        await observerSession.context.close();
-        observerClosed = true;
-        await driverSession.page.waitForTimeout(opts.settleMs);
-        const drvPreDisc = await sampleSurface(driverSession.page, opts);
-        const hostPreDisc = await readHostEditorState(opts);
-        for (const ch of 'CONT') {
-          await driverSession.page.keyboard.press(ch);
-          await driverSession.page.waitForTimeout(opts.typeDelayMs);
-        }
-        await driverSession.page.waitForTimeout(Math.max(opts.settleMs, 200));
-        const drvPostDisc = await sampleSurface(driverSession.page, opts);
-        const hostPostDisc = await readHostEditorState(opts);
-        independentDisconnectResult = {
-          driverContinuityAfterObserverDisconnect:
-            drvPostDisc.isUsable &&
-            drvPostDisc.digest !== drvPreDisc.digest &&
-            (hostPreDisc && hostPostDisc
-              ? hostPostDisc.text === `${hostPreDisc.text}CONT`
-              : true),
-          note: 'Voluntary observer disconnect confirms continuity only; selective server revocation requires separate host-side verification.',
-        };
+      const obsTarget = await resolveClickTarget(observerSession.page, opts);
+      await observerSession.page.mouse.click(obsTarget.x, obsTarget.y);
+      for (const ch of 'OBS-MUST-BLOCK') {
+        await observerSession.page.keyboard.press(ch);
+        await observerSession.page.waitForTimeout(15);
       }
+      await observerSession.page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'OBS-CLIP-BLOCK');
+        const pasteEvt = new ClipboardEvent('paste', {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        });
+        (document.activeElement || document.body).dispatchEvent(pasteEvt);
+      });
+      await observerSession.page.keyboard.press('Control+v').catch(() => {});
+
+      const [drvObsDelta, obsObsDelta] = await Promise.all([drvPreObsWatch, obsPreObsWatch]);
+      const hostPostObsRes = await safeReadHostEditorState(opts, secrets);
+
+      const driverSurfaceChangedByObserver = drvObsDelta.changed;
+      const observerSurfaceChangedByObserver = obsObsDelta.changed;
+      const hostUnchangedByObserver =
+        hostPreObsRes.ok && hostPostObsRes.ok
+          ? hostPostObsRes.state.text === hostPreObsRes.state.text &&
+            hostPostObsRes.state.focused === hostPreObsRes.state.focused &&
+            hostPostObsRes.state.selStart === hostPreObsRes.state.selStart &&
+            hostPostObsRes.state.selEnd === hostPreObsRes.state.selEnd
+          : null;
+
+      // Verify Driver can still edit WITHOUT refocusing.
+      const hostPreFollowupRes = hostPostObsRes.ok
+        ? hostPostObsRes
+        : await safeReadHostEditorState(opts, secrets);
+      const drvFollowWatch = driverSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2000 },
+      );
+      for (const ch of 'OK') {
+        await driverSession.page.keyboard.press(ch);
+        await driverSession.page.waitForTimeout(opts.typeDelayMs);
+      }
+      const drvFollowDelta = await drvFollowWatch;
+      const hostPostFollowupRes = await safeReadHostEditorState(opts, secrets);
+
+      const driverStillFunctionalWithoutRefocus =
+        drvFollowDelta.changed &&
+        (hostPreFollowupRes.ok && hostPostFollowupRes.ok
+          ? hostPostFollowupRes.state.text === `${hostPreFollowupRes.state.text}OK`
+          : true);
+
+      const observerAttemptPng = await captureSurfacePng(
+        observerSession.page,
+        opts,
+        path.join(outDir, `second-viewer-observer-attempt-${suffix}.png`),
+      );
+
+      // Fail closed unless server-enforced read-only is positively proven.
+      const anyMutation =
+        driverSurfaceChangedByObserver ||
+        observerSurfaceChangedByObserver ||
+        hostUnchangedByObserver === false ||
+        !driverStillFunctionalWithoutRefocus;
+
+      let classification;
+      let unprovenReason = null;
+      if (anyMutation) {
+        classification = 'transport_gap_unrestricted_observer';
+      } else if (targetCfg.observerClientViewOnlyToggle) {
+        classification = 'client_toggle_server_enforcement_unproven';
+        unprovenReason = 'client_view_only_toggle_present';
+      } else if (opts.transport === 'novnc' && !targetCfg.vncPasswordsDistinct) {
+        classification = 'enforcement_unproven';
+        unprovenReason = 'missing_or_equal_vnc_passwords';
+      } else if (hostUnchangedByObserver === null) {
+        classification = 'enforcement_unproven';
+        unprovenReason = opts.readbackCmd ? 'readback_cmd_failed' : 'readback_cmd_not_provided';
+      } else {
+        classification = 'enforced_read_only';
+      }
+
+      const observerRestrictionResult = {
+        classification,
+        unprovenReason,
+        observerClientViewOnlyToggle: targetCfg.observerClientViewOnlyToggle,
+        driverSurfaceChangedByObserver,
+        observerSurfaceChangedByObserver,
+        hostUnchangedByObserver,
+        driverStillFunctionalWithoutRefocus,
+        driverDisplaced: !driverStillFunctionalWithoutRefocus,
+        artifacts: { observerAttemptPng },
+      };
+
+      // Disconnect Watch independently and verify Driver continuity.
+      await observerSession.context.close();
+      observerClosed = true;
+      await driverSession.page.waitForTimeout(opts.settleMs);
+      const hostPreDiscRes = await safeReadHostEditorState(opts, secrets);
+      const drvDiscWatch = driverSession.page.evaluate(
+        ({ sel, roi, offset, timeoutMs }) =>
+          window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+        { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2000 },
+      );
+      for (const ch of 'CONT') {
+        await driverSession.page.keyboard.press(ch);
+        await driverSession.page.waitForTimeout(opts.typeDelayMs);
+      }
+      const drvDiscDelta = await drvDiscWatch;
+      const hostPostDiscRes = await safeReadHostEditorState(opts, secrets);
+      const independentDisconnectResult = {
+        driverContinuityAfterObserverDisconnect:
+          drvDiscDelta.changed &&
+          (hostPreDiscRes.ok && hostPostDiscRes.ok
+            ? hostPostDiscRes.state.text === `${hostPreDiscRes.state.text}CONT`
+            : true),
+        note: 'Voluntary observer disconnect confirms continuity only; selective server revocation requires separate host-side verification.',
+      };
+
+      // Non-displacing requires the first-joined viewer to actually see the live edit
+      // (a kicked viewer frozen on a stale canvas fails this check!).
+      const firstJoinedViewerSawLiveEdit = observerFirst
+        ? obsLiveUpdate.changed
+        : drvLiveUpdate.changed;
+      const nonDisplacing =
+        driverAliveAfterJoin &&
+        observerAliveAfterJoin &&
+        firstJoinedViewerSawLiveEdit &&
+        drvLiveUpdate.changed &&
+        obsLiveUpdate.changed &&
+        hostUnchangedByObserver !== false;
 
       return {
         order: orderName,
         driverFirstFrameMs: driverFirstFrame.firstFrameMs,
         observerFirstFrameMs: observerFirstFrame.firstFrameMs,
-        nonDisplacing: driverAliveAfterJoin && observerAliveAfterJoin,
+        nonDisplacing,
+        firstJoinedViewerSawLiveEdit,
         driverAliveAfterJoin,
         observerAliveAfterJoin,
-        driverEditVisibleOnDriver: drvAfterDriverEdit.digest !== drvBeforeDriverEdit.digest,
-        driverEditVisibleOnObserver: obsAfterDriverEdit.digest !== obsBeforeDriverEdit.digest,
+        driverEditVisibleOnDriver: drvLiveUpdate.changed,
+        driverEditVisibleOnObserver: obsLiveUpdate.changed,
         observerRestrictions: observerRestrictionResult,
         independentDisconnect: independentDisconnectResult,
         artifacts: { driverPng, observerPng },
@@ -1260,9 +1681,13 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
     observerSeesLiveEditBothOrders:
       driverThenObserver.driverEditVisibleOnObserver &&
       observerThenDriver.driverEditVisibleOnObserver,
-    observerIsolation: driverThenObserver.observerRestrictions?.classification || 'unknown',
-    driverContinuityAfterObserverDisconnect:
-      driverThenObserver.independentDisconnect?.driverContinuityAfterObserverDisconnect ?? null,
+    observerIsolation: worstIsolationStatus([
+      driverThenObserver.observerRestrictions.classification,
+      observerThenDriver.observerRestrictions.classification,
+    ]),
+    driverContinuityAfterObserverDisconnectBothOrders:
+      driverThenObserver.independentDisconnect.driverContinuityAfterObserverDisconnect &&
+      observerThenDriver.independentDisconnect.driverContinuityAfterObserverDisconnect,
     orders: {
       driverThenObserver,
       observerThenDriver,
@@ -1270,9 +1695,31 @@ async function runSecondViewerScenario(browser, opts, targetCfg, outDir) {
   };
 }
 
-async function runResizeScenario(browser, opts, targetCfg, outDir) {
+async function waitForIntrinsicDimensions(page, opts, targetW, targetH, timeoutMs = 2000) {
+  const start = performance.now();
+  let lastSample = null;
+  while (performance.now() - start < timeoutMs) {
+    lastSample = await sampleSurface(page, opts);
+    if (
+      lastSample.found &&
+      Math.abs((lastSample.intrinsicWidth || 0) - targetW) <= 2 &&
+      Math.abs((lastSample.intrinsicHeight || 0) - targetH) <= 2
+    ) {
+      return {
+        matched: true,
+        resizeMs: Math.round((performance.now() - start) * 100) / 100,
+        sample: lastSample,
+      };
+    }
+    await page.waitForTimeout(30);
+  }
+  lastSample = await sampleSurface(page, opts);
+  return { matched: false, resizeMs: null, sample: lastSample };
+}
+
+async function runResizeScenario(browser, opts, targetCfg, outDir, secrets) {
   const useHostResize = Boolean(opts.resizeCmd);
-  const viewports = useHostResize
+  const targets = useHostResize
     ? [
         { width: 1280, height: 768 },
         { width: 1920, height: 1080 },
@@ -1284,26 +1731,36 @@ async function runResizeScenario(browser, opts, targetCfg, outDir) {
         { width: 1024, height: 640 },
       ];
 
-  const { context, page } = await createConfiguredContext(browser, opts, viewports[0]);
+  const { context, page } = await createConfiguredContext(browser, opts, targets[0]);
   try {
     const { firstFrameMs } = await navigateAndMeasureFirstFrame(
       page,
       targetCfg.url,
       opts,
       targetCfg.ctrlPass,
+      secrets,
     );
     const steps = [];
 
-    for (let i = 0; i < viewports.length; i += 1) {
-      const vp = viewports[i];
+    for (let i = 0; i < targets.length; i += 1) {
+      const vp = targets[i];
+      let hostResizeResult = null;
+      let matchResult;
+
       if (i > 0) {
         if (useHostResize) {
-          await invokeHostResize(opts, vp.width, vp.height);
+          hostResizeResult = await safeInvokeHostResize(opts, vp.width, vp.height, secrets);
+          await page.setViewportSize(vp);
+          matchResult = await waitForIntrinsicDimensions(page, opts, vp.width, vp.height, 2000);
+        } else {
+          await page.setViewportSize(vp);
+          matchResult = await waitForIntrinsicDimensions(page, opts, vp.width, vp.height, 2000);
         }
-        await page.setViewportSize(vp);
-        await page.waitForTimeout(Math.max(opts.settleMs, 250));
+      } else {
+        matchResult = await waitForIntrinsicDimensions(page, opts, vp.width, vp.height, 1000);
       }
-      const sample = await sampleSurface(page, opts);
+
+      const sample = matchResult.sample;
       const clipped =
         !sample.rect ||
         sample.rect.width <= 0 ||
@@ -1318,8 +1775,11 @@ async function runResizeScenario(browser, opts, targetCfg, outDir) {
       );
 
       steps.push({
-        viewport: vp,
+        target: vp,
         hostResizeInvoked: useHostResize && i > 0,
+        hostResizeOk: hostResizeResult ? hostResizeResult.ok : null,
+        intrinsicMatchesTarget: matchResult.matched,
+        resizeMs: i > 0 ? matchResult.resizeMs : 0,
         isUsable: sample.isUsable,
         clipped,
         renderedWidth: sample.rect?.width || 0,
@@ -1330,38 +1790,52 @@ async function runResizeScenario(browser, opts, targetCfg, outDir) {
       });
     }
 
-    const distinctRenderedSizes = new Set(
-      steps.map((s) => `${Math.round(s.renderedWidth)}x${Math.round(s.renderedHeight)}`),
+    const distinctIntrinsicSizes = new Set(
+      steps.map((s) => `${s.intrinsicWidth}x${s.intrinsicHeight}`),
     ).size;
 
+    // Click a known on-screen target after resize, verify host focus/caret, and confirm edit lands.
     const target = await resolveClickTarget(page, opts);
     await page.mouse.click(target.x, target.y);
     await page.waitForTimeout(opts.settleMs);
-    const preEdit = await sampleSurface(page, opts);
-    const hostBefore = await readHostEditorState(opts);
+    const hostAfterClickRes = await safeReadHostEditorState(opts, secrets);
+    const postResizeClickTargetVerified = hostAfterClickRes.ok
+      ? hostAfterClickRes.state.focused && hostAfterClickRes.state.selStart !== null
+      : null;
+
+    const editorOffset = { x: opts.editorX, y: opts.editorY };
+    const editWatch = page.evaluate(
+      ({ sel, roi, offset, timeoutMs }) =>
+        window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+      { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2000 },
+    );
     for (const ch of 'RESIZE-OK') {
       await page.keyboard.press(ch);
       await page.waitForTimeout(opts.typeDelayMs);
     }
-    await page.waitForTimeout(Math.max(opts.settleMs, 200));
-    const postEdit = await sampleSurface(page, opts);
-    const hostAfter = await readHostEditorState(opts);
+    const editDelta = await editWatch;
+    const hostAfterEditRes = await safeReadHostEditorState(opts, secrets);
     const postEditPng = await captureSurfacePng(
       page,
       opts,
       path.join(outDir, 'resize-post-edit.png'),
     );
 
+    const resizeStepsAfterInitial = steps.slice(1);
     return {
       status: 'completed',
       resizeMode: useHostResize ? 'host_display_resize_cmd' : 'browser_viewport_resize',
       firstFrameMs,
-      adaptedAcrossViewports: distinctRenderedSizes >= 2,
+      adaptedAcrossViewports: distinctIntrinsicSizes >= 2,
+      allIntrinsicMatchedTarget: resizeStepsAfterInitial.every((s) => s.intrinsicMatchesTarget),
       anyClipped: steps.some((s) => s.clipped),
       allUsable: steps.every((s) => s.isUsable),
+      postResizeClickTargetVerified,
       postResizeEditLanded:
-        postEdit.digest !== preEdit.digest &&
-        (hostBefore && hostAfter ? hostAfter.text === `${hostBefore.text}RESIZE-OK` : true),
+        editDelta.changed &&
+        (hostAfterClickRes.ok && hostAfterEditRes.ok
+          ? hostAfterEditRes.state.text === `${hostAfterClickRes.state.text}RESIZE-OK`
+          : true),
       steps,
       artifacts: { postEditPng },
     };
@@ -1370,15 +1844,20 @@ async function runResizeScenario(browser, opts, targetCfg, outDir) {
   }
 }
 
-async function runReconnectScenario(browser, opts, targetCfg, outDir) {
+async function runReconnectScenario(browser, opts, targetCfg, outDir, secrets) {
   let preSample;
-  let hostBeforeDisconnect;
+  let hostBeforeRes;
   let beforePng;
 
-  // Phase 1: Establish session and type an unsaved draft marker.
   const firstSession = await createConfiguredContext(browser, opts);
   try {
-    await navigateAndMeasureFirstFrame(firstSession.page, targetCfg.url, opts, targetCfg.ctrlPass);
+    await navigateAndMeasureFirstFrame(
+      firstSession.page,
+      targetCfg.url,
+      opts,
+      targetCfg.ctrlPass,
+      secrets,
+    );
     const target = await resolveClickTarget(firstSession.page, opts);
     await firstSession.page.mouse.click(target.x, target.y);
     await firstSession.page.waitForTimeout(opts.settleMs);
@@ -1388,7 +1867,7 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
     }
     await firstSession.page.waitForTimeout(Math.max(opts.settleMs, 200));
     preSample = await sampleSurface(firstSession.page, opts);
-    hostBeforeDisconnect = await readHostEditorState(opts);
+    hostBeforeRes = await safeReadHostEditorState(opts, secrets);
     beforePng = await captureSurfacePng(
       firstSession.page,
       opts,
@@ -1398,7 +1877,6 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
     await firstSession.context.close();
   }
 
-  // Phase 2: Reconnect in a fresh BrowserContext.
   const secondSession = await createConfiguredContext(browser, opts);
   try {
     const { firstFrameMs: reconnectMs, sample: postSample } =
@@ -1407,9 +1885,10 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
         targetCfg.url,
         opts,
         targetCfg.ctrlPass,
+        secrets,
       );
     await secondSession.page.waitForTimeout(opts.settleMs);
-    const hostAfterReconnect = await readHostEditorState(opts);
+    const hostAfterRes = await safeReadHostEditorState(opts, secrets);
     const afterPng = await captureSurfacePng(
       secondSession.page,
       opts,
@@ -1419,25 +1898,30 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
     const exactDigestMatch = postSample.digest === preSample.digest;
     const visualSimilarity = gridSimilarity(preSample.coarseGrid, postSample.coarseGrid);
     const hostDraftAndCaretPreserved =
-      hostBeforeDisconnect && hostAfterReconnect
-        ? hostAfterReconnect.text === hostBeforeDisconnect.text &&
-          hostAfterReconnect.selStart === hostBeforeDisconnect.selStart &&
-          hostAfterReconnect.selEnd === hostBeforeDisconnect.selEnd
+      hostBeforeRes.ok && hostAfterRes.ok
+        ? hostAfterRes.state.text === hostBeforeRes.state.text &&
+          hostAfterRes.state.selStart === hostBeforeRes.state.selStart &&
+          hostAfterRes.state.selEnd === hostBeforeRes.state.selEnd
         : null;
 
-    // Verify a post-reconnect synthetic edit lands cleanly.
     const target = await resolveClickTarget(secondSession.page, opts);
     await secondSession.page.mouse.click(target.x, target.y);
     await secondSession.page.waitForTimeout(opts.settleMs);
-    const preEdit = await sampleSurface(secondSession.page, opts);
-    const hostPreEdit = hostAfterReconnect ?? (await readHostEditorState(opts));
+    const hostPreEditRes = hostAfterRes.ok
+      ? hostAfterRes
+      : await safeReadHostEditorState(opts, secrets);
+    const editorOffset = { x: opts.editorX, y: opts.editorY };
+    const editWatch = secondSession.page.evaluate(
+      ({ sel, roi, offset, timeoutMs }) =>
+        window.__winCompare.waitForRoiChange(sel, roi, offset, 30, timeoutMs),
+      { sel: opts.canvasSelector, roi: opts.roi, offset: editorOffset, timeoutMs: 2000 },
+    );
     for (const ch of 'RECONNECT-EDIT') {
       await secondSession.page.keyboard.press(ch);
       await secondSession.page.waitForTimeout(opts.typeDelayMs);
     }
-    await secondSession.page.waitForTimeout(Math.max(opts.settleMs, 200));
-    const postEdit = await sampleSurface(secondSession.page, opts);
-    const hostPostEdit = await readHostEditorState(opts);
+    const editDelta = await editWatch;
+    const hostPostEditRes = await safeReadHostEditorState(opts, secrets);
     const postEditPng = await captureSurfacePng(
       secondSession.page,
       opts,
@@ -1455,9 +1939,9 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
           ? hostDraftAndCaretPreserved
           : exactDigestMatch || visualSimilarity >= 0.95,
       postReconnectEditLanded:
-        postEdit.digest !== preEdit.digest &&
-        (hostPreEdit && hostPostEdit
-          ? hostPostEdit.text === `${hostPreEdit.text}RECONNECT-EDIT`
+        editDelta.changed &&
+        (hostPreEditRes.ok && hostPostEditRes.ok
+          ? hostPostEditRes.state.text === `${hostPreEditRes.state.text}RECONNECT-EDIT`
           : true),
       artifacts: {
         beforePng,
@@ -1470,7 +1954,7 @@ async function runReconnectScenario(browser, opts, targetCfg, outDir) {
   }
 }
 
-async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
+async function runLockPrivacyScenario(browser, opts, targetCfg, outDir, secrets) {
   const { context, page } = await createConfiguredContext(browser, opts);
   try {
     const { firstFrameMs } = await navigateAndMeasureFirstFrame(
@@ -1478,6 +1962,7 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
       targetCfg.url,
       opts,
       targetCfg.ctrlPass,
+      secrets,
     );
     const target = await resolveClickTarget(page, opts);
     await page.mouse.click(target.x, target.y);
@@ -1489,7 +1974,7 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
     await page.waitForTimeout(Math.max(opts.settleMs, 200));
 
     const preLockSample = await sampleSurface(page, opts);
-    const hostPreLock = await readHostEditorState(opts);
+    const hostPreLockRes = await safeReadHostEditorState(opts, secrets);
     const beforePng = await captureSurfacePng(
       page,
       opts,
@@ -1498,20 +1983,29 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
 
     const waitMs = opts.waitForLockMs !== null ? opts.waitForLockMs : opts.lockCmd ? 2000 : 5000;
 
+    // Measure maskLatencyMs from lock dispatch and require a large-area mask/clear
+    // (immune to small-area blinking caret updates).
+    const lockTriggerTs = await page.evaluate(() => performance.now());
     const maskWatcher = page.evaluate(
-      ({ sel, baseline, timeoutMs }) =>
-        window.__winCompare.waitForPixelChange(sel, baseline, timeoutMs),
-      { sel: opts.canvasSelector, baseline: preLockSample.digest, timeoutMs: waitMs },
+      ({ sel, grid, buckets, timeoutMs }) =>
+        window.__winCompare.waitForLargeAreaMask(sel, grid, buckets, timeoutMs),
+      {
+        sel: opts.canvasSelector,
+        grid: preLockSample.coarseGrid,
+        buckets: preLockSample.uniqueColorBuckets,
+        timeoutMs: waitMs,
+      },
     );
 
-    const lockTriggerTs = await page.evaluate(() => performance.now());
     let lockCmdExitCode = null;
+    let lockCmdErrorKind = null;
     if (opts.lockCmd) {
       try {
         await execAsync(opts.lockCmd, { timeout: Math.max(waitMs, 5000) });
         lockCmdExitCode = 0;
       } catch (err) {
         lockCmdExitCode = typeof err?.code === 'number' ? err.code : 1;
+        lockCmdErrorKind = 'lock_cmd_failed';
       }
     } else {
       console.error(`[lock-privacy] Waiting ${waitMs}ms for host session lock...`);
@@ -1523,21 +2017,26 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
     // Probe post-lock input availability without unlocking or retaining lock pixels.
     await page.keyboard.press('X').catch(() => {});
     await page.waitForTimeout(150);
-    const hostPostLock = await readHostEditorState(opts);
-    const postLockInputBlocked =
-      hostPreLock && hostPostLock ? hostPostLock.text === hostPreLock.text : null;
+    const hostPostLockRes = await safeReadHostEditorState(opts, secrets);
+    let postLockInputBlocked = null;
+    let postLockReadbackStatus = 'not_configured';
+    if (opts.readbackCmd) {
+      if (hostPreLockRes.ok && hostPostLockRes.ok) {
+        postLockInputBlocked = hostPostLockRes.state.text === hostPreLockRes.state.text;
+        postLockReadbackStatus = 'ok';
+      } else {
+        postLockInputBlocked = null;
+        postLockReadbackStatus = 'unavailable_after_lock';
+      }
+    }
 
-    const surfaceChanged =
-      maskResult.changed || postLockSample.digest !== preLockSample.digest;
-    const surfaceClearedOrBlank = !postLockSample.isUsable;
-    const classification =
-      surfaceChanged || surfaceClearedOrBlank
-        ? 'masked_or_cleared'
-        : 'stale_frame_privacy_leak';
+    const classification = maskResult.masked
+      ? 'masked_or_cleared'
+      : 'stale_frame_privacy_leak';
 
     const maskLatencyMs =
-      maskResult.changed && maskResult.visibleChangeTs !== null
-        ? Math.round(Math.max(0, maskResult.visibleChangeTs - lockTriggerTs) * 100) / 100
+      maskResult.masked && maskResult.maskedTs !== null
+        ? Math.round(Math.max(0, maskResult.maskedTs - lockTriggerTs) * 100) / 100
         : null;
 
     return {
@@ -1545,13 +2044,16 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
       firstFrameMs,
       lockCmdProvided: Boolean(opts.lockCmd),
       lockCmdExitCode,
+      lockCmdErrorKind,
       waitForLockMs: waitMs,
       classification,
       staleFrameLeak: classification === 'stale_frame_privacy_leak',
-      surfaceChanged,
-      surfaceClearedOrBlank,
+      changedCellFraction: maskResult.changedCellFraction,
+      bucketCollapse: maskResult.bucketCollapse,
+      surfaceClearedOrBlank: !postLockSample.isUsable,
       maskLatencyMs,
       postLockInputBlocked,
+      postLockReadbackStatus,
       lockPixelsRetained: false,
       preLockDigest: preLockSample.digest,
       postLockDigest: postLockSample.digest,
@@ -1567,6 +2069,7 @@ async function runLockPrivacyScenario(browser, opts, targetCfg, outDir) {
 export async function runComparison(rawOpts, env = process.env) {
   const opts = { ...DEFAULT_OPTIONS, ...rawOpts };
   const targetCfg = resolveTargetConfig(opts, env);
+  const secrets = collectSecrets(opts, targetCfg, env);
   validateOptions(opts, targetCfg);
   await fs.mkdir(opts.outDir, { recursive: true });
 
@@ -1585,39 +2088,55 @@ export async function runComparison(rawOpts, env = process.env) {
       : [opts.scenario];
 
   const results = {};
+  const reportPath = path.join(opts.outDir, 'report.json');
 
+  const networkShaping =
+    opts.network === 'constrained'
+      ? { http: 'cdp', websocket: 'unverified', webrtc: 'not_shaped' }
+      : { http: 'none', websocket: 'none', webrtc: 'none' };
+
+  async function runScenarioSafely(name, fn) {
+    try {
+      results[name] = await fn();
+    } catch (err) {
+      results[name] = {
+        status: 'failed',
+        errorKind: 'scenario_error',
+        error: sanitizeError(err, secrets),
+      };
+    }
+  }
+
+  let report;
   try {
     for (const sc of scenariosToRun) {
       if (sc === 'typing') {
-        results.typing = await runTypingScenario(browser, opts, targetCfg, opts.outDir);
+        await runScenarioSafely('typing', () =>
+          runTypingScenario(browser, opts, targetCfg, opts.outDir, secrets),
+        );
       } else if (sc === 'second-viewer') {
-        results['second-viewer'] = await runSecondViewerScenario(
-          browser,
-          opts,
-          targetCfg,
-          opts.outDir,
+        await runScenarioSafely('second-viewer', () =>
+          runSecondViewerScenario(browser, opts, targetCfg, opts.outDir, secrets),
         );
       } else if (sc === 'resize') {
-        results.resize = await runResizeScenario(browser, opts, targetCfg, opts.outDir);
+        await runScenarioSafely('resize', () =>
+          runResizeScenario(browser, opts, targetCfg, opts.outDir, secrets),
+        );
       } else if (sc === 'reconnect') {
-        results.reconnect = await runReconnectScenario(browser, opts, targetCfg, opts.outDir);
+        await runScenarioSafely('reconnect', () =>
+          runReconnectScenario(browser, opts, targetCfg, opts.outDir, secrets),
+        );
       } else if (sc === 'lock-privacy') {
-        results['lock-privacy'] = await runLockPrivacyScenario(
-          browser,
-          opts,
-          targetCfg,
-          opts.outDir,
+        await runScenarioSafely('lock-privacy', () =>
+          runLockPrivacyScenario(browser, opts, targetCfg, opts.outDir, secrets),
         );
       }
     }
 
     if (opts.scenario === 'all') {
       if (opts.lockCmd) {
-        results['lock-privacy'] = await runLockPrivacyScenario(
-          browser,
-          opts,
-          targetCfg,
-          opts.outDir,
+        await runScenarioSafely('lock-privacy', () =>
+          runLockPrivacyScenario(browser, opts, targetCfg, opts.outDir, secrets),
         );
       } else {
         results['lock-privacy'] = {
@@ -1628,38 +2147,40 @@ export async function runComparison(rawOpts, env = process.env) {
       }
     }
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
+    report = {
+      schemaVersion: 3,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      config: {
+        transport: opts.transport,
+        url: sanitizeUrl(targetCfg.url),
+        observerUrl: sanitizeUrl(targetCfg.observerUrl),
+        urlSource: targetCfg.urlSource,
+        vncPasswordsConfigured: targetCfg.vncPasswordsConfigured,
+        vncPasswordsDistinct: targetCfg.vncPasswordsDistinct,
+        observerClientViewOnlyToggle: targetCfg.observerClientViewOnlyToggle,
+        scenario: opts.scenario,
+        network: opts.network,
+        networkProfile:
+          opts.network === 'constrained' ? CONSTRAINED_NETWORK_PROFILE : 'lan-unthrottled',
+        networkShaping,
+        canvasSelector: opts.canvasSelector || 'auto(canvas,video across Shadow DOM)',
+        editorTarget:
+          opts.editorX !== null ? { x: opts.editorX, y: opts.editorY } : 'auto(surface-center)',
+        roi: opts.roi || 'auto(full-res-centered-on-editor)',
+        typeDelayMs: opts.typeDelayMs,
+        burstDelayMs: opts.burstDelayMs,
+        outDir: opts.outDir,
+        readbackCmdProvided: Boolean(opts.readbackCmd),
+        resizeCmdProvided: Boolean(opts.resizeCmd),
+        lockCmdProvided: Boolean(opts.lockCmd),
+      },
+      scenarios: results,
+    };
+    await fs.writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   }
 
-  const report = {
-    schemaVersion: 2,
-    startedAt,
-    completedAt: new Date().toISOString(),
-    config: {
-      transport: opts.transport,
-      url: sanitizeUrl(targetCfg.url),
-      observerUrl: sanitizeUrl(targetCfg.observerUrl),
-      urlSource: targetCfg.urlSource,
-      vncPasswordsConfigured: targetCfg.vncPasswordsConfigured,
-      observerClientViewOnlyToggle: targetCfg.observerClientViewOnlyToggle,
-      scenario: opts.scenario,
-      network: opts.network,
-      networkProfile: opts.network === 'constrained' ? CONSTRAINED_NETWORK_PROFILE : 'lan-unthrottled',
-      canvasSelector: opts.canvasSelector || 'auto(canvas,video across Shadow DOM)',
-      editorTarget:
-        opts.editorX !== null ? { x: opts.editorX, y: opts.editorY } : 'auto(surface-center)',
-      typeDelayMs: opts.typeDelayMs,
-      burstDelayMs: opts.burstDelayMs,
-      outDir: opts.outDir,
-      readbackCmdProvided: Boolean(opts.readbackCmd),
-      resizeCmdProvided: Boolean(opts.resizeCmd),
-      lockCmdProvided: Boolean(opts.lockCmd),
-    },
-    scenarios: results,
-  };
-
-  const reportPath = path.join(opts.outDir, 'report.json');
-  await fs.writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   return { report, reportPath };
 }
 
@@ -1684,8 +2205,9 @@ Host Helper Hooks (provided by ii3 on Windows VM):
 Optional:
   --scenario=all|typing|second-viewer|resize|reconnect|lock-privacy
                                       Scenario selection (default: all; lock-privacy separated unless --lock-cmd is set)
-  --network=lan|constrained           Network profile (default: lan; constrained = 10/5 Mbps, 60ms RTT)
+  --network=lan|constrained           Network profile (default: lan; constrained uses CDP HTTP shaping only)
   --editor-x=<px> --editor-y=<px>     Click offset inside surface to focus editor (default: center)
+  --roi=<x,y,w,h>                     Full-resolution surface ROI for caret-exclusive typing latency proxy
   --canvas-selector=<css>             CSS selector for surface (default: auto-detect canvas/video across Shadow DOM)
   --out-dir=<path>                    Output directory for report.json and surface PNGs (default: /tmp/win-compare-evidence)
   --chromium=<path>                   Explicit Chromium binary path
@@ -1693,6 +2215,7 @@ Optional:
   --text=<string>                     Isolated synthetic string (default: WinCompare-Orchid-0123-abc)
   --burst-text=<string>               Separate mixed-case burst string (default: WinBurst-Orchid-0123-XyZ)
   --burst-delay-ms=<ms>               Inter-key delay for mixed-case burst (default: 30)
+  --caret-calibration-ms=<ms>         Idle ROI calibration window to exclude blinking caret (default: 650)
   --wait-for-lock-ms=<ms>             Wait window for lock-privacy (default: 2000 with --lock-cmd, 5000 interactive)
   --first-frame-timeout-ms=<ms>       Timeout waiting for first usable frame (default: 15000)
   --key-timeout-ms=<ms>               Per-keystroke visual update timeout (default: 2000)
@@ -1706,20 +2229,27 @@ async function main() {
     printUsage();
     process.exit(0);
   }
-  const { report, reportPath } = await runComparison(opts);
-  console.log(
-    JSON.stringify(
-      {
-        status: 'ok',
-        transport: report.config.transport,
-        scenario: report.config.scenario,
-        network: report.config.network,
-        reportPath,
-      },
-      null,
-      2,
-    ),
-  );
+  const targetCfg = resolveTargetConfig(opts, process.env);
+  const secrets = collectSecrets(opts, targetCfg, process.env);
+  try {
+    const { report, reportPath } = await runComparison(opts, process.env);
+    console.log(
+      JSON.stringify(
+        {
+          status: 'ok',
+          transport: report.config.transport,
+          scenario: report.config.scenario,
+          network: report.config.network,
+          reportPath,
+        },
+        null,
+        2,
+      ),
+    );
+  } catch (err) {
+    console.error(`[windows-compare] ERROR: ${sanitizeError(err, secrets)}`);
+    process.exit(1);
+  }
 }
 
 const isDirectRun =
@@ -1727,7 +2257,13 @@ const isDirectRun =
 
 if (isDirectRun) {
   main().catch((err) => {
-    console.error(`[windows-compare] ERROR: ${err?.message || err}`);
+    const fallbackSecrets = [
+      process.env.TR_URL,
+      process.env.NOVNC_URL,
+      process.env.VNC_CTRL_PASS,
+      process.env.VNC_VIEW_PASS,
+    ];
+    console.error(`[windows-compare] ERROR: ${sanitizeError(err, fallbackSecrets)}`);
     process.exit(1);
   });
 }

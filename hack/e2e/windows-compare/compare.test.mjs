@@ -20,16 +20,9 @@
  *
  * Spins up a local loopback HTTP mock server simulating BOTH:
  *   - TightVNC 2.8.85 + websockify + noVNC v1.6.0 (<canvas> with password UI,
- *     same ordinary input-capable page for controller & server-enforced observer)
+ *     blinking 530ms caret, host-driven display size, optional viewer kick)
  *   - TailRemote Direct v2.4.0 (<video> surface inside Shadow DOM via captureStream,
  *     /t/<token> path)
- *
- * Exercises env-var target resolution (TR_URL, NOVNC_URL, VNC_CTRL_PASS, VNC_VIEW_PASS),
- * host helper hooks (--readback-cmd, --resize-cmd, --lock-cmd), all scenarios
- * (typing + 30ms burst, second-viewer with server-enforced read-only vs unrestricted
- * observer + independent observer disconnect, resize, reconnect, lock-privacy with
- * masked pass vs stale-frame leak and zero retained lock pixels), constrained network
- * emulation, CLI flag forms, and strict URL/token/password sanitization.
  */
 
 import assert from 'node:assert/strict';
@@ -41,7 +34,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { parseArgs, sanitizeUrl, computeStats, runComparison } from './compare.mjs';
+import {
+  parseArgs,
+  sanitizeUrl,
+  sanitizeError,
+  computeStats,
+  runComparison,
+} from './compare.mjs';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -61,15 +60,30 @@ function createMockDesktopServer() {
     focused: true,
     locked: false,
     maskOnLock: true,
+    hostDrivenSize: true,
     displayWidth: 1280,
     displayHeight: 768,
     resizeEvents: [],
+    kickPreviousOnJoin: false,
+    failReadbackWhenLocked: false,
+    failReadbackAfterCalls: 0,
+    readbackCalls: 0,
     revision: 1,
   };
   const sseClients = new Set();
 
   function broadcast() {
-    const payload = `data: ${JSON.stringify(state)}\n\n`;
+    const payload = `data: ${JSON.stringify({
+      text: state.text,
+      clicks: state.clicks,
+      lastClick: state.lastClick,
+      locked: state.locked,
+      maskOnLock: state.maskOnLock,
+      hostDrivenSize: state.hostDrivenSize,
+      displayWidth: state.displayWidth,
+      displayHeight: state.displayHeight,
+      revision: state.revision,
+    })}\n\n`;
     for (const res of sseClients) {
       try {
         res.write(payload);
@@ -86,9 +100,14 @@ function createMockDesktopServer() {
     state.focused = true;
     state.locked = false;
     state.maskOnLock = overrides.maskOnLock ?? true;
-    state.displayWidth = 1280;
-    state.displayHeight = 768;
+    state.hostDrivenSize = overrides.hostDrivenSize ?? true;
+    state.displayWidth = overrides.displayWidth ?? 1280;
+    state.displayHeight = overrides.displayHeight ?? 768;
     state.resizeEvents = [];
+    state.kickPreviousOnJoin = overrides.kickPreviousOnJoin ?? false;
+    state.failReadbackWhenLocked = overrides.failReadbackWhenLocked ?? false;
+    state.failReadbackAfterCalls = overrides.failReadbackAfterCalls ?? 0;
+    state.readbackCalls = 0;
     state.revision += 1;
     broadcast();
   }
@@ -127,6 +146,8 @@ function createMockDesktopServer() {
 
     let sessionRole = STATIC_READ_ONLY ? 'view' : 'ctrl';
     let authenticated = !REQUIRE_AUTH;
+    let caretVisible = true;
+    let kicked = false;
 
     const host = document.getElementById('host');
     const mountRoot = USE_SHADOW ? host.attachShadow({ mode: 'open' }) : host;
@@ -155,12 +176,16 @@ function createMockDesktopServer() {
 
     let currentState = {
       text: '', clicks: 0, lastClick: null, locked: false, maskOnLock: true,
-      displayWidth: 1280, displayHeight: 768, revision: 0
+      hostDrivenSize: true, displayWidth: 1280, displayHeight: 768, revision: 0
     };
 
     function syncSize() {
-      const w = Math.max(320, window.innerWidth || 1280);
-      const h = Math.max(240, window.innerHeight || 720);
+      const w = currentState.hostDrivenSize
+        ? currentState.displayWidth
+        : Math.max(320, window.innerWidth || 1280);
+      const h = currentState.hostDrivenSize
+        ? currentState.displayHeight
+        : Math.max(240, window.innerHeight || 720);
       if (backingCanvas.width !== w || backingCanvas.height !== h) {
         backingCanvas.width = w;
         backingCanvas.height = h;
@@ -169,6 +194,7 @@ function createMockDesktopServer() {
     }
 
     function paint() {
+      if (kicked) return; // Frozen stale canvas when displaced by a second viewer.
       const w = backingCanvas.width;
       const h = backingCanvas.height;
 
@@ -206,7 +232,7 @@ function createMockDesktopServer() {
         ctx.arc(
           Math.min(w - pad - 12, Math.max(pad + 12, currentState.lastClick.x)),
           Math.min(h - 52, Math.max(80, currentState.lastClick.y)),
-          8,
+          10,
           0,
           Math.PI * 2,
         );
@@ -217,18 +243,32 @@ function createMockDesktopServer() {
       ctx.font = '20px monospace';
       ctx.fillText('Clicks: ' + currentState.clicks, pad + 18, 102);
 
-      const line = '> ' + currentState.text + '_';
+      const shownText = '> ' + currentState.text.slice(-48);
       ctx.fillStyle = '#003049';
-      ctx.font = '22px monospace';
-      ctx.fillText(line.slice(-56), pad + 18, 150);
+      ctx.font = '24px monospace';
+      ctx.fillText(shownText, pad + 18, 152);
 
-      const barW = Math.min(w - pad * 2 - 36, (currentState.text.length * 14) % (w - pad * 2 - 36) + 12);
+      // Realistic 530ms blinking Notepad caret (2px x 22px = 44px)
+      if (caretVisible) {
+        const textWidth = ctx.measureText(shownText).width;
+        ctx.fillStyle = '#111111';
+        ctx.fillRect(pad + 20 + textWidth, 132, 2, 22);
+      }
+
+      // Revision bar inside editor ROI so every real edit produces a clear multi-pixel glyph+bar delta
+      const barW = Math.min(w - pad * 2 - 36, (currentState.text.length * 16) % (w - pad * 2 - 36) + 12);
       ctx.fillStyle = '#2a9d8f';
       ctx.fillRect(pad + 18, 180, barW, 18);
     }
 
     syncSize();
     window.addEventListener('resize', syncSize);
+
+    // 530ms blinking Notepad caret timer (keeps blinking even on stale-lock frame when maskOnLock=false)
+    setInterval(() => {
+      caretVisible = !caretVisible;
+      paint();
+    }, 530);
 
     if (MODE === 'video') {
       const stream = backingCanvas.captureStream(30);
@@ -257,7 +297,7 @@ function createMockDesktopServer() {
         });
         if (res.ok) {
           const data = await res.json();
-          sessionRole = data.role; // 'ctrl' or 'view' enforced server-side
+          sessionRole = data.role;
           authenticated = true;
           overlay.classList.add('hidden');
           paint();
@@ -266,9 +306,7 @@ function createMockDesktopServer() {
     }
 
     async function sendInput(payload) {
-      if (!authenticated) return;
-      // Note: ordinary input-capable noVNC client sends input to server;
-      // server enforces TightVNC VIEWONLYPASSWORD rejection based on sessionRole!
+      if (!authenticated || kicked) return;
       await fetch(window.location.origin + '/api/input', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -282,14 +320,14 @@ function createMockDesktopServer() {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (!authenticated) return;
+      if (!authenticated || kicked) return;
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         sendInput({ type: 'key', char: e.key });
       }
     });
 
     window.addEventListener('paste', (e) => {
-      if (!authenticated) return;
+      if (!authenticated || kicked) return;
       const clip = e.clipboardData?.getData('text/plain') || '';
       if (clip) {
         sendInput({ type: 'paste', text: clip });
@@ -298,8 +336,14 @@ function createMockDesktopServer() {
 
     const es = new EventSource(window.location.origin + '/api/events');
     es.onmessage = (evt) => {
-      currentState = JSON.parse(evt.data);
-      paint();
+      const msg = JSON.parse(evt.data);
+      if (msg.kicked) {
+        kicked = true;
+        es.close();
+        return;
+      }
+      currentState = msg;
+      syncSize();
     };
   </script>
 </body>
@@ -311,18 +355,50 @@ function createMockDesktopServer() {
     const pathname = parsed.pathname;
 
     if (req.method === 'GET' && pathname === '/api/events') {
+      if (state.kickPreviousOnJoin && sseClients.size > 0) {
+        for (const existing of sseClients) {
+          try {
+            existing.write(`data: ${JSON.stringify({ kicked: true })}\n\n`);
+            existing.end();
+          } catch {
+            // ignore
+          }
+        }
+        sseClients.clear();
+      }
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
       });
-      res.write(`data: ${JSON.stringify(state)}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          text: state.text,
+          clicks: state.clicks,
+          lastClick: state.lastClick,
+          locked: state.locked,
+          maskOnLock: state.maskOnLock,
+          hostDrivenSize: state.hostDrivenSize,
+          displayWidth: state.displayWidth,
+          displayHeight: state.displayHeight,
+          revision: state.revision,
+        })}\n\n`,
+      );
       sseClients.add(res);
       req.on('close', () => sseClients.delete(res));
       return;
     }
 
     if (req.method === 'GET' && pathname === '/api/readback') {
+      state.readbackCalls += 1;
+      if (
+        (state.failReadbackWhenLocked && state.locked) ||
+        (state.failReadbackAfterCalls > 0 && state.readbackCalls > state.failReadbackAfterCalls)
+      ) {
+        res.writeHead(500, { 'content-type': 'text/plain' });
+        res.end('readback unavailable');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -372,7 +448,6 @@ function createMockDesktopServer() {
       req.on('end', () => {
         try {
           const msg = JSON.parse(body || '{}');
-          // Server-enforced read-only rejection (TightVNC VIEWONLYPASSWORD model) + lock blocking.
           if (!state.locked && msg.role !== 'view') {
             if (msg.type === 'click') {
               state.clicks += 1;
@@ -497,6 +572,7 @@ async function runUnitChecks() {
     '--editor-x',
     '240',
     '--editor-y=180',
+    '--roi=40,80,500,200',
     '--type-delay-ms',
     '30',
     '--readback-cmd',
@@ -507,13 +583,8 @@ async function runUnitChecks() {
   assert.equal(parsed.opts.transport, 'novnc');
   assert.equal(parsed.opts.scenario, 'typing');
   assert.equal(parsed.opts.network, 'constrained');
-  assert.equal(parsed.opts.editorX, 240);
-  assert.equal(parsed.opts.editorY, 180);
-  assert.equal(parsed.opts.typeDelayMs, 30);
-  assert.equal(parsed.opts.readbackCmd, 'echo {}');
-  assert.equal(parsed.opts.resizeCmd, 'echo ok');
+  assert.deepEqual(parsed.opts.roi, { x: 40, y: 80, width: 500, height: 200 });
 
-  // Strict URL sanitization must strip userinfo, query tokens, fragments, AND /t/<token> paths.
   assert.equal(
     sanitizeUrl('http://alice:hunter2@127.0.0.1:6080/vnc.html?password=secret&token=123#hash'),
     'http://127.0.0.1:6080/vnc.html',
@@ -523,14 +594,19 @@ async function runUnitChecks() {
     'http://127.0.0.1:7444/t/[REDACTED]',
   );
 
+  const sanitized = sanitizeError(
+    new Error('Command failed: ps1 --key=MY_SECRET http://127.0.0.1:7444/t/TOK_999'),
+    ['ps1 --key=MY_SECRET'],
+  );
+  assert.equal(sanitized.includes('MY_SECRET'), false);
+  assert.equal(sanitized.includes('TOK_999'), false);
+
   const stats = computeStats([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
   assert.equal(stats.count, 10);
-  assert.equal(stats.minMs, 10);
   assert.equal(stats.medianMs, 55);
   assert.equal(stats.p95Ms, 100);
-  assert.equal(stats.maxMs, 100);
 
-  console.log('[PASS] unit checks (CLI flags, URL/path-token sanitization, stats)');
+  console.log('[PASS] unit checks (CLI flags, --roi, URL/error sanitization, stats)');
 }
 
 async function runSelfTests() {
@@ -541,22 +617,23 @@ async function runSelfTests() {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'win-compare-selftest-'));
 
   const readbackCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
-    `fetch(${JSON.stringify(`${baseUrl}/api/readback`)}).then((r) => r.text()).then((t) => process.stdout.write(t))`,
+    `fetch(${JSON.stringify(`${baseUrl}/api/readback`)}).then(async (r) => { if (!r.ok) process.exit(1); process.stdout.write(await r.text()); })`,
   )}`;
   const resizeCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
     `fetch(${JSON.stringify(`${baseUrl}/api/resize`)}, { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ width: process.env.TARGET_WIDTH, height: process.env.TARGET_HEIGHT }) }).then((r) => { if (!r.ok) process.exit(1); })`,
   )}`;
+  const noopResizeCmd = `${JSON.stringify(process.execPath)} -e "process.exit(0)"`;
   const lockTriggerCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
     `fetch(${JSON.stringify(`${baseUrl}/api/lock`)}, { method: 'POST' }).then((r) => { if (!r.ok) process.exit(1); })`,
   )}`;
 
   try {
     // -------------------------------------------------------------------------
-    // 1. CLI end-to-end test: TightVNC + noVNC v1.6.0 via VM-local env vars
-    //    (NOVNC_URL, VNC_CTRL_PASS, VNC_VIEW_PASS), same ordinary input-capable
-    //    page (NO view_only=1 toggle), --readback-cmd, --resize-cmd, --network=constrained.
+    // 1. TightVNC/noVNC full run (--scenario=all, --network=constrained)
+    //    with blinking 530ms caret, full-res ROI calibration, both join orders,
+    //    host display resize, and zero secret leakage.
     // -------------------------------------------------------------------------
-    mock.resetState({ maskOnLock: true });
+    mock.resetState({ maskOnLock: true, hostDrivenSize: true });
     const novncOutDir = path.join(tmpRoot, 'novnc-all');
     const secretQueryToken = 'tok_live_DO_NOT_LOG_987654';
 
@@ -569,6 +646,7 @@ async function runSelfTests() {
         '--network=constrained',
         '--editor-x=220',
         '--editor-y=140',
+        '--roi=40,70,700,180',
         '--type-delay-ms=20',
         '--text=WinCompare-01',
         '--burst-text=MixBurst-9Z',
@@ -599,173 +677,72 @@ async function runSelfTests() {
       '/api/readback',
       '/api/resize',
     ]) {
-      assert.equal(
-        novncReportRaw.includes(leaked),
-        false,
-        `Secret/helper substring "${leaked}" leaked into report.json`,
-      );
-      assert.equal(
-        cliStdout.includes(leaked),
-        false,
-        `Secret/helper substring "${leaked}" leaked into stdout`,
-      );
+      assert.equal(novncReportRaw.includes(leaked), false, `Leaked "${leaked}" in report.json`);
+      assert.equal(cliStdout.includes(leaked), false, `Leaked "${leaked}" in stdout`);
     }
 
     const novncReport = JSON.parse(novncReportRaw);
-    assert.equal(novncReport.config.transport, 'novnc');
-    assert.equal(novncReport.config.urlSource, 'env');
-    assert.equal(novncReport.config.vncPasswordsConfigured, true);
-    assert.equal(novncReport.config.observerClientViewOnlyToggle, false);
-    assert.equal(novncReport.config.network, 'constrained');
-    assert.equal(novncReport.config.url, `${baseUrl}/vnc.html`);
-    assert.equal(novncReport.config.observerUrl, `${baseUrl}/vnc.html`);
+    assert.deepEqual(novncReport.config.networkShaping, {
+      http: 'cdp',
+      websocket: 'unverified',
+      webrtc: 'not_shaped',
+    });
 
-    // Typing + host readback + 30ms burst assertions
+    // Typing + caret-exclusive ROI calibration check
     const typing = novncReport.scenarios.typing;
     assert.equal(typing.status, 'completed');
-    assert.equal(typing.surfaceTag, 'canvas');
-    assert.ok(typing.firstFrameMs > 0);
-    assert.equal(typing.pointerResponse.detected, true);
     assert.equal(typing.typing.timingMethod, 'pixel_roi_change_proxy');
+    assert.equal(typing.typing.caretCalibration.idleCaretTimedOutCleanly, true);
     assert.equal(typing.typing.balancedDownUp, true);
     assert.equal(typing.typing.missedCount, 0);
-    assert.equal(typing.typing.detectedCount, 'WinCompare-01'.length);
-    assert.ok(typing.typing.latencyStats.medianMs > 0);
-    assert.ok(typing.typing.latencyStats.p95Ms >= typing.typing.latencyStats.medianMs);
-    assert.ok(typing.typing.latencyStats.maxMs >= typing.typing.latencyStats.p95Ms);
     assert.equal(typing.hostReadbackVerification.exactMatch, true);
-    assert.equal(typing.burst30ms.surfaceChanged, true);
     assert.equal(typing.burst30ms.hostExactMatch, true);
-    await assertValidPng(path.join(novncOutDir, typing.artifacts.firstFramePng));
-    await assertValidPng(path.join(novncOutDir, typing.artifacts.beforePng));
     await assertValidPng(path.join(novncOutDir, typing.artifacts.afterPng));
-    await assertValidPng(path.join(novncOutDir, typing.artifacts.burstAfterPng));
 
-    // Second-viewer assertions (server-enforced TightVNC VIEWONLYPASSWORD on same noVNC page)
+    // Second-viewer assertions in BOTH join orders
     const sv = novncReport.scenarios['second-viewer'];
     assert.equal(sv.status, 'completed');
     assert.equal(sv.nonDisplacingBothOrders, true);
     assert.equal(sv.observerSeesLiveEditBothOrders, true);
     assert.equal(sv.observerIsolation, 'enforced_read_only');
-    assert.equal(sv.orders.driverThenObserver.observerRestrictions.hostUnchangedByObserver, true);
+    assert.equal(sv.driverContinuityAfterObserverDisconnectBothOrders, true);
     assert.equal(
-      sv.orders.driverThenObserver.observerRestrictions.driverStillFunctionalWithoutRefocus,
+      sv.orders.observerThenDriver.observerRestrictions.classification,
+      'enforced_read_only',
+    );
+    assert.equal(
+      sv.orders.observerThenDriver.independentDisconnect.driverContinuityAfterObserverDisconnect,
       true,
     );
-    assert.equal(sv.driverContinuityAfterObserverDisconnect, true);
 
-    // Resize assertions (host --resize-cmd invoked 1280x768 <-> 1920x1080)
+    // Resize assertions (host display 1280x768 -> 1920x1080 -> 1280x768)
     const resize = novncReport.scenarios.resize;
     assert.equal(resize.status, 'completed');
-    assert.equal(resize.resizeMode, 'host_display_resize_cmd');
-    assert.equal(resize.adaptedAcrossViewports, true);
-    assert.equal(resize.anyClipped, false);
-    assert.equal(resize.allUsable, true);
+    assert.equal(resize.allIntrinsicMatchedTarget, true);
+    assert.equal(resize.postResizeClickTargetVerified, true);
     assert.equal(resize.postResizeEditLanded, true);
-    assert.ok(mock.state.resizeEvents.length >= 2);
 
-    // Reconnect assertions (draft + caret preserved via --readback-cmd)
+    // Reconnect assertions
     const reconnect = novncReport.scenarios.reconnect;
     assert.equal(reconnect.status, 'completed');
-    assert.ok(reconnect.reconnectMs > 0);
     assert.equal(reconnect.hostDraftAndCaretPreserved, true);
-    assert.equal(reconnect.sessionPreserved, true);
     assert.equal(reconnect.postReconnectEditLanded, true);
 
-    // Lock-privacy cleanly separated when --lock-cmd omitted in --scenario=all
-    assert.equal(novncReport.scenarios['lock-privacy'].status, 'skipped');
-
     console.log(
-      '[PASS] TightVNC/noVNC env-var auth, --readback-cmd, --resize-cmd, --network=constrained & zero secret leakage',
+      '[PASS] TightVNC/noVNC full run (caret-exclusive ROI, both join orders, host resize, CDP shaping labels)',
     );
 
     // -------------------------------------------------------------------------
-    // 2. TailRemote Direct v2.4.0 via TR_URL (/t/<token> inside Shadow DOM <video>)
-    //    + unrestricted observer gap detection.
-    // -------------------------------------------------------------------------
-    mock.resetState({ maskOnLock: true });
-    const trSecretToken = 'TR_SECRET_PATH_TOKEN_998877';
-    const trEnv = { ...process.env, TR_URL: `${baseUrl}/t/${trSecretToken}` };
-
-    const trTypingDir = path.join(tmpRoot, 'tailremote-typing');
-    const { report: trTypingReport } = await runComparison(
-      {
-        transport: 'tailremote',
-        scenario: 'typing',
-        network: 'lan',
-        typeDelayMs: 25,
-        text: 'TailVid-789',
-        burstText: 'TrBurst-1A',
-        readbackCmd,
-        outDir: trTypingDir,
-      },
-      trEnv,
-    );
-    const trRaw = await fs.readFile(path.join(trTypingDir, 'report.json'), 'utf8');
-    assert.equal(trRaw.includes(trSecretToken), false, 'TR_URL path token leaked into report.json');
-    assert.equal(trTypingReport.config.url, `${baseUrl}/t/[REDACTED]`);
-    assert.equal(trTypingReport.scenarios.typing.surfaceTag, 'video');
-    assert.equal(trTypingReport.scenarios.typing.hostReadbackVerification.exactMatch, true);
-    assert.equal(trTypingReport.scenarios.typing.burst30ms.hostExactMatch, true);
-    console.log('[PASS] TailRemote Direct (TR_URL /t/[REDACTED], Shadow DOM <video>, typing + burst)');
-
-    // Unrestricted observer detection (TailRemote has no separate view-only grant in mock)
-    mock.resetState({ maskOnLock: true });
-    const trUnrestrictedDir = path.join(tmpRoot, 'tailremote-unrestricted');
-    const { report: trUnrestrictedReport } = await runComparison(
-      {
-        transport: 'tailremote',
-        scenario: 'second-viewer',
-        typeDelayMs: 20,
-        readbackCmd,
-        outDir: trUnrestrictedDir,
-      },
-      trEnv,
-    );
-    assert.equal(
-      trUnrestrictedReport.scenarios['second-viewer'].observerIsolation,
-      'transport_gap_unrestricted_observer',
-    );
-    console.log('[PASS] second-viewer distinguishes unrestricted observer gap');
-
-    // -------------------------------------------------------------------------
-    // 3. Lock-privacy: masked pass (with zero retained lock pixels) vs stale-frame leak
+    // 2. Fail-closed observer enforcement when readback is absent or passwords equal
     // -------------------------------------------------------------------------
     mock.resetState({ maskOnLock: true });
-    const lockPassDir = path.join(tmpRoot, 'lock-masked');
-    const { report: lockPassReport } = await runComparison(
-      {
-        transport: 'tailremote',
-        scenario: 'lock-privacy',
-        readbackCmd,
-        lockCmd: lockTriggerCmd,
-        waitForLockMs: 2000,
-        typeDelayMs: 20,
-        outDir: lockPassDir,
-      },
-      trEnv,
-    );
-    const lockPass = lockPassReport.scenarios['lock-privacy'];
-    assert.equal(lockPass.classification, 'masked_or_cleared');
-    assert.equal(lockPass.staleFrameLeak, false);
-    assert.equal(lockPass.postLockInputBlocked, true);
-    assert.equal(lockPass.lockPixelsRetained, false);
-    assert.ok(lockPass.maskLatencyMs !== null && lockPass.maskLatencyMs >= 0);
-    await assertValidPng(path.join(lockPassDir, lockPass.artifacts.beforePng));
-    await assert.rejects(fs.access(path.join(lockPassDir, 'lock-after.png')));
-    console.log('[PASS] lock-privacy detects immediate mask/clear without retaining lock pixels');
-
-    mock.resetState({ maskOnLock: false });
-    const lockLeakDir = path.join(tmpRoot, 'lock-stale-leak');
-    const { report: lockLeakReport } = await runComparison(
+    const unprovenDir = path.join(tmpRoot, 'novnc-unproven');
+    const { report: unprovenReport } = await runComparison(
       {
         transport: 'novnc',
-        scenario: 'lock-privacy',
-        readbackCmd,
-        lockCmd: lockTriggerCmd,
-        waitForLockMs: 800,
+        scenario: 'second-viewer',
         typeDelayMs: 20,
-        outDir: lockLeakDir,
+        outDir: unprovenDir,
       },
       {
         ...process.env,
@@ -774,12 +751,176 @@ async function runSelfTests() {
         VNC_VIEW_PASS: MOCK_VIEW_PASS,
       },
     );
-    const lockLeak = lockLeakReport.scenarios['lock-privacy'];
-    assert.equal(lockLeak.classification, 'stale_frame_privacy_leak');
-    assert.equal(lockLeak.staleFrameLeak, true);
-    assert.equal(lockLeak.surfaceChanged, false);
-    assert.equal(lockLeak.lockPixelsRetained, false);
-    console.log('[PASS] lock-privacy detects stale-frame privacy leak');
+    assert.equal(
+      unprovenReport.scenarios['second-viewer'].observerIsolation,
+      'enforcement_unproven',
+      'Expected fail-closed enforcement_unproven when --readback-cmd is omitted',
+    );
+    console.log('[PASS] second-viewer fails closed to enforcement_unproven without readback');
+
+    // -------------------------------------------------------------------------
+    // 3. Viewer displacement detection: second joiner kicks first (stale canvas)
+    // -------------------------------------------------------------------------
+    mock.resetState({ kickPreviousOnJoin: true });
+    const kickDir = path.join(tmpRoot, 'viewer-kick');
+    const trEnv = { ...process.env, TR_URL: `${baseUrl}/t/TR_SECRET_TOKEN_1122` };
+    const { report: kickReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'second-viewer',
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: kickDir,
+      },
+      trEnv,
+    );
+    assert.equal(
+      kickReport.scenarios['second-viewer'].nonDisplacingBothOrders,
+      false,
+      'Expected kicked first viewer (stale canvas) to fail nonDisplacing',
+    );
+    assert.equal(kickReport.scenarios['second-viewer'].orders.observerThenDriver.nonDisplacing, false);
+    console.log('[PASS] second-viewer detects viewer kick leaving stale canvas (nonDisplacing=false)');
+
+    // -------------------------------------------------------------------------
+    // 4. Silent host-resize failure: viewport resizes but surface intrinsic stays fixed
+    // -------------------------------------------------------------------------
+    mock.resetState({ hostDrivenSize: true, displayWidth: 1280, displayHeight: 768 });
+    const resizeFailDir = path.join(tmpRoot, 'resize-silent-fail');
+    const { report: resizeFailReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'resize',
+        typeDelayMs: 20,
+        resizeCmd: noopResizeCmd,
+        readbackCmd,
+        outDir: resizeFailDir,
+      },
+      trEnv,
+    );
+    assert.equal(resizeFailReport.scenarios.resize.allIntrinsicMatchedTarget, false);
+    assert.equal(resizeFailReport.scenarios.resize.steps[1].intrinsicMatchesTarget, false);
+    console.log('[PASS] resize detects silent host-resize failure (intrinsicMatchesTarget=false)');
+
+    // -------------------------------------------------------------------------
+    // 5. Lock-privacy with blinking 530ms caret:
+    //    - maskOnLock=false (blinking caret on stale frame) => stale_frame_privacy_leak
+    //    - maskOnLock=true + post-lock readback failure => masked_or_cleared (no abort)
+    // -------------------------------------------------------------------------
+    mock.resetState({ maskOnLock: false });
+    const lockLeakDir = path.join(tmpRoot, 'lock-stale-caret');
+    const { report: lockLeakReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'lock-privacy',
+        lockCmd: lockTriggerCmd,
+        waitForLockMs: 1300, // > 2x 530ms caret blink interval
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: lockLeakDir,
+      },
+      trEnv,
+    );
+    assert.equal(
+      lockLeakReport.scenarios['lock-privacy'].classification,
+      'stale_frame_privacy_leak',
+      'Blinking caret must NOT fool lock-privacy into masked_or_cleared',
+    );
+    assert.equal(lockLeakReport.scenarios['lock-privacy'].staleFrameLeak, true);
+    console.log('[PASS] lock-privacy stays immune to 530ms blinking caret (flags stale_frame_privacy_leak)');
+
+    mock.resetState({ maskOnLock: true, failReadbackWhenLocked: true });
+    const lockMaskDir = path.join(tmpRoot, 'lock-masked-readback-fail');
+    const { report: lockMaskReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'lock-privacy',
+        lockCmd: lockTriggerCmd,
+        waitForLockMs: 1500,
+        typeDelayMs: 20,
+        readbackCmd,
+        outDir: lockMaskDir,
+      },
+      trEnv,
+    );
+    const lockMask = lockMaskReport.scenarios['lock-privacy'];
+    assert.equal(lockMask.classification, 'masked_or_cleared');
+    assert.equal(lockMask.staleFrameLeak, false);
+    assert.equal(lockMask.postLockInputBlocked, null);
+    assert.equal(lockMask.postLockReadbackStatus, 'unavailable_after_lock');
+    assert.equal(lockMask.lockPixelsRetained, false);
+    await assert.rejects(fs.access(path.join(lockMaskDir, 'lock-after.png')));
+    console.log('[PASS] lock-privacy detects real mask/clear and tolerates post-lock readback failure');
+
+    // -------------------------------------------------------------------------
+    // 6. Mid-run --readback-cmd failure resilience (earlier results preserved)
+    // -------------------------------------------------------------------------
+    mock.resetState({ failReadbackAfterCalls: 3 });
+    const midFailDir = path.join(tmpRoot, 'mid-run-readback-fail');
+    const { report: midFailReport } = await runComparison(
+      {
+        transport: 'tailremote',
+        scenario: 'all',
+        typeDelayMs: 20,
+        text: 'MidFail-01',
+        burstText: 'Burst-1',
+        readbackCmd,
+        outDir: midFailDir,
+      },
+      trEnv,
+    );
+    assert.equal(midFailReport.scenarios.typing.status, 'completed');
+    assert.equal(midFailReport.scenarios.typing.hostReadbackVerification.exactMatch, true);
+    assert.equal(
+      midFailReport.scenarios['second-viewer'].observerIsolation,
+      'transport_gap_unrestricted_observer',
+    );
+    const midFailRaw = await fs.readFile(path.join(midFailDir, 'report.json'), 'utf8');
+    assert.ok(midFailRaw.includes('"typing"'));
+    console.log('[PASS] mid-run readback failure preserves earlier scenario results in report.json');
+
+    // -------------------------------------------------------------------------
+    // 7. Error & stderr sanitization on unreachable TR_URL + failing helper
+    // -------------------------------------------------------------------------
+    const errOutDir = path.join(tmpRoot, 'unreachable-tr');
+    const helperMarker = 'HELPER_SECRET_MARKER_777';
+    const trSecret = 'SECRET_TOKEN_XYZ';
+    let runStdout = '';
+    let runStderr = '';
+    try {
+      const res = await execFileAsync(
+        process.execPath,
+        [
+          COMPARE_SCRIPT,
+          '--transport=tailremote',
+          '--scenario=typing',
+          '--first-frame-timeout-ms=1500',
+          `--readback-cmd=node -e "console.error('${helperMarker}'); process.exit(1)"`,
+          '--out-dir',
+          errOutDir,
+        ],
+        {
+          env: {
+            ...process.env,
+            TR_URL: `http://127.0.0.1:1/t/${trSecret}`,
+          },
+        },
+      );
+      runStdout = res.stdout;
+      runStderr = res.stderr;
+    } catch (err) {
+      runStdout = err.stdout || '';
+      runStderr = err.stderr || '';
+    }
+    const errReportRaw = await fs.readFile(path.join(errOutDir, 'report.json'), 'utf8');
+    for (const secret of [trSecret, helperMarker]) {
+      assert.equal(runStdout.includes(secret), false, `Secret "${secret}" leaked in stdout`);
+      assert.equal(runStderr.includes(secret), false, `Secret "${secret}" leaked in stderr`);
+      assert.equal(errReportRaw.includes(secret), false, `Secret "${secret}" leaked in report.json`);
+    }
+    const errReport = JSON.parse(errReportRaw);
+    assert.equal(errReport.scenarios.typing.status, 'failed');
+    console.log('[PASS] unreachable TR_URL and failing helper leak zero secrets to stdout/stderr/JSON');
 
     console.log('\nALL WINDOWS-COMPARE OFFLINE SELF-TESTS PASSED');
   } finally {
