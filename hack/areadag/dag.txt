@@ -76,6 +76,7 @@ area        avatars
 area        authz/accessconstraint
 area        convertadopt
 area        delegate
+area        desktops
 area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint
@@ -104,6 +105,7 @@ testsupport internal/hubtestutil
 testsupport trigger/source/sourcetest
 
 testonly    attache2e
+testonly    desktopse2e
 testonly    proxye2e
 testonly    tzcontract
 testonly    uploadha
