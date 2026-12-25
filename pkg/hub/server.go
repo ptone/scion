@@ -181,6 +181,10 @@ type ServerConfig struct {
 	// DevAuthToken is the development authentication token.
 	// If non-empty, development auth middleware is enabled.
 	DevAuthToken string
+	// DesktopBrokerAdapter optionally injects a BrokerAdapter for Project
+	// Desktops. When nil, the server uses a fail-closed LocalBrokerAdapter
+	// that rejects unregistered brokers.
+	DesktopBrokerAdapter desktops.BrokerAdapter
 	// AgentTokenConfig holds configuration for agent JWT tokens.
 	// If SigningKey is empty, a random key is generated.
 	AgentTokenConfig AgentTokenConfig
@@ -4269,20 +4273,25 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 
 	srv := &Server{
-		config:               cfg,
-		store:                s,
-		mux:                  http.NewServeMux(),
-		startTime:            time.Now(),
-		events:               noopEventPublisher{},
-		maintenance:          NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
-		hubID:                cfg.HubID,
-		instanceID:           newInstanceID(),
-		workstation:          cfg.Workstation,
-		ctx:                  srvCtx,
-		ctxCancel:            srvCancel,
-		portTunnels:          NewPortTunnelManager(),
-		avatarService:        avatars.NewService(s, nil),
-		desktopBrokerAdapter: desktops.NewLocalBrokerAdapter(),
+		config:        cfg,
+		store:         s,
+		mux:           http.NewServeMux(),
+		startTime:     time.Now(),
+		events:        noopEventPublisher{},
+		maintenance:   NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
+		hubID:         cfg.HubID,
+		instanceID:    newInstanceID(),
+		workstation:   cfg.Workstation,
+		ctx:           srvCtx,
+		ctxCancel:     srvCancel,
+		portTunnels:   NewPortTunnelManager(),
+		avatarService: avatars.NewService(s, nil),
+		desktopBrokerAdapter: func() desktops.BrokerAdapter {
+			if cfg.DesktopBrokerAdapter != nil {
+				return cfg.DesktopBrokerAdapter
+			}
+			return desktops.NewLocalBrokerAdapter()
+		}(),
 
 		// Subsystem loggers
 		agentLifecycleLog: logging.Subsystem("hub.agent-lifecycle"),

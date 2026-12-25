@@ -57,19 +57,20 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
 	require.NoError(t, err)
 
-	cfg := hub.DefaultServerConfig()
-	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
-	cfg.Debug = true
-	srv, err := hub.New(cfg, st)
+	// 0. Default Server with no registered desktop broker MUST fail closed
+	// rather than fabricating a synthetic desktop.
+	defaultCfg := hub.DefaultServerConfig()
+	defaultCfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	defaultCfg.Debug = true
+	defaultSrv, err := hub.New(defaultCfg, st)
 	require.NoError(t, err)
-	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
-	_, err = ops.Refresh(ctx)
+	defaultOps := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = defaultOps.Refresh(ctx)
 	require.NoError(t, err)
-	srv.SetOperationalSettings(ops)
-	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-
-	httpSrv := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpSrv.Close)
+	defaultSrv.SetOperationalSettings(defaultOps)
+	t.Cleanup(func() { _ = defaultSrv.Shutdown(context.Background()) })
+	defaultHTTPSrv := httptest.NewServer(defaultSrv.Handler())
+	t.Cleanup(defaultHTTPSrv.Close)
 
 	// Seed an eligible project and an opted-in desktop-only flat broker.
 	proj := &store.Project{
@@ -97,6 +98,45 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 		BrokerName: broker.Name,
 		Status:     store.BrokerStatusOnline,
 	}))
+
+	// Unregistered broker on default Hub fails closed (502, never 201 fake desktop).
+	failBody, _ := json.Marshal(desktops.CreateDesktopRequest{Name: "Unregistered Fail Closed"})
+	failReq, err := http.NewRequest(http.MethodPost, defaultHTTPSrv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(failBody))
+	require.NoError(t, err)
+	failReq.Header.Set("Authorization", "Bearer "+defaultCfg.DevAuthToken)
+	failReq.Header.Set("Content-Type", "application/json")
+	failResp, err := http.DefaultClient.Do(failReq)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusBadGateway, failResp.StatusCode)
+	_ = failResp.Body.Close()
+
+	// Now start a Hub Server with an explicitly registered BrokerDesktopManager.
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
 
 	doReq := func(method, path string, body any) *http.Response {
 		t.Helper()

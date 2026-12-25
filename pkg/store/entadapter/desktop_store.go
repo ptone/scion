@@ -211,6 +211,57 @@ func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expe
 	return entDesktopToStore(row), nil
 }
 
+// SyncDesktopControlGeneration atomically advances control_generation from
+// expectedGen directly to targetGen (requiring targetGen > expectedGen and
+// deleted_at IS NULL) and applies update.
+func (s *DesktopStore) SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	if targetGen <= expectedGen {
+		return nil, fmt.Errorf("%w: target control generation %d must exceed expected %d",
+			store.ErrInvalidInput, targetGen, expectedGen)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.ControlGenerationEQ(expectedGen),
+			desktop.ControlGenerationLT(targetGen),
+		).
+		SetControlGeneration(targetGen).
+		SetActiveOperatorID(update.ActiveOperatorID).
+		SetActiveOperatorKind(update.ActiveOperatorKind).
+		SetPendingOperatorID(update.PendingOperatorID).
+		SetPendingOperatorKind(update.PendingOperatorKind).
+		SetControlPaused(update.ControlPaused).
+		SetUpdatedAt(now)
+	if update.Status != "" {
+		q = q.SetStatus(update.Status)
+	}
+	affected, err := q.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		cur, getErr := s.client.Desktop.Get(ctx, id)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if cur.DeletedAt != nil {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: desktop control generation moved (expected %d, current %d)",
+			store.ErrVersionConflict, expectedGen, cur.ControlGeneration)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
 // AdvanceDesktopControl performs an atomic conditional compare-and-swap on
 // control_generation == expectedGen, incrementing control_generation by 1.
 // Competing concurrent take/pass/pause requests against the same expectedGen

@@ -124,6 +124,12 @@ type DesktopStore interface {
 	// if another transition won concurrently, or ErrNotFound if deleted.
 	CommitDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
 
+	// SyncDesktopControlGeneration atomically advances control_generation from
+	// expectedGen directly to targetGen (requiring targetGen > expectedGen and
+	// deleted_at IS NULL) and applies update. Used to converge DB state to a
+	// strictly ahead host generation without overwriting newer DB generations.
+	SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update DesktopControlUpdate) (*Desktop, error)
+
 	// MarkDesktopDeleting atomically transitions a desktop into deleting state
 	// (setting deleted_at if unset, clearing active/pending operators, and
 	// pausing control) while leaving capacity_released unchanged so broker

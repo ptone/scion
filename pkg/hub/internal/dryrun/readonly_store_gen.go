@@ -5640,6 +5640,10 @@ func (r *ReadOnlyStore) SweepUsageScopeCountersDailyBatch(_ context.Context, _ t
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SyncDesktopControlGeneration(_ context.Context, _ string, _ int64, _ int64, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) TouchHubInstance(_ context.Context, _ string, _ *api.HubInstanceDBStats) (bool, error) {
 	return false, ErrReadOnly
 }

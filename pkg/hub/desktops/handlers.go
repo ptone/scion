@@ -152,8 +152,9 @@ func (h *Handlers) enforceExperimentAndProjectEligibility(w http.ResponseWriter,
 }
 
 // syncHostPause propagates host-initiated pauses (such as when the active
-// operator's last viewer disconnects) back into the Hub store so DB state and
-// host gate generations remain aligned.
+// operator's last viewer disconnects) back into the Hub store ONLY when the
+// host generation is strictly ahead of the DB generation, converging DB
+// directly to ack.ControlGeneration via target-generation CAS.
 func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 	ctx := context.Background()
 	for i := 0; i < 8; i++ {
@@ -161,18 +162,15 @@ func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 		if err != nil || cur.DeletedAt != nil {
 			return
 		}
-		if cur.ControlGeneration >= ack.ControlGeneration && cur.ControlPaused && cur.ActiveOperatorID == "" {
+		if cur.ControlGeneration >= ack.ControlGeneration {
 			return
 		}
-		_, err = h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
+		_, err = h.deps.Store().SyncDesktopControlGeneration(ctx, desktopID, cur.ControlGeneration, ack.ControlGeneration, store.DesktopControlUpdate{
 			ControlPaused: true,
 			Status:        store.DesktopStatusPaused,
 		})
 		if err == nil {
-			if cur.ControlGeneration+1 >= ack.ControlGeneration {
-				return
-			}
-			continue
+			return
 		}
 		if !errors.Is(err, store.ErrVersionConflict) {
 			return
@@ -441,6 +439,11 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		GrantSource:   "creator",
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), owner); err != nil {
+		// Compensate so no ownerless desktop or leaked broker capacity remains.
+		_, _ = h.deps.Store().MarkDesktopDeleting(r.Context(), d.ID, h.deps.Now())
+		if _, delErr := adapter.DeleteDesktop(r.Context(), broker.ID, allocationID); delErr == nil {
+			_, _, _ = h.deps.Store().MarkDesktopCapacityReleased(r.Context(), d.ID)
+		}
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop owner")
 		return
 	}
@@ -847,8 +850,14 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		Status:              store.DesktopStatusRunning,
 	})
 	if err != nil {
-		// Re-pause the host gate so DB and host cannot disagree.
-		_, _ = adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration+1)
+		// Reconcile against the authoritative DB row rather than blindly
+		// pausing: only pause the host if DB is actually paused or deleted, so
+		// a losing transition never pauses a newer winning active operator.
+		if cur, getErr := h.deps.Store().GetDesktop(r.Context(), updated.ID); getErr == nil {
+			if cur.DeletedAt != nil || cur.ControlPaused {
+				_, _ = adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, cur.ControlGeneration)
+			}
+		}
 		if errors.Is(err, store.ErrVersionConflict) {
 			writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded before commit")
 			return

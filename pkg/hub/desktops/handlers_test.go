@@ -624,3 +624,197 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, st.ControlPaused)
 }
+
+func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "sync-host-pause-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "SyncGen"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Add second operator o2.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// o2 takes control at gen N=2.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var taken DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&taken))
+	_ = resp.Body.Close()
+	genN := taken.ControlGeneration
+	require.Equal(t, "o2", taken.ActiveOperatorID)
+	require.False(t, taken.ControlPaused)
+
+	// (a) Stale host-pause acks at gen <= N MUST be ignored: DB stays active=o2, paused=false, gen=N.
+	env.handler.syncHostPause(d.ID, desktop.ControlAck{ControlGeneration: genN - 1, Paused: true})
+	env.handler.syncHostPause(d.ID, desktop.ControlAck{ControlGeneration: genN, Paused: true})
+
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, genN, stored.ControlGeneration)
+	assert.Equal(t, "o2", stored.ActiveOperatorID)
+	assert.False(t, stored.ControlPaused)
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, stored.ControlGeneration, st.ControlGeneration)
+	assert.Equal(t, stored.ActiveOperatorID, st.ActiveOperatorID)
+	assert.Equal(t, stored.ControlPaused, st.ControlPaused)
+
+	// Verify actual input behavior after stale acks: o2 accepted, o1 rejected.
+	alloc, found := mgr.GetByDesktopID(d.ID)
+	require.True(t, found)
+	gate := alloc.Mux.Gate()
+	gate.RegisterViewer("v-o1", "o1", store.DesktopPrincipalHuman, store.DesktopRoleOwner)
+	gate.RegisterViewer("v-o2", "o2", store.DesktopPrincipalHuman, store.DesktopRoleOperator)
+	live := desktop.MakeLiveTestFrame(32, 24, 1, 0x88)
+	gate.UpdateFrame(live)
+	gate.RecordFrameDeliveredToViewer("v-o1", live)
+	gate.RecordFrameDeliveredToViewer("v-o2", live)
+	require.NoError(t, gate.AckViewerObservation("v-o1"))
+	require.NoError(t, gate.AckViewerObservation("v-o2"))
+
+	acceptedO2, reasonO2 := gate.SubmitInput("v-o2", desktop.InputEvent{
+		Kind: desktop.InputKindKey, Keysym: 'a', KeyDown: true, ControlGeneration: genN,
+	})
+	assert.True(t, acceptedO2, "active operator o2 input must be accepted after stale host pause (reason=%s)", reasonO2)
+	acceptedO1, reasonO1 := gate.SubmitInput("v-o1", desktop.InputEvent{
+		Kind: desktop.InputKindKey, Keysym: 'b', KeyDown: true, ControlGeneration: genN,
+	})
+	assert.False(t, acceptedO1, "inactive participant o1 input must be rejected")
+	assert.Equal(t, desktop.RejectNotActiveOperator, reasonO1)
+
+	// (b) Host-ahead case: host pauses 2 generations ahead (gen N+2) -> DB
+	// converges directly to N+2, paused=true, active="", matching host StreamStatus.
+	ackAhead := gate.PauseAndAcknowledge(genN + 2)
+	env.handler.syncHostPause(d.ID, ackAhead)
+
+	stored, err = env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, genN+2, stored.ControlGeneration)
+	assert.True(t, stored.ControlPaused)
+	assert.Empty(t, stored.ActiveOperatorID)
+	st, ok = env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, stored.ControlGeneration, st.ControlGeneration)
+	assert.Equal(t, stored.ControlPaused, st.ControlPaused)
+	assert.Equal(t, stored.ActiveOperatorID, st.ActiveOperatorID)
+
+	// After host-ahead pause, BOTH participants' inputs are rejected.
+	ok1, r1 := gate.SubmitInput("v-o1", desktop.InputEvent{Kind: desktop.InputKindKey, Keysym: 'x', KeyDown: true, ControlGeneration: genN + 2})
+	assert.False(t, ok1)
+	assert.Equal(t, desktop.RejectControlPaused, r1)
+	ok2, r2 := gate.SubmitInput("v-o2", desktop.InputEvent{Kind: desktop.InputKindKey, Keysym: 'y', KeyDown: true, ControlGeneration: genN + 2})
+	assert.False(t, ok2)
+	assert.Equal(t, desktop.RejectControlPaused, r2)
+}
+
+func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "race-take-take-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "RaceTakeTake"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Park T1 (o1 take) in beforeCommitHook, run T2 (o2 take) to completion inside
+	// the hook, then let T1 fail with 409. T1 MUST NOT pause winner o2 on host!
+	var once sync.Once
+	env.handler.SetBeforeControlCommitHook(func() {
+		once.Do(func() {
+			env.handler.SetBeforeControlCommitHook(nil)
+			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+			assert.Equal(t, http.StatusOK, r.StatusCode)
+			_ = r.Body.Close()
+		})
+	})
+
+	t1Resp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusConflict, t1Resp.StatusCode)
+	_ = t1Resp.Body.Close()
+
+	// Both DB and host StreamStatus MUST agree: active="o2", paused=false, same generation.
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "o2", stored.ActiveOperatorID)
+	assert.False(t, stored.ControlPaused)
+
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, stored.ControlGeneration, st.ControlGeneration)
+	assert.Equal(t, "o2", st.ActiveOperatorID)
+	assert.False(t, st.ControlPaused)
+
+	// Confirm actual input behavior for BOTH participants: winning operator o2
+	// is accepted while losing participant o1 is rejected.
+	alloc, found := mgr.GetByDesktopID(d.ID)
+	require.True(t, found)
+	gate := alloc.Mux.Gate()
+	gate.RegisterViewer("v-o1", "o1", store.DesktopPrincipalHuman, store.DesktopRoleOwner)
+	gate.RegisterViewer("v-o2", "o2", store.DesktopPrincipalHuman, store.DesktopRoleOperator)
+	live := desktop.MakeLiveTestFrame(32, 24, 1, 0x99)
+	gate.UpdateFrame(live)
+	gate.RecordFrameDeliveredToViewer("v-o1", live)
+	gate.RecordFrameDeliveredToViewer("v-o2", live)
+	require.NoError(t, gate.AckViewerObservation("v-o1"))
+	require.NoError(t, gate.AckViewerObservation("v-o2"))
+
+	acceptedO2, reasonO2 := gate.SubmitInput("v-o2", desktop.InputEvent{
+		Kind: desktop.InputKindKey, Keysym: 'w', KeyDown: true, ControlGeneration: stored.ControlGeneration,
+	})
+	assert.True(t, acceptedO2, "winning operator o2 must remain able to type (reason=%s)", reasonO2)
+
+	acceptedO1, reasonO1 := gate.SubmitInput("v-o1", desktop.InputEvent{
+		Kind: desktop.InputKindKey, Keysym: 'l', KeyDown: true, ControlGeneration: stored.ControlGeneration,
+	})
+	assert.False(t, acceptedO1, "losing participant o1 input must be rejected")
+	assert.Equal(t, desktop.RejectNotActiveOperator, reasonO1)
+}
+
+type failParticipantUpsertStore struct {
+	store.Store
+}
+
+func (f *failParticipantUpsertStore) UpsertDesktopParticipant(ctx context.Context, p *store.DesktopParticipant) error {
+	return store.ErrInvalidInput
+}
+
+func TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "orphan-comp-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 1)
+
+	// Inject UpsertDesktopParticipant failure during CreateDesktop.
+	origStore := env.deps.st
+	env.deps.st = &failParticipantUpsertStore{Store: origStore}
+	defer func() { env.deps.st = origStore }()
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "OrphanTest"})
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Broker capacity slot MUST be released and zero active desktops left behind.
+	used, _, releases := mgr.CapacitySnapshot()
+	assert.Equal(t, 0, used, "failed create must release broker capacity slot")
+	assert.Equal(t, 1, releases)
+
+	items, err := origStore.ListDesktopsByProject(context.Background(), proj.ID)
+	require.NoError(t, err)
+	assert.Empty(t, items, "failed create must leave zero active ownerless desktops")
+}

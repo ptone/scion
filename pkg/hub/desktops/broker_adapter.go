@@ -25,21 +25,33 @@ import (
 )
 
 // LocalBrokerAdapter routes Hub desktop operations to in-process
-// *desktop.BrokerDesktopManager instances keyed by brokerID (used in Combo
-// server mode and component tests).
+// *desktop.BrokerDesktopManager instances keyed by brokerID. Unregistered
+// brokers fail closed unless synthetic auto-provisioning is explicitly enabled
+// for testing.
 type LocalBrokerAdapter struct {
-	mu          sync.RWMutex
-	brokers     map[string]*desktop.BrokerDesktopManager
-	unreachable map[string]bool
-	onHostPause func(desktopID string, ack desktop.ControlAck)
+	mu                      sync.RWMutex
+	brokers                 map[string]*desktop.BrokerDesktopManager
+	unreachable             map[string]bool
+	onHostPause             func(desktopID string, ack desktop.ControlAck)
+	allowSyntheticProvision bool
 }
 
-// NewLocalBrokerAdapter creates an empty LocalBrokerAdapter.
+// NewLocalBrokerAdapter creates an empty fail-closed LocalBrokerAdapter.
 func NewLocalBrokerAdapter() *LocalBrokerAdapter {
 	return &LocalBrokerAdapter{
 		brokers:     make(map[string]*desktop.BrokerDesktopManager),
 		unreachable: make(map[string]bool),
 	}
+}
+
+// WithSyntheticAutoProvision opts this adapter into auto-creating a synthetic
+// in-memory desktop manager for unregistered brokers (for tests only; never
+// enabled by default on production Hub routes).
+func (a *LocalBrokerAdapter) WithSyntheticAutoProvision() *LocalBrokerAdapter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.allowSyntheticProvision = true
+	return a
 }
 
 // RegisterBroker registers a flat Runtime Broker desktop manager under brokerID.
@@ -49,15 +61,19 @@ func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.Broker
 	a.brokers[brokerID] = mgr
 }
 
-// EnsureBroker ensures an in-process BrokerDesktopManager exists for an
-// eligible store broker if one was not explicitly registered (enabling real
-// Combo Hub routes out of the box).
+// EnsureBroker auto-provisions an in-process synthetic BrokerDesktopManager
+// ONLY when WithSyntheticAutoProvision was explicitly enabled. By default,
+// unregistered brokers remain absent and fail closed so production routes
+// never report a synthetic desktop as ready.
 func (a *LocalBrokerAdapter) EnsureBroker(broker *store.RuntimeBroker) {
 	if broker == nil || broker.ID == "" {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.allowSyntheticProvision {
+		return
+	}
 	if _, exists := a.brokers[broker.ID]; exists {
 		return
 	}
