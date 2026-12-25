@@ -175,9 +175,10 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	require.NotNil(t, badResp)
 	assert.Equal(t, http.StatusForbidden, badResp.StatusCode)
 
-	// 3. Authenticated Bearer stream connects and completes RFB 3.8 handshake.
+	// 3. Authenticated Bearer stream negotiates correlation markers and completes RFB 3.8 handshake.
 	goodHdr := http.Header{
-		"Authorization": []string{"Bearer " + cfg.DevAuthToken},
+		"Authorization":                 []string{"Bearer " + cfg.DevAuthToken},
+		desktop.ObservationMarkerHeader: []string{"1"},
 	}
 	ws, _, err := websocket.DefaultDialer.Dial(wsURL, goodHdr)
 	require.NoError(t, err)
@@ -196,42 +197,58 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
 	_, _, err = ws.ReadMessage() // ServerInit
 	require.NoError(t, err)
-	_, frame, err := ws.ReadMessage() // Initial FramebufferUpdate
+	mt, frame, err := ws.ReadMessage() // Initial FramebufferUpdate
 	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
 	require.Equal(t, desktop.RFBMsgFramebufferUpdate, frame[0])
+	mt, _, err = ws.ReadMessage() // Initial ObservationMarker text frame
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt)
 
-	// 4. Take control -> read renewed full frame -> correlated ack-observation -> confirm target via real Hub routes.
+	// 4. Take control -> read renewed full frame + correlation marker directly
+	// from WS stream -> ack-observation -> confirm target via real Hub routes.
+	// Also verify GET /api/v1/desktops/{id} excludes all observation/marker fields.
 	resp = doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Read renewed full frame automatically scheduled on activation.
+	// Verify GET response never leaks observation or correlation marker material.
+	getResp := doReq(http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+	require.Equal(t, http.StatusOK, getResp.StatusCode)
+	var rawGet map[string]any
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&rawGet))
+	_ = getResp.Body.Close()
+	assert.Equal(t, desktops.ControlStateActive, rawGet["control_state"])
+	assert.NotContains(t, rawGet, "observations")
+	assert.NotContains(t, rawGet, "required_observation_seq")
+	assert.NotContains(t, rawGet, "correlation_token")
+
+	// Read renewed full binary frame + paired ObservationMarker directly from WS.
 	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err = ws.ReadMessage()
+	mt, _, err = ws.ReadMessage()
 	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	mt, markerBytes, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt)
 	_ = ws.SetReadDeadline(time.Time{})
 
-	require.Eventually(t, func() bool {
-		r := doReq(http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
-		defer func() { _ = r.Body.Close() }()
-		var got desktops.DesktopResponse
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
-			return false
-		}
-		obs := got.Observations[0]
-		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq {
-			return false
-		}
-		ackR := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
-			ObservationSeq:    obs.DeliveredObservationSeq,
-			SessionGeneration: obs.SessionGeneration,
-			ControlGeneration: obs.ControlGeneration,
-			Width:             obs.Width,
-			Height:            obs.Height,
-		})
-		defer func() { _ = ackR.Body.Close() }()
-		return ackR.StatusCode == http.StatusOK
-	}, 2*time.Second, 20*time.Millisecond)
+	var marker desktop.ObservationMarker
+	require.NoError(t, json.Unmarshal(markerBytes, &marker))
+	require.Equal(t, desktop.ObservationMarkerMessageType, marker.Type)
+	require.NotEmpty(t, marker.CorrelationToken)
+
+	ackR := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
+		ConnectionID:      marker.ConnectionID,
+		CorrelationToken:  marker.CorrelationToken,
+		ObservationSeq:    marker.ObservationSeq,
+		SessionGeneration: marker.SessionGeneration,
+		ControlGeneration: marker.ControlGeneration,
+		Width:             marker.Width,
+		Height:            marker.Height,
+	})
+	require.Equal(t, http.StatusOK, ackR.StatusCode)
+	_ = ackR.Body.Close()
 
 	confirmResp := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"})
 	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)

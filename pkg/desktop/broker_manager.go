@@ -149,7 +149,7 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 		src = NewSyntheticCaptureSource(nil)
 	}
 
-	mux := NewSessionMultiplexer(desktopID, desktopName, sessionGen, controlGen, src)
+	mux := NewSessionMultiplexer(allocationID, desktopName, sessionGen, controlGen, src)
 	mux.Start(context.Background())
 
 	alloc := &BrokerAllocation{

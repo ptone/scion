@@ -156,8 +156,9 @@ func (a *LocalBrokerAdapter) DeleteDesktop(ctx context.Context, brokerID, alloca
 	return mgr.DeleteAllocation(allocationID)
 }
 
-// PauseAndAckControl pauses control at newControlGen on the host input gate.
-func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID string, newControlGen int64) (desktop.ControlAck, error) {
+// PauseAndAckControl pauses control at newControlGen on the host input gate,
+// fenced to allocationID.
+func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return desktop.ControlAck{}, err
@@ -166,12 +167,12 @@ func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, d
 	if !ok || alloc.Mux == nil {
 		return desktop.ControlAck{}, fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.Gate().PauseAndAcknowledge(newControlGen), nil
+	return alloc.Mux.Gate().PauseAndAcknowledge(allocationID, newControlGen)
 }
 
-// ActivateControl enables principalID on the host input gate for controlGen
-// and schedules full-frame renewal for connected viewers.
-func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID string, controlGen int64, principalID, principalKind string) error {
+// ActivateControl enables principalID on the host input gate for allocationID
+// and controlGen, and schedules full-frame renewal for connected viewers.
+func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return err
@@ -180,12 +181,14 @@ func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desk
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.ActivateOperator(controlGen, principalID, principalKind)
+	return alloc.Mux.ActivateOperator(allocationID, controlGen, principalID, principalKind)
 }
 
-// AckObservation records a correlated viewer observation acknowledgment after
-// the WebSocket writer completed writing that refresh.
-func (a *LocalBrokerAdapter) AckObservation(ctx context.Context, brokerID, desktopID, principalID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
+// AckObservation records an authenticated, correlated viewer observation
+// acknowledgment bound to (allocationID, connectionID, principalID,
+// correlationToken, obsSeq, sessionGen, controlGen, width, height) after the
+// WebSocket writer completed writing that refresh.
+func (a *LocalBrokerAdapter) AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return err
@@ -194,26 +197,12 @@ func (a *LocalBrokerAdapter) AckObservation(ctx context.Context, brokerID, deskt
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.Gate().AckObservationByPrincipal(principalID, obsSeq, sessionGen, controlGen, width, height)
-}
-
-// PrincipalObservations returns correlated observation snapshots for
-// principalID's live viewer connections.
-func (a *LocalBrokerAdapter) PrincipalObservations(ctx context.Context, brokerID, desktopID, principalID string) []desktop.ViewerObservationSnapshot {
-	mgr, err := a.lookup(brokerID)
-	if err != nil {
-		return nil
-	}
-	alloc, ok := mgr.GetByDesktopID(desktopID)
-	if !ok || alloc.Mux == nil {
-		return nil
-	}
-	return alloc.Mux.Gate().PrincipalObservations(principalID)
+	return alloc.Mux.Gate().AckViewerObservationCorrelated(allocationID, connectionID, principalID, correlationToken, obsSeq, sessionGen, controlGen, width, height)
 }
 
 // ConfirmTarget records explicit operator/agent target confirmation on the host
-// input gate after fresh frame observation.
-func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, desktopID, principalID, targetID string) error {
+// input gate for allocationID after fresh frame observation.
+func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return err
@@ -222,7 +211,7 @@ func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, deskto
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.Gate().ConfirmViewerTargetByPrincipal(principalID, targetID)
+	return alloc.Mux.Gate().ConfirmViewerTargetByPrincipal(allocationID, principalID, targetID)
 }
 
 // RequireFreshObservation invalidates viewer observation and target confirmation

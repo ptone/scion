@@ -45,11 +45,10 @@ type BrokerAdapter interface {
 	EnsureBroker(broker *store.RuntimeBroker)
 	CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
-	PauseAndAckControl(ctx context.Context, brokerID, desktopID string, newControlGen int64) (desktop.ControlAck, error)
-	ActivateControl(ctx context.Context, brokerID, desktopID string, controlGen int64, principalID, principalKind string) error
-	AckObservation(ctx context.Context, brokerID, desktopID, principalID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
-	PrincipalObservations(ctx context.Context, brokerID, desktopID, principalID string) []desktop.ViewerObservationSnapshot
-	ConfirmTarget(ctx context.Context, brokerID, desktopID, principalID, targetID string) error
+	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
+	ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind string) error
+	AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
+	ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error
 	RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error
 	UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error
 	DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error

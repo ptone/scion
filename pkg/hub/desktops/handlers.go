@@ -80,13 +80,30 @@ type ControlRequest struct {
 	TargetPrincipalID  string `json:"target_principal_id,omitempty"`
 }
 
+// Confirmed control state values exposed by GET /api/v1/desktops/{id}.
+const (
+	ControlStateActive       = "active"
+	ControlStatePaused       = "paused"
+	ControlStateTransferring = "transferring"
+	ControlStateUnavailable  = "unavailable"
+)
+
 // ConfirmTargetRequest is the JSON payload for POST /api/v1/desktops/{id}/control/confirm-target.
 type ConfirmTargetRequest struct {
 	TargetID string `json:"target_id"`
 }
 
 // AckObservationRequest is the JSON payload for POST /api/v1/desktops/{id}/control/ack-observation.
+//
+// Browser-render integration gap (Phase 1.1): echoing the negotiated WebSocket
+// correlation marker (connection_id + correlation_token + refresh metadata)
+// proves authenticated stream delivery correlation on that connection only; it
+// does not prove browser canvas decode or visual paint. Phase 1.2 owns browser
+// decode/render acknowledgment. Clients that do not negotiate and echo the
+// stream correlation marker remain fail-closed with input blocked.
 type AckObservationRequest struct {
+	ConnectionID      string `json:"connection_id"`
+	CorrelationToken  string `json:"correlation_token"`
 	ObservationSeq    uint64 `json:"observation_seq"`
 	SessionGeneration int64  `json:"session_generation"`
 	ControlGeneration int64  `json:"control_generation"`
@@ -95,29 +112,30 @@ type AckObservationRequest struct {
 }
 
 // DesktopResponse is the sanitized JSON representation of a Desktop.
-// It intentionally never exposes raw broker or host URLs.
+// It intentionally never exposes raw broker/host URLs or observation
+// correlation material.
 type DesktopResponse struct {
-	ID                  string                              `json:"id"`
-	ProjectID           string                              `json:"project_id"`
-	Name                string                              `json:"name"`
-	Status              string                              `json:"status"`
-	BrokerID            string                              `json:"broker_id,omitempty"`
-	TargetID            string                              `json:"target_id,omitempty"`
-	AllocationID        string                              `json:"allocation_id,omitempty"`
-	SessionGeneration   int64                               `json:"session_generation"`
-	ControlGeneration   int64                               `json:"control_generation"`
-	ActiveOperatorID    string                              `json:"active_operator_id,omitempty"`
-	ActiveOperatorKind  string                              `json:"active_operator_kind,omitempty"`
-	PendingOperatorID   string                              `json:"pending_operator_id,omitempty"`
-	PendingOperatorKind string                              `json:"pending_operator_kind,omitempty"`
-	ControlPaused       bool                                `json:"control_paused"`
-	FrameReady          bool                                `json:"frame_ready"`
-	GrayScreenDetected  bool                                `json:"gray_screen_detected"`
-	ViewerCount         int                                 `json:"viewer_count"`
-	StreamPath          string                              `json:"stream_path"`
-	Participants        []*store.DesktopParticipant         `json:"participants"`
-	ControlAck          *desktop.ControlAck                 `json:"control_ack,omitempty"`
-	Observations        []desktop.ViewerObservationSnapshot `json:"observations,omitempty"`
+	ID                  string                      `json:"id"`
+	ProjectID           string                      `json:"project_id"`
+	Name                string                      `json:"name"`
+	Status              string                      `json:"status"`
+	ControlState        string                      `json:"control_state"`
+	BrokerID            string                      `json:"broker_id,omitempty"`
+	TargetID            string                      `json:"target_id,omitempty"`
+	AllocationID        string                      `json:"allocation_id,omitempty"`
+	SessionGeneration   int64                       `json:"session_generation"`
+	ControlGeneration   int64                       `json:"control_generation"`
+	ActiveOperatorID    string                      `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind  string                      `json:"active_operator_kind,omitempty"`
+	PendingOperatorID   string                      `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind string                      `json:"pending_operator_kind,omitempty"`
+	ControlPaused       bool                        `json:"control_paused"`
+	FrameReady          bool                        `json:"frame_ready"`
+	GrayScreenDetected  bool                        `json:"gray_screen_detected"`
+	ViewerCount         int                         `json:"viewer_count"`
+	StreamPath          string                      `json:"stream_path"`
+	Participants        []*store.DesktopParticipant `json:"participants"`
+	ControlAck          *desktop.ControlAck         `json:"control_ack,omitempty"`
 }
 
 type apiError struct {
@@ -605,7 +623,7 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 		})
 		if err == nil {
 			if adapter := h.deps.BrokerAdapter(); adapter != nil {
-				_, _ = adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.ControlGeneration)
+				_, _ = adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.AllocationID, paused.ControlGeneration)
 			}
 			return
 		}
@@ -777,7 +795,7 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
-	if err := adapter.ConfirmTarget(r.Context(), d.BrokerID, d.ID, caller.PrincipalID, strings.TrimSpace(req.TargetID)); err != nil {
+	if err := adapter.ConfirmTarget(r.Context(), d.BrokerID, d.ID, d.AllocationID, caller.PrincipalID, strings.TrimSpace(req.TargetID)); err != nil {
 		writeErr(w, http.StatusConflict, "observation_required", "viewer must observe a fresh live frame before confirming target")
 		return
 	}
@@ -790,10 +808,26 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// handleControlAckObservation validates an authenticated viewer's correlated
+// observation acknowledgment bound to the negotiated WebSocket stream marker
+// (allocation_id, connection_id, correlation_token, observation_seq,
+// session_generation, control_generation, width, height).
+//
+// Browser-render integration gap (Phase 1.1): this endpoint verifies stream
+// delivery correlation on the authenticated viewer WebSocket connection only;
+// it does not verify browser canvas decode or visual paint (owned by Phase
+// 1.2). Uncorrelated clients fail closed with input blocked; there is no
+// fallback to GET polling or RFB incremental requests.
 func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	var req AckObservationRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
+	req.ConnectionID = strings.TrimSpace(req.ConnectionID)
+	req.CorrelationToken = strings.TrimSpace(req.CorrelationToken)
+	if req.ConnectionID == "" || req.CorrelationToken == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id and correlation_token from the viewer stream marker are required")
 		return
 	}
 	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
@@ -805,13 +839,14 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
-	if err := adapter.AckObservation(r.Context(), d.BrokerID, d.ID, caller.PrincipalID, req.ObservationSeq, req.SessionGeneration, req.ControlGeneration, req.Width, req.Height); err != nil {
-		writeErr(w, http.StatusConflict, "observation_not_ready", "refresh write has not completed for the specified observation sequence and geometry")
+	if err := adapter.AckObservation(r.Context(), d.BrokerID, d.ID, d.AllocationID, req.ConnectionID, caller.PrincipalID, req.CorrelationToken, req.ObservationSeq, req.SessionGeneration, req.ControlGeneration, req.Width, req.Height); err != nil {
+		writeErr(w, http.StatusConflict, "observation_not_ready", "refresh write has not completed or correlation marker does not match current observation state")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktop_id":         d.ID,
 		"principal_id":       caller.PrincipalID,
+		"connection_id":      req.ConnectionID,
 		"observation_seq":    req.ObservationSeq,
 		"session_generation": req.SessionGeneration,
 		"control_generation": req.ControlGeneration,
@@ -862,7 +897,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	ack, err := adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration)
+	ack, err := adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, updated.ControlGeneration)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "host_ack_failed", "host failed to acknowledge paused control generation")
 		return
@@ -905,17 +940,44 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		Status:              store.DesktopStatusRunning,
 	})
 	if err != nil {
-		h.handleFailedControlCommit(w, r, d, updated, adapter, err)
+		h.handleFailedControlCommit(w, r, d, updated, adapter, targetID, targetKind, &ack, err)
 		return
 	}
 
 	// Activate on host ONLY AFTER confirmed DB commit (zero input during pending).
-	if err := adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.ControlGeneration, targetID, targetKind); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate committed operator")
+	h.activateCommittedControl(w, r, committed, adapter, targetID, targetKind, &ack)
+}
+
+// activateCommittedControl activates targetID on the host gate at committed's
+// generation. If activation fails after a committed DB row, the reservation
+// owner performs one idempotent retry at the same committed generation; if the
+// host still fails, it conditionally supersedes the row to a paused generation
+// G+1 so the DB never remains stuck durable-active while the host is paused.
+func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Request, committed *store.Desktop, adapter BrokerAdapter, targetID, targetKind string, ack *desktop.ControlAck) {
+	err := adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.AllocationID, committed.ControlGeneration, targetID, targetKind)
+	if err != nil {
+		// Non-speculative idempotent retry at the same committed generation.
+		err = adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.AllocationID, committed.ControlGeneration, targetID, targetKind)
+	}
+	if err != nil {
+		// Host activation failed after commit: conditionally supersede to a
+		// higher paused generation so DB and host converge to paused.
+		superseded, supErr := h.deps.Store().AdvanceDesktopControl(r.Context(), committed.ID, committed.ControlGeneration, store.DesktopControlUpdate{
+			ActiveOperatorID:    "",
+			ActiveOperatorKind:  "",
+			PendingOperatorID:   "",
+			PendingOperatorKind: "",
+			ControlPaused:       true,
+			Status:              store.DesktopStatusPaused,
+		})
+		if supErr == nil {
+			_, _ = adapter.PauseAndAckControl(r.Context(), superseded.BrokerID, superseded.ID, superseded.AllocationID, superseded.ControlGeneration)
+		}
+		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate committed operator; control paused for reconciliation")
 		return
 	}
 
-	resp, err := h.buildDesktopResponse(r.Context(), committed, &ack)
+	resp, err := h.buildDesktopResponse(r.Context(), committed, ack)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 		return
@@ -925,7 +987,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 
 // handleFailedControlCommit reads authoritative DB state once and applies
 // strict 5-row durable-state precedence without speculative host mutations.
-func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Request, orig, reserved *store.Desktop, adapter BrokerAdapter, commitErr error) {
+func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Request, orig, reserved *store.Desktop, adapter BrokerAdapter, targetID, targetKind string, ack *desktop.ControlAck, commitErr error) {
 	cur, getErr := h.deps.Store().GetDesktop(r.Context(), orig.ID)
 	// Row 5: missing, unreadable, inconsistent, or wrong instance -> zero host command.
 	if getErr != nil || cur == nil || cur.ID != orig.ID || cur.AllocationID != orig.AllocationID {
@@ -946,8 +1008,15 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusConflict, "control_transition_in_flight", "another control transition is in flight")
 		return
 	}
-	// Row 3: live, no pending, unpaused with active operator -> preserve winner; ZERO host mutation.
+	// Row 3: live, no pending, unpaused with active operator -> if this exact
+	// reservation already committed despite an ambiguous store error, run the
+	// idempotent host activation at G and return its 200 outcome; otherwise
+	// preserve the different winner with ZERO host mutation and return 409.
 	if !cur.ControlPaused && cur.ActiveOperatorID != "" {
+		if cur.ControlGeneration == reserved.ControlGeneration && cur.ActiveOperatorID == targetID {
+			h.activateCommittedControl(w, r, cur, adapter, targetID, targetKind, ack)
+			return
+		}
 		writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded by active operator")
 		return
 	}
@@ -956,7 +1025,7 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 	// is strictly behind (never increment, never compute G+1).
 	if cur.ControlPaused && cur.ActiveOperatorID == "" && cur.PendingOperatorID == "" {
 		if st, ok := adapter.StreamStatus(r.Context(), cur.BrokerID, cur.ID); ok && st.ControlGeneration < cur.ControlGeneration {
-			_, _ = adapter.PauseAndAckControl(r.Context(), cur.BrokerID, cur.ID, cur.ControlGeneration)
+			_, _ = adapter.PauseAndAckControl(r.Context(), cur.BrokerID, cur.ID, cur.AllocationID, cur.ControlGeneration)
 		}
 		writeErr(w, http.StatusConflict, "control_generation_conflict", "desktop control is paused")
 		return
@@ -1023,38 +1092,74 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 	var frameReady bool
 	grayDetected := true
 	var viewerCount int
-	var observations []desktop.ViewerObservationSnapshot
+	var hostStatus desktop.GateStatus
+	var hostReachable bool
 	if adapter := h.deps.BrokerAdapter(); adapter != nil && d.BrokerID != "" {
 		if st, ok := adapter.StreamStatus(ctx, d.BrokerID, d.ID); ok {
+			hostStatus = st
+			hostReachable = true
 			frameReady = st.FrameReady
 			grayDetected = st.GrayScreenDetected
 			viewerCount = st.ViewerCount
 		}
-		if caller, ok := h.deps.CallerIdentity(ctx); ok {
-			observations = adapter.PrincipalObservations(ctx, d.BrokerID, d.ID, caller.PrincipalID)
-		}
 	}
+
+	hostMatched := hostReachable && (d.AllocationID == "" || hostStatus.InstanceID == "" || hostStatus.InstanceID == d.AllocationID)
+	status := d.Status
+	var controlState string
+	activeOpID := ""
+	activeOpKind := ""
+	controlPaused := true
+
+	switch {
+	case !hostMatched:
+		controlState = ControlStateUnavailable
+		if status != store.DesktopStatusDeleting && status != store.DesktopStatusDeleted {
+			status = ControlStateUnavailable
+		}
+	case d.PendingOperatorID != "":
+		controlState = ControlStateTransferring
+		status = ControlStateTransferring
+	case !d.ControlPaused && d.ActiveOperatorID != "":
+		// Report confirmed active ONLY when live host gate matches DB
+		// generation, unpaused state, and active operator.
+		if hostStatus.ControlGeneration == d.ControlGeneration &&
+			!hostStatus.ControlPaused &&
+			hostStatus.ActiveOperatorID == d.ActiveOperatorID {
+			controlState = ControlStateActive
+			activeOpID = d.ActiveOperatorID
+			activeOpKind = d.ActiveOperatorKind
+			controlPaused = false
+		} else {
+			controlState = ControlStateTransferring
+			status = ControlStateTransferring
+		}
+	default:
+		controlState = ControlStatePaused
+		controlPaused = true
+	}
+
 	return DesktopResponse{
 		ID:                  d.ID,
 		ProjectID:           d.ProjectID,
 		Name:                d.Name,
-		Status:              d.Status,
+		Status:              status,
+		ControlState:        controlState,
 		BrokerID:            d.BrokerID,
 		TargetID:            d.TargetID,
 		AllocationID:        d.AllocationID,
 		SessionGeneration:   d.SessionGeneration,
 		ControlGeneration:   d.ControlGeneration,
-		ActiveOperatorID:    d.ActiveOperatorID,
-		ActiveOperatorKind:  d.ActiveOperatorKind,
+		ActiveOperatorID:    activeOpID,
+		ActiveOperatorKind:  activeOpKind,
 		PendingOperatorID:   d.PendingOperatorID,
 		PendingOperatorKind: d.PendingOperatorKind,
-		ControlPaused:       d.ControlPaused,
+		ControlPaused:       controlPaused,
 		FrameReady:          frameReady,
 		GrayScreenDetected:  grayDetected,
 		ViewerCount:         viewerCount,
 		StreamPath:          "/api/v1/desktops/" + d.ID + "/stream",
 		Participants:        participants,
 		ControlAck:          ack,
-		Observations:        observations,
 	}, nil
 }

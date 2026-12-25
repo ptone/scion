@@ -15,11 +15,56 @@
 package desktop
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
 )
+
+// ErrInstanceMismatch is returned when a host control or observation command
+// carries an allocation_id that does not match the gate's bound desktop
+// instance.
+var ErrInstanceMismatch = errors.New("desktop instance allocation_id mismatch")
+
+// Observation marker negotiation constants for correlated WebSocket RFB streams.
+const (
+	ObservationMarkerMessageType = "scion.observation_marker"
+	ObservationMarkerHeader      = "X-Scion-Observation-Marker"
+	ObservationMarkerQueryParam  = "scion_obs_marker"
+)
+
+// ObservationMarker is emitted on a viewer WebSocket connection as a JSON text
+// control frame immediately after a full RFB refresh binary frame write
+// completes and passes gate revalidation (only when the client negotiated
+// correlation markers).
+//
+// Browser-render integration gap (Phase 1.1): echoing this marker proves
+// authenticated WebSocket stream delivery correlation on this connection only;
+// it does not prove browser canvas decode or visual paint (owned by Phase 1.2).
+type ObservationMarker struct {
+	Type              string `json:"type"`
+	AllocationID      string `json:"allocation_id"`
+	ConnectionID      string `json:"connection_id"`
+	ObservationSeq    uint64 `json:"observation_seq"`
+	SessionGeneration int64  `json:"session_generation"`
+	ControlGeneration int64  `json:"control_generation"`
+	Width             uint16 `json:"width"`
+	Height            uint16 `json:"height"`
+	CorrelationToken  string `json:"correlation_token"`
+}
+
+func generateCorrelationToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Fallback should never happen on Linux; include monotonic entropy.
+		return fmt.Sprintf("tok-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
 
 // RejectionReason classifies why the Host Input Gate dropped an input event.
 type RejectionReason string
@@ -82,21 +127,6 @@ type InputSink interface {
 	InjectInput(ev InputEvent) error
 }
 
-// ViewerObservationSnapshot reports a viewer connection's correlated
-// observation state for client acknowledgment and diagnostics.
-type ViewerObservationSnapshot struct {
-	ViewerID                string `json:"viewer_id"`
-	PrincipalID             string `json:"principal_id"`
-	RequiredObservationSeq  uint64 `json:"required_observation_seq"`
-	DeliveredObservationSeq uint64 `json:"delivered_observation_seq"`
-	AckedObservationSeq     uint64 `json:"acked_observation_seq"`
-	NeedsRenewal            bool   `json:"needs_renewal"`
-	SessionGeneration       int64  `json:"session_generation"`
-	ControlGeneration       int64  `json:"control_generation"`
-	Width                   uint16 `json:"width"`
-	Height                  uint16 `json:"height"`
-}
-
 // ViewerSession tracks one authenticated viewer connection's authorization and
 // correlated frame-observation readiness.
 type ViewerSession struct {
@@ -108,10 +138,11 @@ type ViewerSession struct {
 	// Per-connection monotonic observation sequence invalidated on control
 	// change, late activation, reconnect, explicit reset, geometry/session
 	// change, or capture loss.
-	RequiredObservationSeq  uint64
-	DeliveredObservationSeq uint64
-	AckedObservationSeq     uint64
-	NeedsRenewal            bool
+	RequiredObservationSeq    uint64
+	DeliveredObservationSeq   uint64
+	DeliveredCorrelationToken string
+	AckedObservationSeq       uint64
+	NeedsRenewal              bool
 
 	// Metadata of the last frame whose WebSocket write completed successfully.
 	LastDeliveredSessionGen int64
@@ -132,10 +163,12 @@ type ViewerSession struct {
 type InputGate struct {
 	mu sync.Mutex
 
-	instanceID   string
-	sessionGen   int64
-	controlGen   int64
-	activatedGen int64
+	instanceID             string
+	sessionGen             int64
+	controlGen             int64
+	activatedGen           int64
+	activatedPrincipalID   string
+	activatedPrincipalKind string
 
 	activeOperatorID   string
 	activeOperatorKind string
@@ -202,12 +235,28 @@ func NewInputGate(sessionGen, controlGen int64, sink InputSink) *InputGate {
 	}
 }
 
-// SetInstanceID binds this gate to one desktop instance ID so commands
-// targeting a different instance are rejected.
+// SetInstanceID binds this gate to one desktop instance (allocation_id) so
+// commands targeting a different instance are rejected without mutation.
 func (g *InputGate) SetInstanceID(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.instanceID = id
+}
+
+// InstanceID returns the desktop allocation_id bound to this gate.
+func (g *InputGate) InstanceID() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.instanceID
+}
+
+func (g *InputGate) checkInstanceLocked(allocationID string) error {
+	if g.instanceID != "" || allocationID != "" {
+		if allocationID != g.instanceID {
+			return fmt.Errorf("%w: gate=%q, got=%q", ErrInstanceMismatch, g.instanceID, allocationID)
+		}
+	}
+	return nil
 }
 
 // SetCaptureStaleTimeout configures the maximum age of capture liveness before
@@ -237,11 +286,13 @@ func (g *InputGate) SetOnHostPause(fn func(ControlAck)) {
 }
 
 // invalidateAllViewersLocked advances RequiredObservationSeq for every
-// connected viewer, marking renewal owed and clearing prior target confirmation.
+// connected viewer, clearing any prior correlation token, marking renewal owed,
+// and clearing prior target confirmation.
 func (g *InputGate) invalidateAllViewersLocked() {
 	for _, v := range g.viewers {
 		v.RequiredObservationSeq++
 		v.NeedsRenewal = true
+		v.DeliveredCorrelationToken = ""
 		v.TargetConfirmed = false
 		v.ConfirmedTargetID = ""
 	}
@@ -312,54 +363,6 @@ func (g *InputGate) ViewerNeedsRenewal(viewerID string) (needs bool, obsSeq uint
 		return false, 0, g.sessionGen, g.controlGen
 	}
 	return v.NeedsRenewal || v.DeliveredObservationSeq != v.RequiredObservationSeq, v.RequiredObservationSeq, g.sessionGen, g.controlGen
-}
-
-// ViewerObservation returns the correlated observation state of viewerID.
-func (g *InputGate) ViewerObservation(viewerID string) (ViewerObservationSnapshot, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	v, ok := g.viewers[viewerID]
-	if !ok {
-		return ViewerObservationSnapshot{}, false
-	}
-	return ViewerObservationSnapshot{
-		ViewerID:                v.ViewerID,
-		PrincipalID:             v.PrincipalID,
-		RequiredObservationSeq:  v.RequiredObservationSeq,
-		DeliveredObservationSeq: v.DeliveredObservationSeq,
-		AckedObservationSeq:     v.AckedObservationSeq,
-		NeedsRenewal:            v.NeedsRenewal,
-		SessionGeneration:       g.sessionGen,
-		ControlGeneration:       g.controlGen,
-		Width:                   g.frameWidth,
-		Height:                  g.frameHeight,
-	}, true
-}
-
-// PrincipalObservations returns the correlated observation states for all live
-// viewer connections belonging to principalID.
-func (g *InputGate) PrincipalObservations(principalID string) []ViewerObservationSnapshot {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var out []ViewerObservationSnapshot
-	for _, v := range g.viewers {
-		if v.PrincipalID != principalID {
-			continue
-		}
-		out = append(out, ViewerObservationSnapshot{
-			ViewerID:                v.ViewerID,
-			PrincipalID:             v.PrincipalID,
-			RequiredObservationSeq:  v.RequiredObservationSeq,
-			DeliveredObservationSeq: v.DeliveredObservationSeq,
-			AckedObservationSeq:     v.AckedObservationSeq,
-			NeedsRenewal:            v.NeedsRenewal,
-			SessionGeneration:       g.sessionGen,
-			ControlGeneration:       g.controlGen,
-			Width:                   g.frameWidth,
-			Height:                  g.frameHeight,
-		})
-	}
-	return out
 }
 
 // UnregisterViewer removes a disconnected viewer. If it belonged to the active
@@ -469,25 +472,29 @@ func (g *InputGate) isCaptureCurrentlyStalledLocked(now time.Time) bool {
 // CompleteFrameWrite records that the WebSocket writer goroutine completed
 // writing a full refresh bound to (obsSeq, sessionGen, controlGen, width,
 // height, frameSeq) to viewerID. Revalidates against current gate state under
-// lock so superseded, stale, or unhealthy writes confer zero readiness.
-func (g *InputGate) CompleteFrameWrite(viewerID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16, frameSeq uint64) bool {
+// lock so superseded, stale, or unhealthy writes confer zero readiness. On
+// success it returns an unguessable ObservationMarker bound to this viewer
+// connection and refresh metadata.
+func (g *InputGate) CompleteFrameWrite(viewerID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16, frameSeq uint64) (ObservationMarker, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	v, ok := g.viewers[viewerID]
 	if !ok {
-		return false
+		return ObservationMarker{}, false
 	}
 	now := g.now().UTC()
 	if !g.frameReady || !g.captureHealthy || g.isCaptureCurrentlyStalledLocked(now) {
-		return false
+		return ObservationMarker{}, false
 	}
 	if obsSeq == 0 || obsSeq != v.RequiredObservationSeq {
-		return false
+		return ObservationMarker{}, false
 	}
 	if sessionGen != g.sessionGen || controlGen != g.controlGen || width != g.frameWidth || height != g.frameHeight {
-		return false
+		return ObservationMarker{}, false
 	}
+	token := generateCorrelationToken()
 	v.DeliveredObservationSeq = obsSeq
+	v.DeliveredCorrelationToken = token
 	v.LastDeliveredSessionGen = sessionGen
 	v.LastDeliveredControlGen = controlGen
 	v.LastDeliveredWidth = width
@@ -497,82 +504,47 @@ func (g *InputGate) CompleteFrameWrite(viewerID string, obsSeq uint64, sessionGe
 	}
 	v.LastDeliveredFrameSeq = frameSeq
 	v.NeedsRenewal = false
-	return true
+	return ObservationMarker{
+		Type:              ObservationMarkerMessageType,
+		AllocationID:      g.instanceID,
+		ConnectionID:      viewerID,
+		ObservationSeq:    obsSeq,
+		SessionGeneration: sessionGen,
+		ControlGeneration: controlGen,
+		Width:             width,
+		Height:            height,
+		CorrelationToken:  token,
+	}, true
 }
 
-// RecordFrameDeliveredToViewer records that a healthy live frame of the
-// current generation, geometry, and required observation sequence was
-// delivered to viewerID (used by direct unit tests of InputGate without a
-// multiplexer).
-func (g *InputGate) RecordFrameDeliveredToViewer(viewerID string, fb *Framebuffer) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	v, ok := g.viewers[viewerID]
-	if !ok || fb == nil || fb.OutputPowerOff || !fb.CaptureHealthy || fb.CaptureStalled || fb.Width == 0 || fb.Height == 0 {
-		return
-	}
-	now := g.now().UTC()
-	if !g.frameReady || !g.captureHealthy || g.isCaptureCurrentlyStalledLocked(now) {
-		return
-	}
-	if fb.Width != g.frameWidth || fb.Height != g.frameHeight {
-		return
-	}
-	v.DeliveredObservationSeq = v.RequiredObservationSeq
-	v.LastDeliveredSessionGen = g.sessionGen
-	v.LastDeliveredControlGen = g.controlGen
-	v.LastDeliveredWidth = fb.Width
-	v.LastDeliveredHeight = fb.Height
-	seq := fb.Sequence
-	if seq == 0 {
-		seq = 1
-	}
-	v.LastDeliveredFrameSeq = seq
-	v.NeedsRenewal = false
-}
-
-// AckViewerObservationCorrelated records a correlated viewer observation
-// acknowledgment bound to (obsSeq, sessionGen, controlGen, width, height).
+// AckViewerObservationCorrelated records an authenticated, correlated viewer
+// observation acknowledgment bound to (allocationID, connectionID, principalID,
+// correlationToken, obsSeq, sessionGen, controlGen, width, height).
 // Serialized under g.mu with CompleteFrameWrite so an early acknowledgment
 // before write completion is rejected and cannot authorize a later frame.
-func (g *InputGate) AckViewerObservationCorrelated(viewerID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
+func (g *InputGate) AckViewerObservationCorrelated(allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	v, ok := g.viewers[viewerID]
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return err
+	}
+	if connectionID == "" {
+		return fmt.Errorf("connection_id is required")
+	}
+	if correlationToken == "" {
+		return fmt.Errorf("correlation_token is required")
+	}
+	v, ok := g.viewers[connectionID]
 	if !ok {
-		return fmt.Errorf("unknown viewer %q", viewerID)
+		return fmt.Errorf("unknown viewer connection %q", connectionID)
 	}
-	return g.ackViewerLocked(v, obsSeq, sessionGen, controlGen, width, height)
+	if principalID != "" && v.PrincipalID != principalID {
+		return fmt.Errorf("viewer connection %q does not belong to principal %q", connectionID, principalID)
+	}
+	return g.ackViewerLocked(v, correlationToken, obsSeq, sessionGen, controlGen, width, height)
 }
 
-// AckObservationByPrincipal acknowledges a correlated rendered refresh for any
-// live viewer connection belonging to principalID whose completed write
-// matches (obsSeq, sessionGen, controlGen, width, height).
-func (g *InputGate) AckObservationByPrincipal(principalID string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var lastErr error
-	matched := 0
-	for _, v := range g.viewers {
-		if v.PrincipalID != principalID {
-			continue
-		}
-		if err := g.ackViewerLocked(v, obsSeq, sessionGen, controlGen, width, height); err == nil {
-			matched++
-		} else {
-			lastErr = err
-		}
-	}
-	if matched == 0 {
-		if lastErr != nil {
-			return lastErr
-		}
-		return fmt.Errorf("no connected viewer for principal %q", principalID)
-	}
-	return nil
-}
-
-func (g *InputGate) ackViewerLocked(v *ViewerSession, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
+func (g *InputGate) ackViewerLocked(v *ViewerSession, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
 	now := g.now().UTC()
 	if !g.frameReady || !g.captureHealthy || g.isCaptureCurrentlyStalledLocked(now) {
 		return fmt.Errorf("cannot acknowledge observation while capture is unhealthy or stalled")
@@ -582,6 +554,9 @@ func (g *InputGate) ackViewerLocked(v *ViewerSession, obsSeq uint64, sessionGen,
 	}
 	if v.DeliveredObservationSeq != obsSeq {
 		return fmt.Errorf("viewer %q refresh write for observation_seq %d has not completed", v.ViewerID, obsSeq)
+	}
+	if v.DeliveredCorrelationToken == "" || subtle.ConstantTimeCompare([]byte(v.DeliveredCorrelationToken), []byte(correlationToken)) != 1 {
+		return fmt.Errorf("viewer %q correlation_token mismatch", v.ViewerID)
 	}
 	if sessionGen != g.sessionGen || controlGen != g.controlGen || width != g.frameWidth || height != g.frameHeight {
 		return fmt.Errorf("observation metadata mismatch: got (%d,%d,%dx%d), current (%d,%d,%dx%d)",
@@ -597,24 +572,14 @@ func (g *InputGate) ackViewerLocked(v *ViewerSession, obsSeq uint64, sessionGen,
 	return nil
 }
 
-// AckViewerObservation acknowledges the viewer's current delivered refresh
-// (convenience wrapper over AckViewerObservationCorrelated for direct unit
-// tests; still fails if the current refresh write has not completed).
-func (g *InputGate) AckViewerObservation(viewerID string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	v, ok := g.viewers[viewerID]
-	if !ok {
-		return fmt.Errorf("unknown viewer %q", viewerID)
-	}
-	return g.ackViewerLocked(v, v.RequiredObservationSeq, g.sessionGen, g.controlGen, g.frameWidth, g.frameHeight)
-}
-
 // ConfirmViewerTarget records explicit operator/agent target confirmation for
-// viewerID after observing and acknowledging a fresh frame.
-func (g *InputGate) ConfirmViewerTarget(viewerID, targetID string) error {
+// viewerID on allocationID after observing and acknowledging a fresh frame.
+func (g *InputGate) ConfirmViewerTarget(allocationID, viewerID, targetID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return err
+	}
 	v, ok := g.viewers[viewerID]
 	if !ok {
 		return fmt.Errorf("unknown viewer %q", viewerID)
@@ -635,10 +600,13 @@ func (g *InputGate) ConfirmViewerTarget(viewerID, targetID string) error {
 }
 
 // ConfirmViewerTargetByPrincipal confirms the active target for all observed
-// viewer connections belonging to principalID.
-func (g *InputGate) ConfirmViewerTargetByPrincipal(principalID, targetID string) error {
+// viewer connections belonging to principalID on allocationID.
+func (g *InputGate) ConfirmViewerTargetByPrincipal(allocationID, principalID, targetID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return err
+	}
 	if targetID == "" {
 		return fmt.Errorf("target_id is required")
 	}
@@ -682,8 +650,10 @@ func (g *InputGate) RequireFreshObservation() {
 	g.invalidateAllViewersLocked()
 }
 
-// PauseAndAcknowledge enforces strict monotonic generation fencing under the
-// same mutex as input dispatch:
+// PauseAndAcknowledge enforces desktop-instance fencing (allocation_id) and
+// strict monotonic generation fencing under the same mutex as input dispatch:
+//   - Instance mismatch (allocationID != gate instance): returns error with
+//     zero host state mutation.
 //   - Lower generation (newControlGen < current): rejected without mutation.
 //   - Duplicate pause for an already-activated generation: rejected without
 //     undoing activation.
@@ -691,9 +661,12 @@ func (g *InputGate) RequireFreshObservation() {
 //   - Strictly higher generation: fences previous operator, discards queued
 //     events, synthesizes key-up releases for held keys/modifiers, invalidates
 //     all viewers' observation sequences, and returns the pause ack.
-func (g *InputGate) PauseAndAcknowledge(newControlGen int64) ControlAck {
+func (g *InputGate) PauseAndAcknowledge(allocationID string, newControlGen int64) (ControlAck, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return ControlAck{}, err
+	}
 	now := g.now().UTC()
 	if newControlGen < g.controlGen {
 		return ControlAck{
@@ -701,7 +674,7 @@ func (g *InputGate) PauseAndAcknowledge(newControlGen int64) ControlAck {
 			Paused:            g.controlPaused,
 			Applied:           false,
 			AckedAt:           now,
-		}
+		}, nil
 	}
 	if newControlGen == g.controlGen {
 		if !g.controlPaused && g.activatedGen == newControlGen {
@@ -711,7 +684,7 @@ func (g *InputGate) PauseAndAcknowledge(newControlGen int64) ControlAck {
 				Paused:            false,
 				Applied:           false,
 				AckedAt:           now,
-			}
+			}, nil
 		}
 		if g.controlPaused {
 			return ControlAck{
@@ -719,10 +692,10 @@ func (g *InputGate) PauseAndAcknowledge(newControlGen int64) ControlAck {
 				Paused:            true,
 				Applied:           true,
 				AckedAt:           now,
-			}
+			}, nil
 		}
 	}
-	return g.pauseLocked(newControlGen)
+	return g.pauseLocked(newControlGen), nil
 }
 
 func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
@@ -773,22 +746,38 @@ func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
 }
 
 // ActivateOperator enables principalID as the sole active operator for
-// expectedControlGen (which must match the gate's current generation).
-// Invalidates viewer observation readiness so even on late activation a fresh
-// write-completed refresh + correlated observation ack is required before input.
-func (g *InputGate) ActivateOperator(expectedControlGen int64, principalID, principalKind string) error {
+// expectedControlGen on allocationID. Rejects instance mismatches, generation
+// mismatches, re-activation of a generation for a different principal, and
+// activation while not paused. Idempotent retries of the exact same
+// (allocationID, expectedControlGen, principalID, principalKind) succeed
+// without mutating state.
+func (g *InputGate) ActivateOperator(allocationID string, expectedControlGen int64, principalID, principalKind string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return err
+	}
 	if expectedControlGen != g.controlGen {
 		return fmt.Errorf("control generation mismatch: gate at %d, activate requested %d", g.controlGen, expectedControlGen)
 	}
 	if principalID == "" {
 		return fmt.Errorf("principal_id is required to activate operator")
 	}
+	if g.activatedGen == expectedControlGen {
+		if !g.controlPaused && g.activatedPrincipalID == principalID && g.activatedPrincipalKind == principalKind {
+			return nil
+		}
+		return fmt.Errorf("control generation %d already activated for principal %q; cannot reuse for %q", expectedControlGen, g.activatedPrincipalID, principalID)
+	}
+	if !g.controlPaused {
+		return fmt.Errorf("cannot activate operator at generation %d while control is not paused", expectedControlGen)
+	}
 	g.activeOperatorID = principalID
 	g.activeOperatorKind = principalKind
 	g.controlPaused = false
 	g.activatedGen = expectedControlGen
+	g.activatedPrincipalID = principalID
+	g.activatedPrincipalKind = principalKind
 	g.invalidateAllViewersLocked()
 	now := g.now().UTC()
 	m := g.metricsLocked(g.controlGen)
@@ -905,6 +894,7 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 
 // GateStatus is a snapshot of the Host Input Gate's live state.
 type GateStatus struct {
+	InstanceID         string `json:"instance_id,omitempty"`
 	SessionGeneration  int64  `json:"session_generation"`
 	ControlGeneration  int64  `json:"control_generation"`
 	ActiveOperatorID   string `json:"active_operator_id,omitempty"`
@@ -928,6 +918,7 @@ func (g *InputGate) Status() GateStatus {
 	stalled := g.isCaptureCurrentlyStalledLocked(now)
 	ready := g.frameReady && g.captureHealthy && !stalled
 	return GateStatus{
+		InstanceID:         g.instanceID,
 		SessionGeneration:  g.sessionGen,
 		ControlGeneration:  g.controlGen,
 		ActiveOperatorID:   g.activeOperatorID,

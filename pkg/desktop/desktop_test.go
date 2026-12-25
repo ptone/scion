@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,12 +32,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dialRFBViewer connects a WebSocket RFB 3.8 client to wsURL and completes the
-// RFB handshake, returning the connected socket and the first FramebufferUpdate
-// received.
+// deliverAndAckForUnitTest exercises CompleteFrameWrite + correlated ack for
+// pure InputGate unit tests (no multiplexer). Multiplexer and Hub tests read
+// the negotiated ObservationMarker directly off the WebSocket stream instead.
+func deliverAndAckForUnitTest(t *testing.T, gate *InputGate, allocID, viewerID, principalID string, fb *Framebuffer) {
+	t.Helper()
+	_, obsSeq, sessGen, ctrlGen := gate.ViewerNeedsRenewal(viewerID)
+	marker, ok := gate.CompleteFrameWrite(viewerID, obsSeq, sessGen, ctrlGen, fb.Width, fb.Height, fb.Sequence)
+	require.True(t, ok, "CompleteFrameWrite should succeed for healthy current frame")
+	require.NoError(t, gate.AckViewerObservationCorrelated(
+		allocID, marker.ConnectionID, principalID, marker.CorrelationToken,
+		marker.ObservationSeq, marker.SessionGeneration, marker.ControlGeneration, marker.Width, marker.Height,
+	))
+}
+
+// dialRFBViewer connects a stock WebSocket RFB 3.8 client (without correlation
+// marker negotiation) to wsURL and completes the RFB handshake, returning the
+// connected socket and the first FramebufferUpdate received.
 func dialRFBViewer(t *testing.T, wsURL string) (*websocket.Conn, []byte) {
 	t.Helper()
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	return dialRFBViewerWithHeaders(t, wsURL, nil)
+}
+
+func dialRFBViewerWithHeaders(t *testing.T, wsURL string, hdr http.Header) (*websocket.Conn, []byte) {
+	t.Helper()
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ws.Close() })
 
@@ -65,11 +85,49 @@ func dialRFBViewer(t *testing.T, wsURL string) (*websocket.Conn, []byte) {
 
 	// 5. Initial FramebufferUpdate pushed by multiplexer
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, frame, err := ws.ReadMessage()
+	mt, frame, err := ws.ReadMessage()
 	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
 	require.Equal(t, RFBMsgFramebufferUpdate, frame[0])
 	_ = ws.SetReadDeadline(time.Time{})
 	return ws, frame
+}
+
+// dialCorrelatedRFBViewer negotiates the Scion observation correlation marker
+// on wsURL while preserving stock binary RFB 3.8 framing, returning the socket,
+// initial binary FramebufferUpdate, and paired ObservationMarker.
+func dialCorrelatedRFBViewer(t *testing.T, wsURL string) (*websocket.Conn, []byte, ObservationMarker) {
+	t.Helper()
+	hdr := http.Header{ObservationMarkerHeader: []string{"1"}}
+	ws, frame := dialRFBViewerWithHeaders(t, wsURL, hdr)
+	marker := readObservationMarker(t, ws)
+	return ws, frame, marker
+}
+
+func readObservationMarker(t *testing.T, ws *websocket.Conn) ObservationMarker {
+	t.Helper()
+	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
+	mt, data, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt, "expected negotiated observation marker text frame")
+	var m ObservationMarker
+	require.NoError(t, json.Unmarshal(data, &m))
+	require.Equal(t, ObservationMarkerMessageType, m.Type)
+	require.NotEmpty(t, m.CorrelationToken)
+	require.NotEmpty(t, m.ConnectionID)
+	return m
+}
+
+func readFrameAndMarker(t *testing.T, ws *websocket.Conn) ([]byte, ObservationMarker) {
+	t.Helper()
+	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
+	mt, frame, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	require.Equal(t, RFBMsgFramebufferUpdate, frame[0])
+	return frame, readObservationMarker(t, ws)
 }
 
 func TestSimulation_GrayScreenNegativeControl(t *testing.T) {
@@ -93,8 +151,8 @@ func TestSimulation_GrayScreenNegativeControl(t *testing.T) {
 	// Register active operator and activate control; input MUST still be blocked.
 	gate := mux.Gate()
 	gate.RegisterViewer("v-op", "user-1", "human", "owner")
-	require.NoError(t, gate.ActivateOperator(1, "user-1", "human"))
-	assert.Error(t, gate.AckViewerObservation("v-op"), "must not ack observation on gray screen")
+	require.NoError(t, gate.ActivateOperator("desk-gray", 1, "user-1", "human"))
+	assert.Error(t, gate.AckViewerObservationCorrelated("desk-gray", "v-op", "user-1", "forged", 1, 1, 1, 64, 48), "must not ack observation on gray screen")
 
 	ok, reason := gate.SubmitInput("v-op", InputEvent{
 		Kind: InputKindKey, Keysym: 'a', KeyDown: true, ControlGeneration: 1,
@@ -117,9 +175,10 @@ func TestSimulation_BlindInputBlockingAndFocusRenewal(t *testing.T) {
 	live := MakeLiveTestFrame(64, 48, 1, 0xCC)
 	src := NewSyntheticCaptureSource(live)
 	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-blind")
 	gate.UpdateFrame(live)
 	gate.RegisterViewer("v-op", "op-1", "agent", "operator")
-	require.NoError(t, gate.ActivateOperator(1, "op-1", "agent"))
+	require.NoError(t, gate.ActivateOperator("alloc-blind", 1, "op-1", "agent"))
 
 	// Even as active operator with a live frame, blind input is blocked until
 	// this viewer receives the frame AND acknowledges observation readiness.
@@ -128,11 +187,10 @@ func TestSimulation_BlindInputBlockingAndFocusRenewal(t *testing.T) {
 	})
 	assert.False(t, ok)
 	assert.Equal(t, RejectBlindInput, reason)
-	assert.Error(t, gate.AckViewerObservation("v-op"))
+	assert.Error(t, gate.AckViewerObservationCorrelated("alloc-blind", "v-op", "op-1", "none", 1, 1, 1, 64, 48))
 
 	// Deliver frame to this viewer and acknowledge observation.
-	gate.RecordFrameDeliveredToViewer("v-op", live)
-	require.NoError(t, gate.AckViewerObservation("v-op"))
+	deliverAndAckForUnitTest(t, gate, "alloc-blind", "v-op", "op-1", live)
 
 	// D2 gate #4: agent operator must also explicitly confirm target on handback.
 	ok, reason = gate.SubmitInput("v-op", InputEvent{
@@ -140,7 +198,7 @@ func TestSimulation_BlindInputBlockingAndFocusRenewal(t *testing.T) {
 	})
 	assert.False(t, ok)
 	assert.Equal(t, RejectTargetUnconfirmed, reason)
-	require.NoError(t, gate.ConfirmViewerTarget("v-op", "editor-orchid"))
+	require.NoError(t, gate.ConfirmViewerTarget("alloc-blind", "v-op", "editor-orchid"))
 
 	ok, reason = gate.SubmitInput("v-op", InputEvent{
 		Kind: InputKindKey, Keysym: 'x', KeyDown: true, ControlGeneration: 1,
@@ -160,10 +218,9 @@ func TestSimulation_BlindInputBlockingAndFocusRenewal(t *testing.T) {
 	// Geometry change also requires fresh frame delivery at the new geometry.
 	resized := MakeLiveTestFrame(80, 60, 1, 0xDD)
 	gate.UpdateFrame(resized)
-	assert.Error(t, gate.AckViewerObservation("v-op"))
-	gate.RecordFrameDeliveredToViewer("v-op", resized)
-	require.NoError(t, gate.AckViewerObservation("v-op"))
-	require.NoError(t, gate.ConfirmViewerTarget("v-op", "editor-orchid"))
+	assert.Error(t, gate.AckViewerObservationCorrelated("alloc-blind", "v-op", "op-1", "stale", 2, 1, 1, 80, 60))
+	deliverAndAckForUnitTest(t, gate, "alloc-blind", "v-op", "op-1", resized)
+	require.NoError(t, gate.ConfirmViewerTarget("alloc-blind", "v-op", "editor-orchid"))
 
 	ok, _ = gate.SubmitInput("v-op", InputEvent{
 		Kind: InputKindKey, Keysym: 'z', KeyDown: true, ControlGeneration: 1,
@@ -175,10 +232,11 @@ func TestSimulation_D2_CaptureHealth_HealthyUniformGray_And_StalledNonGray(t *te
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	src := NewSyntheticCaptureSource(nil)
 	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-health")
 	gate.SetClock(func() time.Time { return now })
 	gate.SetCaptureStaleTimeout(5 * time.Second)
 	gate.RegisterViewer("v-op", "user-1", "human", "owner")
-	require.NoError(t, gate.ActivateOperator(1, "user-1", "human"))
+	require.NoError(t, gate.ActivateOperator("alloc-health", 1, "user-1", "human"))
 
 	// (a) Healthy uniform-gray content MUST NOT false-fail (pixel color alone
 	// cannot establish failure).
@@ -191,8 +249,7 @@ func TestSimulation_D2_CaptureHealth_HealthyUniformGray_And_StalledNonGray(t *te
 	assert.False(t, st.CaptureStalled)
 	assert.False(t, st.GrayScreenDetected)
 
-	gate.RecordFrameDeliveredToViewer("v-op", healthyGray)
-	require.NoError(t, gate.AckViewerObservation("v-op"))
+	deliverAndAckForUnitTest(t, gate, "alloc-health", "v-op", "user-1", healthyGray)
 	ok, reason := gate.SubmitInput("v-op", InputEvent{
 		Kind: InputKindKey, Keysym: 'g', KeyDown: true, ControlGeneration: 1,
 	})
@@ -203,8 +260,7 @@ func TestSimulation_D2_CaptureHealth_HealthyUniformGray_And_StalledNonGray(t *te
 	colorful := MakeLiveTestFrame(64, 48, 1, 0xCC)
 	colorful.CapturedAt = now
 	gate.UpdateFrame(colorful)
-	gate.RecordFrameDeliveredToViewer("v-op", colorful)
-	require.NoError(t, gate.AckViewerObservation("v-op"))
+	deliverAndAckForUnitTest(t, gate, "alloc-health", "v-op", "user-1", colorful)
 	assert.True(t, gate.Status().FrameReady)
 
 	// Advance clock past stale timeout without any fresh frame from upstream.
@@ -224,20 +280,18 @@ func TestSimulation_ObserverExclusionAndExclusiveHandoffWithModifierRelease(t *t
 	live := MakeLiveTestFrame(64, 48, 1, 0xAB)
 	src := NewSyntheticCaptureSource(live)
 	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-excl")
 	gate.UpdateFrame(live)
 
 	gate.RegisterViewer("v-op1", "op-1", "agent", "operator")
 	gate.RegisterViewer("v-op2", "op-2", "human", "owner")
 	gate.RegisterViewer("v-view", "viewer-1", "human", "viewer")
 
-	require.NoError(t, gate.ActivateOperator(1, "op-1", "agent"))
-	gate.RecordFrameDeliveredToViewer("v-op1", live)
-	gate.RecordFrameDeliveredToViewer("v-op2", live)
-	gate.RecordFrameDeliveredToViewer("v-view", live)
-	require.NoError(t, gate.AckViewerObservation("v-op1"))
-	require.NoError(t, gate.ConfirmViewerTarget("v-op1", "editor-cobalt"))
-	require.NoError(t, gate.AckViewerObservation("v-op2"))
-	require.NoError(t, gate.AckViewerObservation("v-view"))
+	require.NoError(t, gate.ActivateOperator("alloc-excl", 1, "op-1", "agent"))
+	deliverAndAckForUnitTest(t, gate, "alloc-excl", "v-op1", "op-1", live)
+	require.NoError(t, gate.ConfirmViewerTarget("alloc-excl", "v-op1", "editor-cobalt"))
+	deliverAndAckForUnitTest(t, gate, "alloc-excl", "v-op2", "op-2", live)
+	deliverAndAckForUnitTest(t, gate, "alloc-excl", "v-view", "viewer-1", live)
 
 	// Observer (viewer role) and inactive operator (op-2) cannot inject Key, Pointer, or CutText.
 	for _, ev := range []InputEvent{
@@ -264,7 +318,8 @@ func TestSimulation_ObserverExclusionAndExclusiveHandoffWithModifierRelease(t *t
 	})
 
 	// Handoff cutoff: pause & advance to gen 2.
-	ack := gate.PauseAndAcknowledge(2)
+	ack, err := gate.PauseAndAcknowledge("alloc-excl", 2)
+	require.NoError(t, err)
 	assert.Equal(t, int64(2), ack.ControlGeneration)
 	assert.True(t, ack.Paused)
 	assert.Equal(t, 1, ack.DiscardedQueued)
@@ -289,13 +344,12 @@ func TestSimulation_ObserverExclusionAndExclusiveHandoffWithModifierRelease(t *t
 	assert.Equal(t, RejectControlPaused, reason)
 
 	// Activate op-2 on gen 2; op-2 must observe a fresh frame on gen 2 before typing.
-	require.NoError(t, gate.ActivateOperator(2, "op-2", "human"))
+	require.NoError(t, gate.ActivateOperator("alloc-excl", 2, "op-2", "human"))
 	ok, reason = gate.SubmitInput("v-op2", InputEvent{Kind: InputKindKey, Keysym: 'b', KeyDown: true, ControlGeneration: 2})
 	assert.False(t, ok)
 	assert.Equal(t, RejectBlindInput, reason)
 
-	gate.RecordFrameDeliveredToViewer("v-op2", live)
-	require.NoError(t, gate.AckViewerObservation("v-op2"))
+	deliverAndAckForUnitTest(t, gate, "alloc-excl", "v-op2", "op-2", live)
 	ok, _ = gate.SubmitInput("v-op2", InputEvent{Kind: InputKindKey, Keysym: 'b', KeyDown: true, ControlGeneration: 2})
 	assert.True(t, ok)
 
@@ -313,11 +367,12 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 		t.Run(order, func(t *testing.T) {
 			live := MakeLiveTestFrame(32, 24, 1, 0x11)
 			src := NewSyntheticCaptureSource(live)
-			mux := NewSessionMultiplexer("desk-"+order, "Order Test", 1, 1, src)
+			allocID := "alloc-" + order
+			mux := NewSessionMultiplexer(allocID, "Order Test", 1, 1, src)
 			mux.Start(context.Background())
 			t.Cleanup(func() { _ = mux.Close() })
 
-			require.NoError(t, mux.Gate().ActivateOperator(1, "driver", "human"))
+			require.NoError(t, mux.Gate().ActivateOperator(allocID, 1, "driver", "human"))
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				role := r.URL.Query().Get("role")
@@ -334,40 +389,32 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 			var driverWS, observerWS *websocket.Conn
 			var driverFrame, observerFrame []byte
 			if order == "driver-first" {
-				driverWS, driverFrame = dialRFBViewer(t, wsBase+"?principal=driver&role=owner")
-				observerWS, observerFrame = dialRFBViewer(t, wsBase+"?principal=observer&role=viewer")
+				driverWS, driverFrame, _ = dialCorrelatedRFBViewer(t, wsBase+"?principal=driver&role=owner")
+				observerWS, observerFrame, _ = dialCorrelatedRFBViewer(t, wsBase+"?principal=observer&role=viewer")
 			} else {
-				observerWS, observerFrame = dialRFBViewer(t, wsBase+"?principal=observer&role=viewer")
-				driverWS, driverFrame = dialRFBViewer(t, wsBase+"?principal=driver&role=owner")
+				observerWS, observerFrame, _ = dialCorrelatedRFBViewer(t, wsBase+"?principal=observer&role=viewer")
+				driverWS, driverFrame, _ = dialCorrelatedRFBViewer(t, wsBase+"?principal=driver&role=owner")
 			}
 			// Both viewers saw the initial non-gray marker pixel (0x11 at offset 16).
 			assert.Equal(t, byte(0x11), driverFrame[16])
 			assert.Equal(t, byte(0x11), observerFrame[16])
 
-			// Push a new frame marker (0x77); both viewers must receive it.
+			// Push a new frame marker (0x77); both viewers must receive it plus paired correlation markers.
 			src.PushFrame(MakeLiveTestFrame(32, 24, 1, 0x77))
-			for _, ws := range []*websocket.Conn{driverWS, observerWS} {
-				_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-				_, upd, err := ws.ReadMessage()
-				require.NoError(t, err)
-				assert.Equal(t, byte(0x77), upd[16])
-			}
+			driverUpd, driverMarker := readFrameAndMarker(t, driverWS)
+			assert.Equal(t, byte(0x77), driverUpd[16])
+			observerUpd, observerMarker := readFrameAndMarker(t, observerWS)
+			assert.Equal(t, byte(0x77), observerUpd[16])
 
-			// Wait for WS writer to complete frame write, then send explicit correlated observation ack.
-			require.Eventually(t, func() bool {
-				obs := mux.Gate().PrincipalObservations("driver")
-				if len(obs) == 0 || obs[0].DeliveredObservationSeq != obs[0].RequiredObservationSeq {
-					return false
-				}
-				return mux.Gate().AckObservationByPrincipal("driver", obs[0].DeliveredObservationSeq, obs[0].SessionGeneration, obs[0].ControlGeneration, obs[0].Width, obs[0].Height) == nil
-			}, 2*time.Second, 10*time.Millisecond)
-			require.Eventually(t, func() bool {
-				obs := mux.Gate().PrincipalObservations("observer")
-				if len(obs) == 0 || obs[0].DeliveredObservationSeq != obs[0].RequiredObservationSeq {
-					return false
-				}
-				return mux.Gate().AckObservationByPrincipal("observer", obs[0].DeliveredObservationSeq, obs[0].SessionGeneration, obs[0].ControlGeneration, obs[0].Width, obs[0].Height) == nil
-			}, 2*time.Second, 10*time.Millisecond)
+			// Acknowledge directly using the stream-emitted markers (zero gate introspection).
+			require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+				driverMarker.AllocationID, driverMarker.ConnectionID, "driver", driverMarker.CorrelationToken,
+				driverMarker.ObservationSeq, driverMarker.SessionGeneration, driverMarker.ControlGeneration, driverMarker.Width, driverMarker.Height,
+			))
+			require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+				observerMarker.AllocationID, observerMarker.ConnectionID, "observer", observerMarker.CorrelationToken,
+				observerMarker.ObservationSeq, observerMarker.SessionGeneration, observerMarker.ControlGeneration, observerMarker.Width, observerMarker.Height,
+			))
 
 			// Observer keystroke is dropped; driver keystroke is accepted.
 			require.NoError(t, observerWS.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'O')))
@@ -474,9 +521,8 @@ func TestComponent_RFBCaptureSource_RealTCPLoopbackFanOut(t *testing.T) {
 
 	gate := mux.Gate()
 	gate.RegisterViewer("v1", "op-1", "human", "owner")
-	require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
-	gate.RecordFrameDeliveredToViewer("v1", src.LatestFrame())
-	require.NoError(t, gate.AckViewerObservation("v1"))
+	require.NoError(t, gate.ActivateOperator("desk-rfb", 1, "op-1", "human"))
+	deliverAndAckForUnitTest(t, gate, "desk-rfb", "v1", "op-1", src.LatestFrame())
 
 	ok, _ := gate.SubmitInput("v1", InputEvent{Kind: InputKindKey, Keysym: 'K', KeyDown: true, ControlGeneration: 1})
 	require.True(t, ok)
@@ -690,9 +736,8 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 
 		gate := mux.Gate()
 		gate.RegisterViewer("v1", "op-1", "human", "owner")
-		require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
-		gate.RecordFrameDeliveredToViewer("v1", src.LatestFrame())
-		require.NoError(t, gate.AckViewerObservation("v1"))
+		require.NoError(t, gate.ActivateOperator("desk-idle-live", 1, "op-1", "human"))
+		deliverAndAckForUnitTest(t, gate, "desk-idle-live", "v1", "op-1", src.LatestFrame())
 
 		// Wait LONGER than captureStaleTimeout (150ms) with zero pixel changes;
 		// live 1x1 RFB liveness probes must keep capture ready and accept input!
@@ -764,9 +809,8 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 
 		gate := mux.Gate()
 		gate.RegisterViewer("v1", "op-1", "human", "owner")
-		require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
-		gate.RecordFrameDeliveredToViewer("v1", src.LatestFrame())
-		require.NoError(t, gate.AckViewerObservation("v1"))
+		require.NoError(t, gate.ActivateOperator("desk-stalled", 1, "op-1", "human"))
+		deliverAndAckForUnitTest(t, gate, "desk-stalled", "v1", "op-1", src.LatestFrame())
 
 		// Wait for unresponsive server to fail liveness probe and mark stalled.
 		require.Eventually(t, func() bool {
@@ -791,9 +835,10 @@ func TestSimulation_MultiTabOperatorDisconnect(t *testing.T) {
 		hostPauses++
 	})
 
+	gate.SetInstanceID("alloc-tab")
 	gate.RegisterViewer("tab-1", "op-1", "human", "owner")
 	gate.RegisterViewer("tab-2", "op-1", "human", "owner")
-	require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
+	require.NoError(t, gate.ActivateOperator("alloc-tab", 1, "op-1", "human"))
 
 	// Closing second tab MUST NOT pause active operator while tab-1 remains connected.
 	ack := gate.UnregisterViewer("tab-2")
@@ -812,24 +857,27 @@ func TestSimulation_DuplicatePauseOnActivatedGenerationNeverUndoesActivation(t *
 	live := MakeLiveTestFrame(32, 24, 1, 0x66)
 	src := NewSyntheticCaptureSource(live)
 	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-dup")
 	gate.UpdateFrame(live)
 
-	ack2 := gate.PauseAndAcknowledge(2)
+	ack2, err := gate.PauseAndAcknowledge("alloc-dup", 2)
+	require.NoError(t, err)
 	assert.True(t, ack2.Applied)
 	assert.True(t, ack2.Paused)
 
-	require.NoError(t, gate.ActivateOperator(2, "op-winner", "human"))
+	require.NoError(t, gate.ActivateOperator("alloc-dup", 2, "op-winner", "human"))
 	gate.RegisterViewer("v-win", "op-winner", "human", "operator")
-	gate.RecordFrameDeliveredToViewer("v-win", live)
-	require.NoError(t, gate.AckViewerObservation("v-win"))
+	deliverAndAckForUnitTest(t, gate, "alloc-dup", "v-win", "op-winner", live)
 
 	// Duplicate pause for already-activated generation 2 and lower generation 1
 	// MUST NEVER undo activation.
-	dup2 := gate.PauseAndAcknowledge(2)
+	dup2, err := gate.PauseAndAcknowledge("alloc-dup", 2)
+	require.NoError(t, err)
 	assert.False(t, dup2.Applied)
 	assert.False(t, dup2.Paused)
 
-	low1 := gate.PauseAndAcknowledge(1)
+	low1, err := gate.PauseAndAcknowledge("alloc-dup", 1)
+	require.NoError(t, err)
 	assert.False(t, low1.Applied)
 	assert.False(t, low1.Paused)
 
@@ -842,29 +890,125 @@ func TestSimulation_DuplicatePauseOnActivatedGenerationNeverUndoesActivation(t *
 	assert.True(t, ok, "winning operator input must remain accepted (reason=%s)", reason)
 }
 
+func TestSimulation_InstanceIdentityFence_WrongAllocationIDRejected(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x71)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-A")
+	gate.UpdateFrame(live)
+	gate.RegisterViewer("v-1", "op-1", "agent", "operator")
+
+	// Pause with valid generation (2) but wrong allocation_id MUST fail with zero mutation.
+	_, err := gate.PauseAndAcknowledge("alloc-B", 2)
+	assert.ErrorIs(t, err, ErrInstanceMismatch)
+	assert.Equal(t, int64(1), gate.Status().ControlGeneration)
+	assert.True(t, gate.Status().ControlPaused)
+
+	// Pause with matching allocation_id succeeds.
+	ack, err := gate.PauseAndAcknowledge("alloc-A", 2)
+	require.NoError(t, err)
+	assert.True(t, ack.Applied)
+	assert.Equal(t, int64(2), gate.Status().ControlGeneration)
+
+	// Activate with valid generation (2) but wrong allocation_id MUST fail with zero mutation.
+	err = gate.ActivateOperator("alloc-B", 2, "op-1", "agent")
+	assert.ErrorIs(t, err, ErrInstanceMismatch)
+	assert.True(t, gate.Status().ControlPaused)
+	assert.Empty(t, gate.Status().ActiveOperatorID)
+
+	// Activate with matching allocation_id succeeds.
+	require.NoError(t, gate.ActivateOperator("alloc-A", 2, "op-1", "agent"))
+	assert.False(t, gate.Status().ControlPaused)
+	assert.Equal(t, "op-1", gate.Status().ActiveOperatorID)
+
+	// Ack and ConfirmTarget with wrong allocation_id MUST fail; matching allocation_id succeeds.
+	_, obsSeq, sessGen, ctrlGen := gate.ViewerNeedsRenewal("v-1")
+	marker, ok := gate.CompleteFrameWrite("v-1", obsSeq, sessGen, ctrlGen, live.Width, live.Height, live.Sequence)
+	require.True(t, ok)
+	assert.Equal(t, "alloc-A", marker.AllocationID)
+
+	err = gate.AckViewerObservationCorrelated("alloc-B", marker.ConnectionID, "op-1", marker.CorrelationToken, marker.ObservationSeq, marker.SessionGeneration, marker.ControlGeneration, marker.Width, marker.Height)
+	assert.ErrorIs(t, err, ErrInstanceMismatch)
+	require.NoError(t, gate.AckViewerObservationCorrelated("alloc-A", marker.ConnectionID, "op-1", marker.CorrelationToken, marker.ObservationSeq, marker.SessionGeneration, marker.ControlGeneration, marker.Width, marker.Height))
+
+	err = gate.ConfirmViewerTarget("alloc-B", "v-1", "editor-1")
+	assert.ErrorIs(t, err, ErrInstanceMismatch)
+	require.NoError(t, gate.ConfirmViewerTarget("alloc-A", "v-1", "editor-1"))
+}
+
+func TestSimulation_SameGenerationPrincipalReActivationRejected(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x72)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-samegen")
+	gate.UpdateFrame(live)
+
+	_, err := gate.PauseAndAcknowledge("alloc-samegen", 2)
+	require.NoError(t, err)
+
+	// First activation at G=2 for op-1 succeeds.
+	require.NoError(t, gate.ActivateOperator("alloc-samegen", 2, "op-1", "human"))
+
+	// Second activation at the SAME G=2 for a different principal MUST be rejected
+	// with zero host state mutation.
+	err = gate.ActivateOperator("alloc-samegen", 2, "op-2", "human")
+	assert.Error(t, err, "reusing generation G=2 for a different principal must be rejected")
+	st := gate.Status()
+	assert.Equal(t, int64(2), st.ControlGeneration)
+	assert.Equal(t, "op-1", st.ActiveOperatorID)
+	assert.False(t, st.ControlPaused)
+
+	// Idempotent retry for the exact same decision (same G, same principal) succeeds.
+	require.NoError(t, gate.ActivateOperator("alloc-samegen", 2, "op-1", "human"))
+}
+
+// TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter exercises the
+// real SessionMultiplexer and WebSocket writer with a protocol test client
+// reading negotiated ObservationMarker control frames directly from the stream
+// (zero gate introspection, zero injected delivery).
+//
+// Browser-render integration gap (Phase 1.1): echoing the negotiated stream
+// marker verifies authenticated stream delivery correlation only; Phase 1.2
+// owns browser canvas decode/render acknowledgment.
 func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T) {
 	// Idle healthy source: delivers ONE initial frame and NEVER changes pixels
-	// during the idle renewal scenarios. ZERO direct calls to RecordFrameDeliveredToViewer.
+	// during the idle renewal scenarios.
 	live := MakeLiveTestFrame(32, 24, 1, 0x3A)
 	src := NewSyntheticCaptureSource(live)
-	mux := NewSessionMultiplexer("desk-idle-renew", "Idle Renew", 1, 1, src)
+	const allocID = "alloc-idle-renew"
+	mux := NewSessionMultiplexer(allocID, "Idle Renew", 1, 1, src)
 	mux.Start(context.Background())
 	src.WaitStarted()
 	t.Cleanup(func() { _ = mux.Close() })
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal := r.URL.Query().Get("principal")
+		if principal == "" {
+			principal = "op-1"
+		}
 		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
-			PrincipalID:   "op-1",
+			PrincipalID:   principal,
 			PrincipalKind: "human",
 			Role:          "owner",
 		})
 	}))
 	t.Cleanup(srv.Close)
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
 
-	// Connect viewer BEFORE activation (late activation scenario).
-	ws, initFrame := dialRFBViewer(t, wsURL)
+	// 1. Stock RFB client (no marker negotiation) receives ONLY binary RFB
+	// frames (stock framing preserved) and fails closed with input blocked.
+	stockWS, stockFrame := dialRFBViewer(t, wsBase+"?principal=op-1")
+	require.Equal(t, byte(0x3A), stockFrame[16])
+
+	// 2. Correlated protocol client negotiates stream markers BEFORE activation
+	// (late activation scenario) and reads its initial frame + marker off the stream.
+	ws, initFrame, initMarker := dialCorrelatedRFBViewer(t, wsBase+"?principal=op-1")
 	require.Equal(t, byte(0x3A), initFrame[16])
+	assert.Equal(t, allocID, initMarker.AllocationID)
+
+	// Second correlated connection for wrong-connection ack test.
+	wsOther, _, otherInitMarker := dialCorrelatedRFBViewer(t, wsBase+"?principal=op-2")
+	require.NotEqual(t, initMarker.ConnectionID, otherInitMarker.ConnectionID)
 
 	// Send an incremental RFB request BEFORE activation; must NOT confer readiness on its own.
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
@@ -872,46 +1016,68 @@ func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T
 
 	// Late activation at gen 1: invalidates observation and schedules full-frame
 	// renewal on the idle desktop without upstream pixel change.
-	require.NoError(t, mux.ActivateOperator(1, "op-1", "human"))
+	require.NoError(t, mux.ActivateOperator(allocID, 1, "op-1", "human"))
 
-	// Read the renewed full frame pushed by activation (still same idle pixels 0x3A).
-	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, renewedFrame, err := ws.ReadMessage()
+	// Stock client receives a pure binary RFB frame (no text control frame).
+	_ = stockWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mtStock, stockRenew, err := stockWS.ReadMessage()
 	require.NoError(t, err)
+	assert.Equal(t, websocket.BinaryMessage, mtStock, "stock RFB client must receive only binary RFB frames")
+	assert.Equal(t, byte(0x3A), stockRenew[16])
+	_ = stockWS.SetReadDeadline(time.Time{})
+
+	// Stock client without correlated ack fails closed: input rejected.
+	require.NoError(t, stockWS.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'S')))
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, src.InjectedEvents(), "uncorrelated stock RFB client must remain fail-closed")
+
+	// Correlated client reads the renewed binary RFB frame + paired ObservationMarker directly from WS.
+	renewedFrame, m1 := readFrameAndMarker(t, ws)
 	assert.Equal(t, byte(0x3A), renewedFrame[16])
-	_ = ws.SetReadDeadline(time.Time{})
+	assert.Equal(t, allocID, m1.AllocationID)
+	assert.Equal(t, initMarker.ConnectionID, m1.ConnectionID)
+	assert.Greater(t, m1.ObservationSeq, initMarker.ObservationSeq)
 
-	// Wait until WS writer records delivery, verify input is STILL blocked before correlated ack.
-	var snap ViewerObservationSnapshot
-	require.Eventually(t, func() bool {
-		obs := mux.Gate().PrincipalObservations("op-1")
-		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && !obs[0].NeedsRenewal {
-			snap = obs[0]
-			return true
-		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond)
+	// Drain wsOther's renewal frame + marker too.
+	_, otherM1 := readFrameAndMarker(t, wsOther)
 
-	// Input before correlated ack MUST be rejected.
+	// Absent ack: input before correlated ack MUST be rejected.
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'X')))
 	time.Sleep(30 * time.Millisecond)
 	assert.Empty(t, src.InjectedEvents(), "input before correlated observation ack must be rejected")
 
-	// Correlated observation ack unlocks exactly one edit without upstream pixel change.
-	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	// Wrong-connection ack: using wsOther's connection_id or correlation_token for op-1 MUST fail.
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		otherM1.AllocationID, otherM1.ConnectionID, "op-1", otherM1.CorrelationToken,
+		otherM1.ObservationSeq, otherM1.SessionGeneration, otherM1.ControlGeneration, otherM1.Width, otherM1.Height,
+	), "wrong-principal/wrong-connection ack must fail")
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		m1.AllocationID, m1.ConnectionID, "op-1", otherM1.CorrelationToken,
+		m1.ObservationSeq, m1.SessionGeneration, m1.ControlGeneration, m1.Width, m1.Height,
+	), "mismatched correlation_token from another connection must fail")
+
+	// Stale ack (using pre-activation initMarker) MUST fail.
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		initMarker.AllocationID, initMarker.ConnectionID, "op-1", initMarker.CorrelationToken,
+		initMarker.ObservationSeq, initMarker.SessionGeneration, initMarker.ControlGeneration, initMarker.Width, initMarker.Height,
+	), "stale pre-activation marker ack must fail")
+
+	// Valid correlated observation ack unlocks exactly one edit without upstream pixel change.
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		m1.AllocationID, m1.ConnectionID, "op-1", m1.CorrelationToken,
+		m1.ObservationSeq, m1.SessionGeneration, m1.ControlGeneration, m1.Width, m1.Height,
+	))
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'A')))
 	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 1 }, 2*time.Second, 10*time.Millisecond)
 	assert.Equal(t, uint32('A'), src.InjectedEvents()[0].Keysym)
 
 	// Same-generation reset (RequireFreshObservation): advances observation_seq
-	// within gen 1, blocks input, and reissues full frame on idle desktop.
-	prevSeq := snap.RequiredObservationSeq
+	// within gen 1, blocks input, and reissues full frame + marker on idle desktop.
 	mux.RequireFreshObservation()
-	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, resetFrame, err := ws.ReadMessage()
-	require.NoError(t, err)
+	resetFrame, m2 := readFrameAndMarker(t, ws)
 	assert.Equal(t, byte(0x3A), resetFrame[16])
-	_ = ws.SetReadDeadline(time.Time{})
+	assert.Greater(t, m2.ObservationSeq, m1.ObservationSeq)
+	assert.NotEqual(t, m1.CorrelationToken, m2.CorrelationToken)
 
 	// Incremental request AFTER reset also does NOT confer readiness without correlated ack.
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBFramebufferUpdateRequest(true, 0, 0, 32, 24)))
@@ -919,66 +1085,75 @@ func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T
 	time.Sleep(30 * time.Millisecond)
 	assert.Len(t, src.InjectedEvents(), 1, "input after same-gen reset must stay blocked until new correlated ack")
 
-	// Old observation_seq ack MUST fail; new observation_seq ack succeeds.
-	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", prevSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
-	require.Eventually(t, func() bool {
-		obs := mux.Gate().PrincipalObservations("op-1")
-		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].RequiredObservationSeq > prevSeq {
-			snap = obs[0]
-			return true
-		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond)
-	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	// Stale m1 ack MUST fail; fresh m2 ack succeeds.
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		m1.AllocationID, m1.ConnectionID, "op-1", m1.CorrelationToken,
+		m1.ObservationSeq, m1.SessionGeneration, m1.ControlGeneration, m1.Width, m1.Height,
+	))
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		m2.AllocationID, m2.ConnectionID, "op-1", m2.CorrelationToken,
+		m2.ObservationSeq, m2.SessionGeneration, m2.ControlGeneration, m2.Width, m2.Height,
+	))
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'C')))
 	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 2 }, 2*time.Second, 10*time.Millisecond)
 	assert.Equal(t, uint32('C'), src.InjectedEvents()[1].Keysym)
 
 	// Blocked WS writer + early ack attempt + superseded refresh:
-	// Block the writer before WriteMessage; attempt early ack (MUST fail);
+	// Block ws's writer before WriteMessage; attempt early ack (MUST fail);
 	// supersede with RequireFreshObservation while old write is blocked;
-	// release old write (MUST confer ZERO readiness); then read and ack the
-	// superseding refresh!
+	// release old write (MUST confer ZERO readiness and emit NO marker for
+	// superseded seq); then read and ack the superseding refresh's marker!
 	writeEntered := make(chan struct{}, 4)
 	releaseWrite := make(chan struct{})
 	var blockOnce sync.Once
 	mux.SetBeforeWriteHook(func(viewerID string) {
-		blockOnce.Do(func() {
-			writeEntered <- struct{}{}
-			<-releaseWrite
-		})
+		if viewerID == m2.ConnectionID {
+			blockOnce.Do(func() {
+				writeEntered <- struct{}{}
+				<-releaseWrite
+			})
+		}
 	})
 
 	mux.RequireFreshObservation()
 	<-writeEntered
-	blockedSnap := mux.Gate().PrincipalObservations("op-1")[0]
+	supersededSeq := m2.ObservationSeq + 1
 	// Early ack before WriteMessage completes MUST fail!
-	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", blockedSnap.RequiredObservationSeq, blockedSnap.SessionGeneration, blockedSnap.ControlGeneration, blockedSnap.Width, blockedSnap.Height))
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		allocID, m2.ConnectionID, "op-1", m2.CorrelationToken,
+		supersededSeq, m2.SessionGeneration, m2.ControlGeneration, m2.Width, m2.Height,
+	), "early ack before write completion must fail")
 
 	// Supersede while the old write is still blocked.
 	mux.RequireFreshObservation()
-	supersededSeq := blockedSnap.RequiredObservationSeq
 	close(releaseWrite)
 
-	// Drain frames until the superseding refresh write completes.
-	for i := 0; i < 2; i++ {
+	// Read frames until we receive the superseding ObservationMarker text frame
+	// (the superseded binary write fails revalidation so it emits NO marker).
+	var mSupersededWinner ObservationMarker
+	for {
 		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, _, _ = ws.ReadMessage()
+		mt, payload, rErr := ws.ReadMessage()
+		require.NoError(t, rErr)
+		if mt == websocket.TextMessage {
+			require.NoError(t, json.Unmarshal(payload, &mSupersededWinner))
+			if mSupersededWinner.ObservationSeq > supersededSeq {
+				break
+			}
+		}
 	}
 	_ = ws.SetReadDeadline(time.Time{})
 	mux.SetBeforeWriteHook(nil)
 
-	// Superseded seq ack MUST fail; current seq ack succeeds.
-	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", supersededSeq, blockedSnap.SessionGeneration, blockedSnap.ControlGeneration, blockedSnap.Width, blockedSnap.Height))
-	require.Eventually(t, func() bool {
-		obs := mux.Gate().PrincipalObservations("op-1")
-		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].RequiredObservationSeq > supersededSeq {
-			snap = obs[0]
-			return true
-		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond)
-	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, snap.Width, snap.Height))
+	// Superseded seq ack MUST fail; superseding marker ack succeeds.
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		allocID, m2.ConnectionID, "op-1", mSupersededWinner.CorrelationToken,
+		supersededSeq, m2.SessionGeneration, m2.ControlGeneration, m2.Width, m2.Height,
+	))
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		mSupersededWinner.AllocationID, mSupersededWinner.ConnectionID, "op-1", mSupersededWinner.CorrelationToken,
+		mSupersededWinner.ObservationSeq, mSupersededWinner.SessionGeneration, mSupersededWinner.ControlGeneration, mSupersededWinner.Width, mSupersededWinner.Height,
+	))
 
 	// Capture lost (OutputPowerOff) invalidates readiness and blocks input.
 	src.PushFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: 1})
@@ -986,26 +1161,23 @@ func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T
 	time.Sleep(30 * time.Millisecond)
 	assert.Len(t, src.InjectedEvents(), 2, "capture loss must block input")
 
-	// Geometry change (48x32) requires fresh write + new-geometry correlated ack.
+	// Geometry change (48x32) requires fresh write + new-geometry correlated marker ack.
 	resized := MakeLiveTestFrame(48, 32, 1, 0x5B)
 	src.PushFrame(resized)
-	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, resizedFrame, err := ws.ReadMessage()
-	require.NoError(t, err)
+	resizedFrame, mResized := readFrameAndMarker(t, ws)
 	assert.Equal(t, byte(0x5B), resizedFrame[16])
-	_ = ws.SetReadDeadline(time.Time{})
+	assert.Equal(t, uint16(48), mResized.Width)
+	assert.Equal(t, uint16(32), mResized.Height)
 
-	require.Eventually(t, func() bool {
-		obs := mux.Gate().PrincipalObservations("op-1")
-		if len(obs) == 1 && obs[0].DeliveredObservationSeq == obs[0].RequiredObservationSeq && obs[0].Width == 48 && obs[0].Height == 32 {
-			snap = obs[0]
-			return true
-		}
-		return false
-	}, 2*time.Second, 10*time.Millisecond)
 	// Old geometry (32x24) ack MUST fail; new geometry (48x32) ack succeeds!
-	assert.Error(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, 32, 24))
-	require.NoError(t, mux.Gate().AckObservationByPrincipal("op-1", snap.DeliveredObservationSeq, snap.SessionGeneration, snap.ControlGeneration, 48, 32))
+	assert.Error(t, mux.Gate().AckViewerObservationCorrelated(
+		mResized.AllocationID, mResized.ConnectionID, "op-1", mResized.CorrelationToken,
+		mResized.ObservationSeq, mResized.SessionGeneration, mResized.ControlGeneration, 32, 24,
+	))
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		mResized.AllocationID, mResized.ConnectionID, "op-1", mResized.CorrelationToken,
+		mResized.ObservationSeq, mResized.SessionGeneration, mResized.ControlGeneration, 48, 32,
+	))
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'R')))
 	require.Eventually(t, func() bool { return len(src.InjectedEvents()) == 3 }, 2*time.Second, 10*time.Millisecond)
 	assert.Equal(t, uint32('R'), src.InjectedEvents()[2].Keysym)

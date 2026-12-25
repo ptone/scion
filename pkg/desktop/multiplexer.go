@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,13 +92,14 @@ type outboundFrame struct {
 
 // viewerConn represents one connected downstream WebSocket RFB viewer.
 type viewerConn struct {
-	id          string
-	identity    ViewerIdentity
-	conn        *websocket.Conn
-	sendCh      chan outboundFrame
-	closeOnce   sync.Once
-	closedCh    chan struct{}
-	sendBlocked atomic.Bool
+	id               string
+	identity         ViewerIdentity
+	conn             *websocket.Conn
+	markerNegotiated bool
+	sendCh           chan outboundFrame
+	closeOnce        sync.Once
+	closedCh         chan struct{}
+	sendBlocked      atomic.Bool
 }
 
 func (v *viewerConn) enqueue(frame outboundFrame) {
@@ -139,7 +141,7 @@ func (v *viewerConn) close() {
 // client-to-server input through the authoritative InputGate.
 type SessionMultiplexer struct {
 	mu              sync.RWMutex
-	desktopID       string
+	allocationID    string
 	desktopName     string
 	source          CaptureSource
 	gate            *InputGate
@@ -155,21 +157,22 @@ type SessionMultiplexer struct {
 	beforeWriteHook func(viewerID string)
 }
 
-// NewSessionMultiplexer creates a single-capture multiplexer backed by source.
-func NewSessionMultiplexer(desktopID, desktopName string, sessionGen, controlGen int64, source CaptureSource) *SessionMultiplexer {
+// NewSessionMultiplexer creates a single-capture multiplexer backed by source
+// and fenced to allocationID.
+func NewSessionMultiplexer(allocationID, desktopName string, sessionGen, controlGen int64, source CaptureSource) *SessionMultiplexer {
 	if desktopName == "" {
 		desktopName = "Scion Desktop"
 	}
 	gate := NewInputGate(sessionGen, controlGen, source)
-	gate.SetInstanceID(desktopID)
+	gate.SetInstanceID(allocationID)
 	m := &SessionMultiplexer{
-		desktopID:   desktopID,
-		desktopName: desktopName,
-		source:      source,
-		gate:        gate,
-		viewers:     make(map[string]*viewerConn),
-		maxViewers:  DefaultMaxViewers,
-		wsReadLimit: DefaultWSReadLimit,
+		allocationID: allocationID,
+		desktopName:  desktopName,
+		source:       source,
+		gate:         gate,
+		viewers:      make(map[string]*viewerConn),
+		maxViewers:   DefaultMaxViewers,
+		wsReadLimit:  DefaultWSReadLimit,
 		upgrader: websocket.Upgrader{
 			Subprotocols: []string{"binary"},
 			CheckOrigin:  defaultCheckOrigin,
@@ -253,11 +256,11 @@ func (m *SessionMultiplexer) ScheduleRenewal() {
 	}
 }
 
-// ActivateOperator activates principalID on the host gate for expectedGen and
-// immediately schedules full-frame renewal for connected viewers so idle
-// desktops progress without upstream pixel change.
-func (m *SessionMultiplexer) ActivateOperator(expectedGen int64, principalID, principalKind string) error {
-	if err := m.gate.ActivateOperator(expectedGen, principalID, principalKind); err != nil {
+// ActivateOperator activates principalID on the host gate for allocationID and
+// expectedGen, and immediately schedules full-frame renewal for connected
+// viewers so idle desktops progress without upstream pixel change.
+func (m *SessionMultiplexer) ActivateOperator(allocationID string, expectedGen int64, principalID, principalKind string) error {
+	if err := m.gate.ActivateOperator(allocationID, expectedGen, principalID, principalKind); err != nil {
 		return err
 	}
 	m.ScheduleRenewal()
@@ -438,7 +441,13 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		return errors.New("desktop viewer limit reached")
 	}
 
-	ws, err := upgrader.Upgrade(w, r, nil)
+	markerNegotiated := r.Header.Get(ObservationMarkerHeader) == "1" || r.URL.Query().Get(ObservationMarkerQueryParam) == "1"
+	var respHeader http.Header
+	if markerNegotiated {
+		respHeader = http.Header{ObservationMarkerHeader: []string{"1"}}
+	}
+
+	ws, err := upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		return err
 	}
@@ -451,11 +460,12 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 	}
 
 	vc := &viewerConn{
-		id:       viewerID,
-		identity: ident,
-		conn:     ws,
-		sendCh:   make(chan outboundFrame, 1),
-		closedCh: make(chan struct{}),
+		id:               viewerID,
+		identity:         ident,
+		conn:             ws,
+		markerNegotiated: markerNegotiated,
+		sendCh:           make(chan outboundFrame, 1),
+		closedCh:         make(chan struct{}),
 	}
 
 	// Perform RFB 3.8 handshake directly on the WebSocket binary stream
@@ -561,7 +571,16 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 					return
 				}
 				if item.healthy && item.obsSeq > 0 {
-					m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
+					marker, ok := m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
+					if ok && vc.markerNegotiated {
+						if markerBytes, err := json.Marshal(marker); err == nil {
+							_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+							if err := ws.WriteMessage(websocket.TextMessage, markerBytes); err != nil {
+								vc.close()
+								return
+							}
+						}
+					}
 				}
 			}
 		}

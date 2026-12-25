@@ -21,10 +21,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ type callerCtxKey struct{}
 type testDeps struct {
 	st            store.Store
 	globalEnabled bool
-	adapter       *LocalBrokerAdapter
+	adapter       BrokerAdapter
 }
 
 func (d *testDeps) Store() store.Store                    { return d.st }
@@ -193,10 +195,17 @@ func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind 
 
 func dialAuthenticatedStream(t *testing.T, srvURL, desktopID, principalID, principalKind string) (*websocket.Conn, []byte) {
 	t.Helper()
+	ws, frame, _ := dialCorrelatedStream(t, srvURL, desktopID, principalID, principalKind)
+	return ws, frame
+}
+
+func dialCorrelatedStream(t *testing.T, srvURL, desktopID, principalID, principalKind string) (*websocket.Conn, []byte, desktop.ObservationMarker) {
+	t.Helper()
 	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
 	hdr := http.Header{}
 	hdr.Set("X-Test-Principal-ID", principalID)
 	hdr.Set("X-Test-Principal-Kind", principalKind)
+	hdr.Set(desktop.ObservationMarkerHeader, "1")
 	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
 	require.NoError(t, err, "ws dial failed (resp=%v)", resp)
 	t.Cleanup(func() { _ = ws.Close() })
@@ -216,11 +225,37 @@ func dialAuthenticatedStream(t *testing.T, srvURL, desktopID, principalID, princ
 	_, _, err = ws.ReadMessage() // ServerInit
 	require.NoError(t, err)
 
+	frame, marker := readStreamFrameAndMarker(t, ws)
+	return ws, frame, marker
+}
+
+func readStreamFrameAndMarker(t *testing.T, ws *websocket.Conn) ([]byte, desktop.ObservationMarker) {
+	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, frame, err := ws.ReadMessage()
+	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
+	mt, frame, err := ws.ReadMessage()
 	require.NoError(t, err)
-	_ = ws.SetReadDeadline(time.Time{})
-	return ws, frame
+	require.Equal(t, websocket.BinaryMessage, mt)
+	mt, data, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt)
+	var m desktop.ObservationMarker
+	require.NoError(t, json.Unmarshal(data, &m))
+	require.Equal(t, desktop.ObservationMarkerMessageType, m.Type)
+	return frame, m
+}
+
+func ackStreamMarker(t *testing.T, env *testEnv, desktopID, principalID, principalKind string, m desktop.ObservationMarker) *http.Response {
+	t.Helper()
+	return env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+desktopID+"/control/ack-observation", principalID, principalKind, AckObservationRequest{
+		ConnectionID:      m.ConnectionID,
+		CorrelationToken:  m.CorrelationToken,
+		ObservationSeq:    m.ObservationSeq,
+		SessionGeneration: m.SessionGeneration,
+		ControlGeneration: m.ControlGeneration,
+		Width:             m.Width,
+		Height:            m.Height,
+	})
 }
 
 func TestComponent_ExperimentGating_AndSeparateProjectEligibility(t *testing.T) {
@@ -563,34 +598,16 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	agentWS, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
+	agentWS, _, agentMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
 	// Confirm target BEFORE observation ack -> 409 Conflict.
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Wait for WS writer to complete refresh write, send correlated ack-observation, then confirm target -> 200 OK.
-	require.Eventually(t, func() bool {
-		r := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "agent-1", store.DesktopPrincipalAgent, nil)
-		defer func() { _ = r.Body.Close() }()
-		var got DesktopResponse
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
-			return false
-		}
-		obs := got.Observations[0]
-		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq {
-			return false
-		}
-		ackR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/ack-observation", "agent-1", store.DesktopPrincipalAgent, AckObservationRequest{
-			ObservationSeq:    obs.DeliveredObservationSeq,
-			SessionGeneration: obs.SessionGeneration,
-			ControlGeneration: obs.ControlGeneration,
-			Width:             obs.Width,
-			Height:            obs.Height,
-		})
-		defer func() { _ = ackR.Body.Close() }()
-		return ackR.StatusCode == http.StatusOK
-	}, 2*time.Second, 20*time.Millisecond)
+	// Send correlated ack-observation using the marker read directly off the WS stream, then confirm target -> 200 OK.
+	ackR := ackStreamMarker(t, env, d.ID, "agent-1", store.DesktopPrincipalAgent, agentMarker)
+	require.Equal(t, http.StatusOK, ackR.StatusCode)
+	_ = ackR.Body.Close()
 
 	confirmResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
 	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)
@@ -688,32 +705,30 @@ func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T)
 	assert.Equal(t, stored.ActiveOperatorID, st.ActiveOperatorID)
 	assert.Equal(t, stored.ControlPaused, st.ControlPaused)
 
-	// Verify actual input behavior after stale acks: o2 accepted, o1 rejected.
+	// Verify actual input behavior after stale acks using real WS streams: o2 accepted, o1 rejected.
+	wsO1, _, mO1 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _, mO2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+	ack1 := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, mO1)
+	require.Equal(t, http.StatusOK, ack1.StatusCode)
+	_ = ack1.Body.Close()
+	ack2 := ackStreamMarker(t, env, d.ID, "o2", store.DesktopPrincipalHuman, mO2)
+	require.Equal(t, http.StatusOK, ack2.StatusCode)
+	_ = ack2.Body.Close()
+
 	alloc, found := mgr.GetByDesktopID(d.ID)
 	require.True(t, found)
 	gate := alloc.Mux.Gate()
-	gate.RegisterViewer("v-o1", "o1", store.DesktopPrincipalHuman, store.DesktopRoleOwner)
-	gate.RegisterViewer("v-o2", "o2", store.DesktopPrincipalHuman, store.DesktopRoleOperator)
-	live := desktop.MakeLiveTestFrame(32, 24, 1, 0x88)
-	gate.UpdateFrame(live)
-	gate.RecordFrameDeliveredToViewer("v-o1", live)
-	gate.RecordFrameDeliveredToViewer("v-o2", live)
-	require.NoError(t, gate.AckViewerObservation("v-o1"))
-	require.NoError(t, gate.AckViewerObservation("v-o2"))
-
-	acceptedO2, reasonO2 := gate.SubmitInput("v-o2", desktop.InputEvent{
-		Kind: desktop.InputKindKey, Keysym: 'a', KeyDown: true, ControlGeneration: genN,
-	})
-	assert.True(t, acceptedO2, "active operator o2 input must be accepted after stale host pause (reason=%s)", reasonO2)
-	acceptedO1, reasonO1 := gate.SubmitInput("v-o1", desktop.InputEvent{
-		Kind: desktop.InputKindKey, Keysym: 'b', KeyDown: true, ControlGeneration: genN,
-	})
-	assert.False(t, acceptedO1, "inactive participant o1 input must be rejected")
-	assert.Equal(t, desktop.RejectNotActiveOperator, reasonO1)
+	require.NoError(t, wsO2.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'a')))
+	require.NoError(t, wsO1.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'b')))
+	require.Eventually(t, func() bool {
+		m := gate.MetricsSnapshot()[genN]
+		return m.Accepted == 1 && m.RejectedByReason[desktop.RejectNotActiveOperator] >= 1
+	}, 2*time.Second, 15*time.Millisecond)
 
 	// (b) Host-ahead case: host pauses 2 generations ahead (gen N+2) -> DB
 	// converges directly to N+2, paused=true, active="", matching host StreamStatus.
-	ackAhead := gate.PauseAndAcknowledge(genN + 2)
+	ackAhead, err := gate.PauseAndAcknowledge(d.AllocationID, genN+2)
+	require.NoError(t, err)
 	env.handler.syncHostPause(d.ID, ackAhead)
 
 	stored, err = env.st.GetDesktop(context.Background(), d.ID)
@@ -727,13 +742,13 @@ func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T)
 	assert.Equal(t, stored.ControlPaused, st.ControlPaused)
 	assert.Equal(t, stored.ActiveOperatorID, st.ActiveOperatorID)
 
-	// After host-ahead pause, BOTH participants' inputs are rejected.
-	ok1, r1 := gate.SubmitInput("v-o1", desktop.InputEvent{Kind: desktop.InputKindKey, Keysym: 'x', KeyDown: true, ControlGeneration: genN + 2})
-	assert.False(t, ok1)
-	assert.Equal(t, desktop.RejectControlPaused, r1)
-	ok2, r2 := gate.SubmitInput("v-o2", desktop.InputEvent{Kind: desktop.InputKindKey, Keysym: 'y', KeyDown: true, ControlGeneration: genN + 2})
-	assert.False(t, ok2)
-	assert.Equal(t, desktop.RejectControlPaused, r2)
+	// After host-ahead pause, BOTH participants' inputs over real WS are rejected.
+	require.NoError(t, wsO1.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'x')))
+	require.NoError(t, wsO2.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'y')))
+	require.Eventually(t, func() bool {
+		m := gate.MetricsSnapshot()[genN+2]
+		return m.Accepted == 0 && m.RejectedByReason[desktop.RejectControlPaused] >= 2
+	}, 2*time.Second, 15*time.Millisecond)
 }
 
 func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *testing.T) {
@@ -781,30 +796,26 @@ func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *
 	assert.Equal(t, "o2", st.ActiveOperatorID)
 	assert.False(t, st.ControlPaused)
 
-	// Confirm actual input behavior for BOTH participants: winning operator o2
-	// is accepted while losing participant o1 is rejected.
+	// Confirm actual input behavior for BOTH participants over real WS streams:
+	// winning operator o2 is accepted while losing participant o1 is rejected.
+	wsO1, _, mO1 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _, mO2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+	ack1 := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, mO1)
+	require.Equal(t, http.StatusOK, ack1.StatusCode)
+	_ = ack1.Body.Close()
+	ack2 := ackStreamMarker(t, env, d.ID, "o2", store.DesktopPrincipalHuman, mO2)
+	require.Equal(t, http.StatusOK, ack2.StatusCode)
+	_ = ack2.Body.Close()
+
 	alloc, found := mgr.GetByDesktopID(d.ID)
 	require.True(t, found)
 	gate := alloc.Mux.Gate()
-	gate.RegisterViewer("v-o1", "o1", store.DesktopPrincipalHuman, store.DesktopRoleOwner)
-	gate.RegisterViewer("v-o2", "o2", store.DesktopPrincipalHuman, store.DesktopRoleOperator)
-	live := desktop.MakeLiveTestFrame(32, 24, 1, 0x99)
-	gate.UpdateFrame(live)
-	gate.RecordFrameDeliveredToViewer("v-o1", live)
-	gate.RecordFrameDeliveredToViewer("v-o2", live)
-	require.NoError(t, gate.AckViewerObservation("v-o1"))
-	require.NoError(t, gate.AckViewerObservation("v-o2"))
-
-	acceptedO2, reasonO2 := gate.SubmitInput("v-o2", desktop.InputEvent{
-		Kind: desktop.InputKindKey, Keysym: 'w', KeyDown: true, ControlGeneration: stored.ControlGeneration,
-	})
-	assert.True(t, acceptedO2, "winning operator o2 must remain able to type (reason=%s)", reasonO2)
-
-	acceptedO1, reasonO1 := gate.SubmitInput("v-o1", desktop.InputEvent{
-		Kind: desktop.InputKindKey, Keysym: 'l', KeyDown: true, ControlGeneration: stored.ControlGeneration,
-	})
-	assert.False(t, acceptedO1, "losing participant o1 input must be rejected")
-	assert.Equal(t, desktop.RejectNotActiveOperator, reasonO1)
+	require.NoError(t, wsO2.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'w')))
+	require.NoError(t, wsO1.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'l')))
+	require.Eventually(t, func() bool {
+		m := gate.MetricsSnapshot()[stored.ControlGeneration]
+		return m.Accepted == 1 && m.RejectedByReason[desktop.RejectNotActiveOperator] >= 1
+	}, 2*time.Second, 15*time.Millisecond)
 }
 
 type failParticipantUpsertStore struct {
@@ -941,40 +952,20 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 
 	// Delayed helper repeating pause at gen 2 or duplicate pause at activated
 	// gen 3 MUST be harmless (never undo winner o2).
-	ackDelayed2, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, 2)
+	ackDelayed2, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, d.AllocationID, 2)
 	require.NoError(t, err)
 	assert.False(t, ackDelayed2.Applied)
-	ackDelayed3, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, 3)
+	ackDelayed3, err := env.adapter.PauseAndAckControl(context.Background(), broker.ID, d.ID, d.AllocationID, 3)
 	require.NoError(t, err)
 	assert.False(t, ackDelayed3.Applied)
 
-	// Drain renewed frames on both real WS viewers, send correlated ack for o2,
-	// and verify actual input: o2 accepted, o1 rejected!
-	_ = wsO2.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, _ = wsO2.ReadMessage()
-	_ = wsO2.SetReadDeadline(time.Time{})
-
-	require.Eventually(t, func() bool {
-		r := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "o2", store.DesktopPrincipalHuman, nil)
-		defer func() { _ = r.Body.Close() }()
-		var got DesktopResponse
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(got.Observations) == 0 {
-			return false
-		}
-		obs := got.Observations[0]
-		if obs.DeliveredObservationSeq == 0 || obs.DeliveredObservationSeq != obs.RequiredObservationSeq || obs.ControlGeneration != 3 {
-			return false
-		}
-		ackR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/ack-observation", "o2", store.DesktopPrincipalHuman, AckObservationRequest{
-			ObservationSeq:    obs.DeliveredObservationSeq,
-			SessionGeneration: obs.SessionGeneration,
-			ControlGeneration: obs.ControlGeneration,
-			Width:             obs.Width,
-			Height:            obs.Height,
-		})
-		defer func() { _ = ackR.Body.Close() }()
-		return ackR.StatusCode == http.StatusOK
-	}, 2*time.Second, 20*time.Millisecond)
+	// Read renewed full frame + correlation marker directly from o2's real WS
+	// stream (zero GET polling, zero gate introspection) and ack it.
+	_, mO2Won := readStreamFrameAndMarker(t, wsO2)
+	require.Equal(t, int64(3), mO2Won.ControlGeneration)
+	ackR := ackStreamMarker(t, env, d.ID, "o2", store.DesktopPrincipalHuman, mO2Won)
+	require.Equal(t, http.StatusOK, ackR.StatusCode)
+	_ = ackR.Body.Close()
 
 	// Send real RFB KeyEvents over both WebSockets: only winner o2's key reaches upstream!
 	alloc, found := mgr.GetByDesktopID(d.ID)
@@ -989,4 +980,236 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 	m3 := alloc.Mux.Gate().MetricsSnapshot()[3]
 	assert.Equal(t, int64(1), m3.Accepted, "winning operator o2 input must be accepted")
 	assert.GreaterOrEqual(t, m3.RejectedByReason[desktop.RejectNotActiveOperator], int64(1), "losing participant o1 input must be rejected")
+}
+
+type faultBrokerAdapter struct {
+	BrokerAdapter
+	failActivate    atomic.Bool
+	onActivateEnter func()
+	pauseCalls      atomic.Int64
+}
+
+func (f *faultBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind string) error {
+	if f.onActivateEnter != nil {
+		f.onActivateEnter()
+	}
+	if f.failActivate.Load() {
+		return errors.New("injected host activate failure")
+	}
+	return f.BrokerAdapter.ActivateControl(ctx, brokerID, desktopID, allocationID, controlGen, principalID, principalKind)
+}
+
+func (f *faultBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
+	f.pauseCalls.Add(1)
+	return f.BrokerAdapter.PauseAndAckControl(ctx, brokerID, desktopID, allocationID, newControlGen)
+}
+
+func TestComponent_PostCommitActivationFailure_NoOptimisticActiveBadgeAndCleanConvergence(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "activate-fail-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, _ := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	fault := &faultBrokerAdapter{BrokerAdapter: env.adapter}
+	env.deps.adapter = fault
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "ActFail"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Inject ActivateControl failure right after CommitDesktopControl succeeds.
+	// While DB is committed active at G=2 and host is STILL paused at G=2,
+	// GET /api/v1/desktops/{id} MUST NOT show an optimistic active badge!
+	fault.failActivate.Store(true)
+	var checkedMidFailure atomic.Bool
+	fault.onActivateEnter = func() {
+		if checkedMidFailure.CompareAndSwap(false, true) {
+			getR := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "o1", store.DesktopPrincipalHuman, nil)
+			defer func() { _ = getR.Body.Close() }()
+			require.Equal(t, http.StatusOK, getR.StatusCode)
+			var mid DesktopResponse
+			require.NoError(t, json.NewDecoder(getR.Body).Decode(&mid))
+			assert.Equal(t, ControlStateTransferring, mid.ControlState, "unconfirmed commit must report transferring, never active")
+			assert.Empty(t, mid.ActiveOperatorID, "must not show optimistic active operator before host confirmation")
+			assert.True(t, mid.ControlPaused)
+		}
+	}
+
+	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, takeResp.StatusCode)
+	_ = takeResp.Body.Close()
+	assert.True(t, checkedMidFailure.Load())
+
+	// After failed activation repair: DB and host MUST converge cleanly to
+	// paused at G+1 (gen=3), never stuck durable-active while host is paused!
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), stored.ControlGeneration)
+	assert.True(t, stored.ControlPaused)
+	assert.Empty(t, stored.ActiveOperatorID)
+
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, int64(3), st.ControlGeneration)
+	assert.True(t, st.ControlPaused)
+	assert.Empty(t, st.ActiveOperatorID)
+
+	getAfter := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "o1", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, getAfter.StatusCode)
+	var afterResp DesktopResponse
+	require.NoError(t, json.NewDecoder(getAfter.Body).Decode(&afterResp))
+	_ = getAfter.Body.Close()
+	assert.Equal(t, ControlStatePaused, afterResp.ControlState)
+	assert.Empty(t, afterResp.ActiveOperatorID)
+	assert.True(t, afterResp.ControlPaused)
+
+	// Host unreachable -> GET reports unavailable (never optimistic active).
+	env.adapter.SetBrokerUnreachable(broker.ID, true)
+	getUnreach := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "o1", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, getUnreach.StatusCode)
+	var unreachResp DesktopResponse
+	require.NoError(t, json.NewDecoder(getUnreach.Body).Decode(&unreachResp))
+	_ = getUnreach.Body.Close()
+	assert.Equal(t, ControlStateUnavailable, unreachResp.ControlState)
+	assert.Empty(t, unreachResp.ActiveOperatorID)
+	assert.True(t, unreachResp.ControlPaused)
+
+	// Restore host & activation -> subsequent take succeeds cleanly and reports confirmed active!
+	env.adapter.SetBrokerUnreachable(broker.ID, false)
+	fault.failActivate.Store(false)
+	fault.onActivateEnter = nil
+	takeOK := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, takeOK.StatusCode)
+	var okResp DesktopResponse
+	require.NoError(t, json.NewDecoder(takeOK.Body).Decode(&okResp))
+	_ = takeOK.Body.Close()
+	assert.Equal(t, ControlStateActive, okResp.ControlState)
+	assert.Equal(t, "o1", okResp.ActiveOperatorID)
+	assert.False(t, okResp.ControlPaused)
+}
+
+type ambiguousCommitStore struct {
+	store.Store
+	injectOnce atomic.Bool
+}
+
+func (a *ambiguousCommitStore) CommitDesktopControl(ctx context.Context, desktopID string, expectedControlGen int64, expectedPendingOperatorID string, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	res, err := a.Store.CommitDesktopControl(ctx, desktopID, expectedControlGen, expectedPendingOperatorID, update)
+	if err != nil {
+		return nil, err
+	}
+	if a.injectOnce.CompareAndSwap(true, false) {
+		return nil, errors.New("ambiguous commit network error after durable apply")
+	}
+	return res, nil
+}
+
+func TestComponent_AmbiguousCommit_IdempotentOutcomeAndDifferentWinnerConflict(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "ambiguous-commit-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, _ := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Ambiguous"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// 1. Ambiguous commit where this exact reservation (o1 at G=2) actually
+	// committed in DB before returning an error -> caller receives 200 and host
+	// ends activated at G=2 with o1!
+	ambStore := &ambiguousCommitStore{Store: env.deps.st}
+	ambStore.injectOnce.Store(true)
+	origStore := env.deps.st
+	env.deps.st = ambStore
+	defer func() { env.deps.st = origStore }()
+
+	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, takeResp.StatusCode, "ambiguous commit that actually committed for caller must return 200")
+	var won DesktopResponse
+	require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&won))
+	_ = takeResp.Body.Close()
+	assert.Equal(t, int64(2), won.ControlGeneration)
+	assert.Equal(t, "o1", won.ActiveOperatorID)
+	assert.Equal(t, ControlStateActive, won.ControlState)
+
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, int64(2), st.ControlGeneration)
+	assert.Equal(t, "o1", st.ActiveOperatorID)
+	assert.False(t, st.ControlPaused)
+
+	// 2. Different winner at G=2 (caller o2 tries to handle a failed commit
+	// where o1 is active at G=2): MUST receive 409 with ZERO host mutation!
+	fault := &faultBrokerAdapter{BrokerAdapter: env.adapter}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
+	origRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID}
+	reservedRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID, ControlGeneration: 2}
+	env.handler.handleFailedControlCommit(rec, req, origRow, reservedRow, fault, "o2", store.DesktopPrincipalHuman, nil, store.ErrVersionConflict)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, int64(0), fault.pauseCalls.Load(), "different winner must not trigger host pause")
+
+	stAfter, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, int64(2), stAfter.ControlGeneration)
+	assert.Equal(t, "o1", stAfter.ActiveOperatorID)
+	assert.False(t, stAfter.ControlPaused)
+}
+
+func TestComponent_SettledPauseHelper_HostBehindPausedAndHostAtGNoOp(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "settled-pause-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, _ := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "SettledPause"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Advance DB to paused at G=3 while leaving host behind at G=1.
+	_, err := env.st.AdvanceDesktopControl(context.Background(), d.ID, 1, store.DesktopControlUpdate{
+		ControlPaused: true, Status: store.DesktopStatusPaused,
+	})
+	require.NoError(t, err)
+	_, err = env.st.AdvanceDesktopControl(context.Background(), d.ID, 2, store.DesktopControlUpdate{
+		ControlPaused: true, Status: store.DesktopStatusPaused,
+	})
+	require.NoError(t, err)
+
+	stBefore, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	require.Equal(t, int64(1), stBefore.ControlGeneration)
+
+	fault := &faultBrokerAdapter{BrokerAdapter: env.adapter}
+	origRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID}
+	reservedRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID, ControlGeneration: 2}
+
+	// Case A: host behind at G=1 while DB is settled-paused at G=3 -> row 4
+	// assists by repeating pause at G=3, host converges to paused at G=3.
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
+	env.handler.handleFailedControlCommit(rec1, req1, origRow, reservedRow, fault, "o1", store.DesktopPrincipalHuman, nil, store.ErrVersionConflict)
+	assert.Equal(t, http.StatusConflict, rec1.Code)
+	assert.Equal(t, int64(1), fault.pauseCalls.Load(), "host behind settled pause must be assisted once at G=3")
+
+	stMid, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, int64(3), stMid.ControlGeneration)
+	assert.True(t, stMid.ControlPaused)
+
+	// Case B: host already at G=3 -> row 4 is a strict no-op (zero extra pause calls).
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
+	env.handler.handleFailedControlCommit(rec2, req2, origRow, reservedRow, fault, "o1", store.DesktopPrincipalHuman, nil, store.ErrVersionConflict)
+	assert.Equal(t, http.StatusConflict, rec2.Code)
+	assert.Equal(t, int64(1), fault.pauseCalls.Load(), "host already at G=3 must be a no-op")
 }
