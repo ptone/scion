@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -28,14 +30,33 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+const maxDesktopJSONBytes = 64 * 1024 // 64 KiB
+
 // Handlers serves all Project Desktops HTTP and WebSocket endpoints.
 type Handlers struct {
 	deps Deps
+
+	hookMu           sync.RWMutex
+	beforeCommitHook func()
 }
 
-// NewHandlers constructs a Desktops Handlers instance.
+// NewHandlers constructs a Desktops Handlers instance and wires host-initiated
+// pause synchronization back into the store.
 func NewHandlers(deps Deps) *Handlers {
-	return &Handlers{deps: deps}
+	h := &Handlers{deps: deps}
+	if adapter := deps.BrokerAdapter(); adapter != nil {
+		adapter.SetOnHostPause(h.syncHostPause)
+	}
+	return h
+}
+
+// SetBeforeControlCommitHook installs an optional synchronization hook invoked
+// after host activation and before the conditional DB commit (for deterministic
+// concurrency testing).
+func (h *Handlers) SetBeforeControlCommitHook(fn func()) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.beforeCommitHook = fn
 }
 
 // CreateDesktopRequest is the JSON payload for POST /api/v1/projects/{projectId}/desktops.
@@ -57,6 +78,11 @@ type AddParticipantRequest struct {
 type ControlRequest struct {
 	ExpectedGeneration *int64 `json:"expected_generation,omitempty"`
 	TargetPrincipalID  string `json:"target_principal_id,omitempty"`
+}
+
+// ConfirmTargetRequest is the JSON payload for POST /api/v1/desktops/{id}/control/confirm-target.
+type ConfirmTargetRequest struct {
+	TargetID string `json:"target_id"`
 }
 
 // DesktopResponse is the sanitized JSON representation of a Desktop.
@@ -99,10 +125,19 @@ func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
 }
 
-// enforceExperimentAndProjectEligibility enforces design ruling D1:
+func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxDesktopJSONBytes)
+	err := json.NewDecoder(r.Body).Decode(dst)
+	if allowEmpty && errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+// enforceExperimentAndProjectEligibility enforces:
 //  1. Hub-wide `hub.desktops` experiment MUST be enabled (404 when off).
 //  2. Project eligibility (`project.Labels["scion.dev/desktops"] == "true"`)
-//     is enforced SEPARATELY from the Hub-wide experiment flag (403 when a
+//     is enforced separately from the Hub-wide experiment flag (403 when a
 //     project is not eligible, even when `hub.desktops` is on Hub-wide).
 func (h *Handlers) enforceExperimentAndProjectEligibility(w http.ResponseWriter, project *store.Project) bool {
 	if !h.deps.GlobalDesktopsExperimentEnabled() {
@@ -114,6 +149,35 @@ func (h *Handlers) enforceExperimentAndProjectEligibility(w http.ResponseWriter,
 		return false
 	}
 	return true
+}
+
+// syncHostPause propagates host-initiated pauses (such as when the active
+// operator's last viewer disconnects) back into the Hub store so DB state and
+// host gate generations remain aligned.
+func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
+	ctx := context.Background()
+	for i := 0; i < 8; i++ {
+		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
+		if err != nil || cur.DeletedAt != nil {
+			return
+		}
+		if cur.ControlGeneration >= ack.ControlGeneration && cur.ControlPaused && cur.ActiveOperatorID == "" {
+			return
+		}
+		_, err = h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
+			ControlPaused: true,
+			Status:        store.DesktopStatusPaused,
+		})
+		if err == nil {
+			if cur.ControlGeneration+1 >= ack.ControlGeneration {
+				return
+			}
+			continue
+		}
+		if !errors.Is(err, store.ErrVersionConflict) {
+			return
+		}
+	}
 }
 
 // HandleProjectDesktops handles:
@@ -131,7 +195,7 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 			writeErr(w, http.StatusNotFound, "not_found", "project not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to load project")
 		return
 	}
 	if !h.enforceExperimentAndProjectEligibility(w, project) {
@@ -163,6 +227,7 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 //   - POST   /api/v1/desktops/{id}/control/take
 //   - POST   /api/v1/desktops/{id}/control/pass
 //   - POST   /api/v1/desktops/{id}/control/pause
+//   - POST   /api/v1/desktops/{id}/control/confirm-target
 //   - GET    /api/v1/desktops/{id}/stream
 func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	caller, ok := h.deps.CallerIdentity(r.Context())
@@ -186,7 +251,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to load desktop")
 		return
 	}
 
@@ -195,14 +260,24 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "desktop project not found")
 		return
 	}
+
+	// Allow Owner/Admin DELETE even if hub.desktops or project eligibility was
+	// turned off so live allocations are never stranded.
+	if len(parts) == 1 && r.Method == http.MethodDelete {
+		if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
+			return
+		}
+		h.deleteDesktop(w, r, d)
+		return
+	}
+
 	if !h.enforceExperimentAndProjectEligibility(w, project) {
 		return
 	}
 
 	// Route subpaths.
 	if len(parts) == 1 {
-		switch r.Method {
-		case http.MethodGet:
+		if r.Method == http.MethodGet {
 			if d.DeletedAt != nil {
 				writeErr(w, http.StatusNotFound, "not_found", "desktop deleted")
 				return
@@ -212,19 +287,14 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			}
 			resp, err := h.buildDesktopResponse(r.Context(), d, nil)
 			if err != nil {
-				writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 				return
 			}
 			writeJSON(w, http.StatusOK, resp)
-		case http.MethodDelete:
-			if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
-				return
-			}
-			h.deleteDesktop(w, r, d)
-		default:
-			w.Header().Set("Allow", "GET, DELETE")
-			writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
 		}
+		w.Header().Set("Allow", "GET, DELETE")
+		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return
 	}
 
@@ -263,6 +333,9 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			case "pause":
 				h.handleControlPause(w, r, d, caller)
 				return
+			case "confirm-target":
+				h.handleControlConfirmTarget(w, r, d, caller)
+				return
 			}
 		}
 		writeErr(w, http.StatusNotFound, "not_found", "unknown control action")
@@ -280,14 +353,14 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, projectID string) {
 	items, err := h.deps.Store().ListDesktopsByProject(r.Context(), projectID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to list desktops")
 		return
 	}
 	out := make([]DesktopResponse, 0, len(items))
 	for _, d := range items {
 		resp, err := h.buildDesktopResponse(r.Context(), d, nil)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to load desktop participants")
 			return
 		}
 		out = append(out, resp)
@@ -297,7 +370,7 @@ func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, p
 
 func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, project *store.Project, caller Caller) {
 	var req CreateDesktopRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
 		return
 	}
@@ -318,6 +391,7 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter is not configured")
 		return
 	}
+	adapter.EnsureBroker(broker)
 
 	desktopID := uuid.NewString()
 	targetID := broker.ID
@@ -329,13 +403,13 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		switch {
 		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
-			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_unsupported", err.Error())
+			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_unsupported", "runtime broker target does not support desktops workload")
 		case errors.Is(err, desktop.ErrDesktopWorkloadDisabled):
-			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_disabled", err.Error())
+			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_disabled", "runtime broker has not locally opted in to desktops workload")
 		case errors.Is(err, desktop.ErrDesktopCapacityExhausted):
-			writeErr(w, http.StatusConflict, "desktop_capacity_exhausted", err.Error())
+			writeErr(w, http.StatusConflict, "desktop_capacity_exhausted", "runtime broker desktop capacity exhausted")
 		default:
-			writeErr(w, http.StatusBadGateway, "broker_create_failed", err.Error())
+			writeErr(w, http.StatusBadGateway, "broker_create_failed", "failed to provision desktop on runtime broker")
 		}
 		return
 	}
@@ -355,7 +429,7 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := h.deps.Store().CreateDesktop(r.Context(), d); err != nil {
 		_, _ = adapter.DeleteDesktop(r.Context(), broker.ID, allocationID)
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop")
 		return
 	}
 
@@ -367,13 +441,13 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		GrantSource:   "creator",
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), owner); err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop owner")
 		return
 	}
 
 	resp, err := h.buildDesktopResponse(r.Context(), d, nil)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
@@ -381,12 +455,10 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 
 // resolveEligibleBroker enforces:
 // eligibility = target support ∩ local opt-in ∩ project permission ∩ readiness.
-// An agent-only broker MUST be rejected with a structured error; a desktop-only
-// opted-in broker MUST be admitted even when the project has zero agents.
 func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explicitBrokerID string) (broker *store.RuntimeBroker, errCode, errMsg string, status int) {
 	providers, err := h.deps.Store().GetProjectProviders(ctx, projectID)
 	if err != nil {
-		return nil, "store_error", err.Error(), http.StatusInternalServerError
+		return nil, "store_error", "failed to load project runtime brokers", http.StatusInternalServerError
 	}
 
 	if explicitBrokerID != "" {
@@ -398,7 +470,7 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 			}
 		}
 		if !linked {
-			return nil, "broker_not_linked", fmt.Sprintf("runtime broker %q is not linked to project %q", explicitBrokerID, projectID), http.StatusForbidden
+			return nil, "broker_not_linked", fmt.Sprintf("runtime broker %q is not linked to project", explicitBrokerID), http.StatusForbidden
 		}
 		b, err := h.deps.Store().GetRuntimeBroker(ctx, explicitBrokerID)
 		if err != nil {
@@ -445,33 +517,91 @@ func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg stri
 	return "", "", http.StatusOK
 }
 
+// deleteDesktop marks the desktop deleting, tears down the broker allocation
+// and closes all live streams, and only marks capacity_released=true once
+// broker teardown succeeds. Repeat DELETEs safely retry teardown while
+// capacity_released==false and are idempotent once released.
 func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *store.Desktop) {
-	updated, claimedRelease, err := h.deps.Store().MarkDesktopDeletingAndClaimCapacityRelease(r.Context(), d.ID, h.deps.Now())
+	deleting, err := h.deps.Store().MarkDesktopDeleting(r.Context(), d.ID, h.deps.Now())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to mark desktop deleting")
+		return
+	}
+
+	if deleting.CapacityReleased {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":                deleting.ID,
+			"status":            deleting.Status,
+			"capacity_released": false,
+			"already_deleted":   true,
+		})
 		return
 	}
 
 	brokerReleased := false
-	if claimedRelease && h.deps.BrokerAdapter() != nil && updated.BrokerID != "" && updated.AllocationID != "" {
-		brokerReleased, _ = h.deps.BrokerAdapter().DeleteDesktop(r.Context(), updated.BrokerID, updated.AllocationID)
+	if deleting.BrokerID != "" && deleting.AllocationID != "" {
+		adapter := h.deps.BrokerAdapter()
+		if adapter == nil {
+			writeErr(w, http.StatusServiceUnavailable, "broker_teardown_failed", "desktop broker adapter unavailable; retry delete to release capacity")
+			return
+		}
+		rel, delErr := adapter.DeleteDesktop(r.Context(), deleting.BrokerID, deleting.AllocationID)
+		if delErr != nil {
+			writeErr(w, http.StatusServiceUnavailable, "broker_teardown_failed", "runtime broker unreachable during teardown; retry delete to release capacity")
+			return
+		}
+		brokerReleased = rel
+	}
+
+	finalized, newlyReleased, err := h.deps.Store().MarkDesktopCapacityReleased(r.Context(), deleting.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to finalize desktop capacity release")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":                updated.ID,
-		"status":            updated.Status,
-		"capacity_released": claimedRelease && brokerReleased,
-		"already_deleted":   !claimedRelease,
+		"id":                finalized.ID,
+		"status":            finalized.Status,
+		"capacity_released": newlyReleased && brokerReleased,
+		"already_deleted":   !newlyReleased,
 	})
+}
+
+// pauseControlIfPrincipalActive pauses control via a CAS retry loop against
+// the current control_generation whenever principalID is the active or pending
+// operator, and acknowledges the paused generation on the host gate.
+func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID, brokerID, principalID string) {
+	for i := 0; i < 8; i++ {
+		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
+		if err != nil || cur.DeletedAt != nil {
+			return
+		}
+		if cur.ActiveOperatorID != principalID && cur.PendingOperatorID != principalID {
+			return
+		}
+		paused, err := h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
+			ControlPaused: true,
+			Status:        store.DesktopStatusPaused,
+		})
+		if err == nil {
+			if adapter := h.deps.BrokerAdapter(); adapter != nil {
+				_, _ = adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.ControlGeneration)
+			}
+			return
+		}
+		if !errors.Is(err, store.ErrVersionConflict) {
+			return
+		}
+	}
 }
 
 func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop) {
 	var req AddParticipantRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
 		return
 	}
@@ -488,9 +618,20 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		GrantSource:   req.GrantSource,
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), p); err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to save participant")
 		return
 	}
+
+	// Propagate role updates to live viewer sessions immediately; if downgraded
+	// below operator, pause active/pending control via CAS retry against the
+	// current generation.
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		_ = adapter.UpdatePrincipalRole(r.Context(), d.BrokerID, d.ID, p.PrincipalID, p.Role)
+	}
+	if !store.DesktopRoleCanOperate(p.Role) {
+		h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, p.PrincipalID)
+	}
+
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -500,25 +641,16 @@ func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *
 			writeErr(w, http.StatusNotFound, "not_found", "participant not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to remove participant")
 		return
 	}
 
-	// If the revoked participant held or was pending active control, pause
-	// control atomically and fence the host input gate.
-	if d.ActiveOperatorID == principalID || d.PendingOperatorID == principalID {
-		paused, err := h.deps.Store().AdvanceDesktopControl(r.Context(), d.ID, d.ControlGeneration, store.DesktopControlUpdate{
-			ControlPaused: true,
-			Status:        store.DesktopStatusPaused,
-		})
-		if err == nil && h.deps.BrokerAdapter() != nil {
-			_, _ = h.deps.BrokerAdapter().PauseAndAckControl(r.Context(), d.BrokerID, d.ID, paused.ControlGeneration)
-		}
-	}
-
-	// Immediately close any live viewer/input stream for the revoked principal.
-	if h.deps.BrokerAdapter() != nil {
-		_ = h.deps.BrokerAdapter().DisconnectPrincipal(r.Context(), d.BrokerID, d.ID, principalID)
+	// Pause control against the latest generation if the revoked participant
+	// held or was pending active control, and immediately disconnect any live
+	// viewer sessions for this principal.
+	h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, principalID)
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		_ = adapter.DisconnectPrincipal(r.Context(), d.BrokerID, d.ID, principalID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -530,7 +662,10 @@ func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *
 
 func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	var req ControlRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeBoundedJSON(w, r, &req, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
 
 	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
 	if err != nil {
@@ -551,7 +686,7 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, d *
 
 func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	var req ControlRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.TargetPrincipalID) == "" {
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil || strings.TrimSpace(req.TargetPrincipalID) == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_input", "target_principal_id is required")
 		return
 	}
@@ -560,7 +695,6 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
-	// Only the current active operator or an Owner may pass control.
 	if callerPart.Role != store.DesktopRoleOwner && d.ActiveOperatorID != caller.PrincipalID {
 		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the active operator or desktop owner may pass control")
 		return
@@ -585,7 +719,10 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *
 
 func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	var req ControlRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeBoundedJSON(w, r, &req, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
 
 	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
 	if err != nil {
@@ -604,36 +741,61 @@ func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d 
 	h.executeControlTransition(w, r, d, expectedGen, "", "", true)
 }
 
+func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
+	var req ConfirmTargetRequest
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil || strings.TrimSpace(req.TargetID) == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_input", "target_id is required")
+		return
+	}
+	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	if err != nil {
+		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
+		return
+	}
+	if !store.DesktopRoleCanOperate(part.Role) {
+		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot confirm input targets")
+		return
+	}
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
+		return
+	}
+	if err := adapter.ConfirmTarget(r.Context(), d.BrokerID, d.ID, caller.PrincipalID, strings.TrimSpace(req.TargetID)); err != nil {
+		writeErr(w, http.StatusConflict, "observation_required", "viewer must observe a fresh live frame before confirming target")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"desktop_id":         d.ID,
+		"principal_id":       caller.PrincipalID,
+		"target_id":          strings.TrimSpace(req.TargetID),
+		"control_generation": d.ControlGeneration,
+		"confirmed":          true,
+	})
+}
+
 // executeControlTransition implements the two-phase host-acknowledged control
-// transition:
-//  1. Atomically CAS control_generation == expectedGen -> expectedGen+1 with
-//     control_paused=true and pending_operator=target. Competing concurrent
-//     requests fail with 409 Conflict.
-//  2. Require host acknowledgment (PauseAndAckControl) before enabling the new
-//     operator. If the host is unreachable, state stays control_paused=true
-//     with zero active operators and returns 503.
-//  3. Unless pauseOnly, activate the new operator on the host gate and then
-//     commit active_operator + control_paused=false in the store.
+// transition using conditional compare-and-swap commits so concurrent pause,
+// revoke, or delete operations can never be clobbered.
 func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Request, d *store.Desktop, expectedGen int64, targetID, targetKind string, pauseOnly bool) {
-	pendingStatus := store.DesktopStatusPaused
 	updated, err := h.deps.Store().AdvanceDesktopControl(r.Context(), d.ID, expectedGen, store.DesktopControlUpdate{
 		ActiveOperatorID:    "",
 		ActiveOperatorKind:  "",
 		PendingOperatorID:   targetID,
 		PendingOperatorKind: targetKind,
 		ControlPaused:       true,
-		Status:              pendingStatus,
+		Status:              store.DesktopStatusPaused,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
-			writeErr(w, http.StatusConflict, "control_generation_conflict", err.Error())
+			writeErr(w, http.StatusConflict, "control_generation_conflict", "control generation changed concurrently")
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to advance control generation")
 		return
 	}
 
@@ -645,43 +807,63 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 
 	ack, err := adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration)
 	if err != nil {
-		// Fail closed: control remains paused in DB with zero active operators.
-		writeErr(w, http.StatusServiceUnavailable, "host_ack_failed", fmt.Sprintf("host failed to acknowledge paused control generation %d: %v", updated.ControlGeneration, err))
+		writeErr(w, http.StatusServiceUnavailable, "host_ack_failed", "host failed to acknowledge paused control generation")
 		return
 	}
 
 	if pauseOnly {
 		resp, err := h.buildDesktopResponse(r.Context(), updated, &ack)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
-	// Enable the new operator on the host gate AFTER host pause acknowledgment.
 	if err := adapter.ActivateControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration, targetID, targetKind); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", fmt.Sprintf("host failed to activate operator on generation %d: %v", updated.ControlGeneration, err))
+		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate operator")
 		return
 	}
+	// Require fresh frame observation and renewed target confirmation on handback.
+	_ = adapter.RequireFreshObservation(r.Context(), updated.BrokerID, updated.ID)
 
-	updated.ActiveOperatorID = targetID
-	updated.ActiveOperatorKind = targetKind
-	updated.PendingOperatorID = ""
-	updated.PendingOperatorKind = ""
-	updated.ControlPaused = false
-	updated.Status = store.DesktopStatusRunning
-	if err := h.deps.Store().UpdateDesktop(r.Context(), updated); err != nil {
-		// Roll back host to paused so DB and host cannot disagree.
-		_, _ = adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration+1)
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
+	h.hookMu.RLock()
+	hook := h.beforeCommitHook
+	h.hookMu.RUnlock()
+	if hook != nil {
+		hook()
 	}
 
-	resp, err := h.buildDesktopResponse(r.Context(), updated, &ack)
+	// Conditional commit: succeeds ONLY if control_generation == updated.ControlGeneration
+	// and deleted_at IS NULL, preventing whole-row clobbers of concurrent
+	// pause/revoke/delete transitions.
+	committed, err := h.deps.Store().CommitDesktopControl(r.Context(), updated.ID, updated.ControlGeneration, store.DesktopControlUpdate{
+		ActiveOperatorID:    targetID,
+		ActiveOperatorKind:  targetKind,
+		PendingOperatorID:   "",
+		PendingOperatorKind: "",
+		ControlPaused:       false,
+		Status:              store.DesktopStatusRunning,
+	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", err.Error())
+		// Re-pause the host gate so DB and host cannot disagree.
+		_, _ = adapter.PauseAndAckControl(r.Context(), updated.BrokerID, updated.ID, updated.ControlGeneration+1)
+		if errors.Is(err, store.ErrVersionConflict) {
+			writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded before commit")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusGone, "desktop_deleted", "desktop was deleted before commit")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to commit control transition")
+		return
+	}
+
+	resp, err := h.buildDesktopResponse(r.Context(), committed, &ack)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -698,11 +880,25 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
-	_ = adapter.ServeStream(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
+	// Fence concurrent participant revocation or desktop deletion against
+	// in-flight WebSocket upgrades by rechecking authorization right before
+	// registering the viewer on the multiplexer.
+	recheck := func() (string, bool) {
+		cur, dErr := h.deps.Store().GetDesktop(context.Background(), d.ID)
+		if dErr != nil || cur.DeletedAt != nil {
+			return "", false
+		}
+		latestPart, pErr := h.deps.Store().GetDesktopParticipant(context.Background(), d.ID, caller.PrincipalID)
+		if pErr != nil {
+			return "", false
+		}
+		return latestPart.Role, true
+	}
+	_ = adapter.ServeStreamAuthorized(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
 		PrincipalID:   part.PrincipalID,
 		PrincipalKind: part.PrincipalKind,
 		Role:          part.Role,
-	})
+	}, h.deps.CheckOrigin, recheck)
 }
 
 func (h *Handlers) requireDesktopReadAccess(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {

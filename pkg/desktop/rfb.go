@@ -44,6 +44,9 @@ const (
 
 	// Encodings.
 	RFBEncodingRaw int32 = 0
+
+	// MaxClientCutTextBytes bounds clipboard payloads accepted from RFB viewers.
+	MaxClientCutTextBytes uint32 = 32 * 1024
 )
 
 // X11 keysyms for modifier keys that must be released on control handoff or
@@ -213,6 +216,9 @@ func ParseRFBClientInput(msg []byte, gen int64) (InputEvent, bool, error) {
 			return InputEvent{}, false, fmt.Errorf("truncated RFB ClientCutText header (%d bytes)", len(msg))
 		}
 		n := binary.BigEndian.Uint32(msg[4:8])
+		if n > MaxClientCutTextBytes {
+			return InputEvent{}, false, fmt.Errorf("RFB ClientCutText length %d exceeds limit %d", n, MaxClientCutTextBytes)
+		}
 		if uint64(len(msg)) < 8+uint64(n) {
 			return InputEvent{}, false, fmt.Errorf("truncated RFB ClientCutText body (have %d, want %d)", len(msg)-8, n)
 		}

@@ -117,12 +117,13 @@ type InputGate struct {
 	activeOperatorKind string
 	controlPaused      bool
 
-	// Current upstream frame & capture health state (D2).
+	// Current upstream frame & capture health state.
 	frameReady          bool
 	captureHealthy      bool
 	captureStalled      bool
 	grayScreenDetected  bool
 	lastFrameCapturedAt time.Time
+	lastLivenessAt      time.Time
 	captureStaleTimeout time.Duration
 	frameWidth          uint16
 	frameHeight         uint16
@@ -136,8 +137,9 @@ type InputGate struct {
 	// generation advance.
 	queued []queuedInput
 
-	viewers map[string]*ViewerSession
-	sink    InputSink
+	viewers     map[string]*ViewerSession
+	sink        InputSink
+	onHostPause func(ControlAck)
 
 	// Structured per-generation metrics and bounded event trace.
 	metrics map[int64]*GenerationMetrics
@@ -221,22 +223,108 @@ func (g *InputGate) RegisterViewer(viewerID, principalID, principalKind, role st
 	}
 }
 
-// UnregisterViewer removes a disconnected viewer. If it belonged to the active
-// operator and no other connection of that operator is active, control
-// transitions to paused (never auto-resuming on reconnect) and held modifiers
-// are released.
-func (g *InputGate) UnregisterViewer(viewerID string) *ControlAck {
+// SetOnHostPause registers a callback invoked (outside the gate mutex)
+// whenever a host-initiated pause occurs (such as the active operator's last
+// viewer disconnecting), allowing the Hub to synchronize DB state.
+func (g *InputGate) SetOnHostPause(fn func(ControlAck)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.onHostPause = fn
+}
+
+// RecordCaptureLiveness updates the upstream capture liveness timestamp
+// without requiring a full pixel change, preventing false stalls on idle
+// static desktops.
+func (g *InputGate) RecordCaptureLiveness() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.captureHealthy {
+		return
+	}
+	g.lastLivenessAt = g.now().UTC()
+	g.captureStalled = false
+	if g.frameWidth > 0 && g.frameHeight > 0 {
+		g.frameReady = true
+	}
+}
+
+// UpdateViewerRoles updates the cached role for all live viewer sessions
+// belonging to principalID (used on role change/downgrade).
+func (g *InputGate) UpdateViewerRoles(principalID, newRole string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, v := range g.viewers {
+		if v.PrincipalID == principalID {
+			v.Role = newRole
+		}
+	}
+}
+
+// ConfirmViewerTargetByPrincipal confirms the active target for all observed
+// viewer connections belonging to principalID.
+func (g *InputGate) ConfirmViewerTargetByPrincipal(principalID, targetID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if targetID == "" {
+		return fmt.Errorf("target_id is required")
+	}
+	now := g.now().UTC()
+	if !g.frameReady || !g.captureHealthy || g.isCaptureCurrentlyStalledLocked(now) {
+		return fmt.Errorf("cannot confirm target while capture is unhealthy or stalled")
+	}
+	confirmed := 0
+	for _, v := range g.viewers {
+		if v.PrincipalID != principalID {
+			continue
+		}
+		if !v.ObservationAcked ||
+			v.LastDeliveredSessionGen != g.sessionGen ||
+			v.LastDeliveredControlGen != g.controlGen ||
+			v.LastDeliveredWidth != g.frameWidth ||
+			v.LastDeliveredHeight != g.frameHeight {
+			continue
+		}
+		v.TargetConfirmed = true
+		v.ConfirmedTargetID = targetID
+		confirmed++
+	}
+	if confirmed == 0 {
+		return fmt.Errorf("no observed viewer connection for principal %q on current generation (%d/%d)", principalID, g.sessionGen, g.controlGen)
+	}
+	return nil
+}
+
+// UnregisterViewer removes a disconnected viewer. If it belonged to the active
+// operator and no other connection of that operator remains active, control
+// transitions to paused (never auto-resuming on reconnect), held modifiers
+// are released, and the host-pause callback is notified.
+func (g *InputGate) UnregisterViewer(viewerID string) *ControlAck {
+	g.mu.Lock()
 	v, ok := g.viewers[viewerID]
 	if !ok {
+		g.mu.Unlock()
 		return nil
 	}
 	delete(g.viewers, viewerID)
 	if !g.controlPaused && v.PrincipalID == g.activeOperatorID {
-		ack := g.pauseLocked(g.controlGen + 1)
-		return &ack
+		otherActive := false
+		for _, rem := range g.viewers {
+			if rem.PrincipalID == g.activeOperatorID {
+				otherActive = true
+				break
+			}
+		}
+		if !otherActive {
+			ack := g.pauseLocked(g.controlGen + 1)
+			cb := g.onHostPause
+			g.mu.Unlock()
+			if cb != nil {
+				cb(ack)
+			}
+			return &ack
+		}
 	}
+	g.mu.Unlock()
 	return nil
 }
 
@@ -293,6 +381,7 @@ func (g *InputGate) UpdateFrame(fb *Framebuffer) {
 	// for healthy live uniform-gray content.
 	g.grayScreenDetected = false
 	g.lastFrameCapturedAt = capturedAt
+	g.lastLivenessAt = capturedAt
 	g.frameWidth = fb.Width
 	g.frameHeight = fb.Height
 	g.frameSeq = fb.Sequence
@@ -304,12 +393,18 @@ func (g *InputGate) UpdateFrame(fb *Framebuffer) {
 	}
 }
 
-// isCaptureCurrentlyStalledLocked checks both explicit stall state and wall-clock staleness.
+// isCaptureCurrentlyStalledLocked checks both explicit stall state and
+// upstream liveness timeout (separate from pixel-change time so static idle
+// desktops with live capture stay ready).
 func (g *InputGate) isCaptureCurrentlyStalledLocked(now time.Time) bool {
 	if g.captureStalled {
 		return true
 	}
-	if g.captureStaleTimeout > 0 && !g.lastFrameCapturedAt.IsZero() && now.Sub(g.lastFrameCapturedAt) > g.captureStaleTimeout {
+	liveness := g.lastLivenessAt
+	if liveness.IsZero() {
+		liveness = g.lastFrameCapturedAt
+	}
+	if g.captureStaleTimeout > 0 && !liveness.IsZero() && now.Sub(liveness) > g.captureStaleTimeout {
 		return true
 	}
 	return false

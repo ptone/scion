@@ -166,38 +166,49 @@ func (s *DesktopStore) ListDesktopsByProject(ctx context.Context, projectID stri
 	return out, nil
 }
 
-// UpdateDesktop persists mutable fields of d.
-func (s *DesktopStore) UpdateDesktop(ctx context.Context, d *store.Desktop) error {
-	if d == nil || d.ID == "" {
-		return fmt.Errorf("%w: desktop id is required", store.ErrInvalidInput)
+// CommitDesktopControl atomically commits active/pending operator and pause
+// state ONLY when control_generation == expectedGen and deleted_at IS NULL.
+// It never touches deleted_at or control_generation.
+func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expectedGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	b := s.client.Desktop.UpdateOneID(d.ID).
-		SetName(d.Name).
-		SetStatus(d.Status).
-		SetBrokerID(d.BrokerID).
-		SetTargetID(d.TargetID).
-		SetAllocationID(d.AllocationID).
-		SetSessionGeneration(d.SessionGeneration).
-		SetControlGeneration(d.ControlGeneration).
-		SetActiveOperatorID(d.ActiveOperatorID).
-		SetActiveOperatorKind(d.ActiveOperatorKind).
-		SetPendingOperatorID(d.PendingOperatorID).
-		SetPendingOperatorKind(d.PendingOperatorKind).
-		SetControlPaused(d.ControlPaused).
-		SetCapacityReleased(d.CapacityReleased).
+	q := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.ControlGenerationEQ(expectedGen),
+		).
+		SetActiveOperatorID(update.ActiveOperatorID).
+		SetActiveOperatorKind(update.ActiveOperatorKind).
+		SetPendingOperatorID(update.PendingOperatorID).
+		SetPendingOperatorKind(update.PendingOperatorKind).
+		SetControlPaused(update.ControlPaused).
 		SetUpdatedAt(now)
-	if d.DeletedAt != nil {
-		b = b.SetDeletedAt(d.DeletedAt.UTC().Truncate(time.Microsecond))
-	} else {
-		b = b.ClearDeletedAt()
+	if update.Status != "" {
+		q = q.SetStatus(update.Status)
 	}
-	row, err := b.Save(ctx)
+	affected, err := q.Save(ctx)
 	if err != nil {
-		return mapError(err)
+		return nil, mapError(err)
 	}
-	*d = *entDesktopToStore(row)
-	return nil
+	if affected == 0 {
+		cur, getErr := s.client.Desktop.Get(ctx, id)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if cur.DeletedAt != nil {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: desktop control generation moved before commit (expected %d, current %d)",
+			store.ErrVersionConflict, expectedGen, cur.ControlGeneration)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
 }
 
 // AdvanceDesktopControl performs an atomic conditional compare-and-swap on
@@ -248,24 +259,56 @@ func (s *DesktopStore) AdvanceDesktopControl(ctx context.Context, id string, exp
 	return entDesktopToStore(row), nil
 }
 
-// MarkDesktopDeletingAndClaimCapacityRelease atomically soft-deletes the
-// desktop and claims the one-time capacity_released flag. Exactly one
-// concurrent or repeated caller gets claimedRelease=true.
-func (s *DesktopStore) MarkDesktopDeletingAndClaimCapacityRelease(ctx context.Context, id string, deletedAt time.Time) (*store.Desktop, bool, error) {
+// MarkDesktopDeleting atomically transitions a desktop into deleting state
+// (setting deleted_at when unset, clearing operators, pausing control) without
+// prematurely setting capacity_released=true so broker teardown can be retried
+// if the broker was temporarily unreachable.
+func (s *DesktopStore) MarkDesktopDeleting(ctx context.Context, id string, deletedAt time.Time) (*store.Desktop, error) {
 	if id == "" {
-		return nil, false, store.ErrNotFound
+		return nil, store.ErrNotFound
 	}
 	now := deletedAt.UTC().Truncate(time.Microsecond)
 	if now.IsZero() {
 		now = time.Now().UTC().Truncate(time.Microsecond)
 	}
+	// First transition from active (deleted_at IS NULL) to deleting.
+	_, err := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+		).
+		SetStatus(store.DesktopStatusDeleting).
+		SetDeletedAt(now).
+		SetControlPaused(true).
+		SetActiveOperatorID("").
+		SetActiveOperatorKind("").
+		SetPendingOperatorID("").
+		SetPendingOperatorKind("").
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// MarkDesktopCapacityReleased atomically marks status=deleted and
+// capacity_released=true after broker teardown is confirmed.
+func (s *DesktopStore) MarkDesktopCapacityReleased(ctx context.Context, id string) (*store.Desktop, bool, error) {
+	if id == "" {
+		return nil, false, store.ErrNotFound
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	affected, err := s.client.Desktop.Update().
 		Where(
 			desktop.IDEQ(id),
 			desktop.CapacityReleasedEQ(false),
 		).
 		SetStatus(store.DesktopStatusDeleted).
-		SetDeletedAt(now).
 		SetControlPaused(true).
 		SetActiveOperatorID("").
 		SetActiveOperatorKind("").

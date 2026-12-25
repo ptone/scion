@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // LocalBrokerAdapter routes Hub desktop operations to in-process
@@ -29,7 +30,8 @@ import (
 type LocalBrokerAdapter struct {
 	mu          sync.RWMutex
 	brokers     map[string]*desktop.BrokerDesktopManager
-	unreachable map[string]bool // optional fault-injection for host-unreachable tests
+	unreachable map[string]bool
+	onHostPause func(desktopID string, ack desktop.ControlAck)
 }
 
 // NewLocalBrokerAdapter creates an empty LocalBrokerAdapter.
@@ -47,8 +49,44 @@ func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.Broker
 	a.brokers[brokerID] = mgr
 }
 
+// EnsureBroker ensures an in-process BrokerDesktopManager exists for an
+// eligible store broker if one was not explicitly registered (enabling real
+// Combo Hub routes out of the box).
+func (a *LocalBrokerAdapter) EnsureBroker(broker *store.RuntimeBroker) {
+	if broker == nil || broker.ID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.brokers[broker.ID]; exists {
+		return
+	}
+	targetID := broker.ID
+	if broker.RuntimeTarget != nil && broker.RuntimeTarget.Type != "" {
+		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
+	}
+	a.brokers[broker.ID] = desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           targetID,
+		SupportedWorkloads: broker.Capabilities.EffectiveSupportedWorkloads(),
+		EnabledWorkloads:   broker.Capabilities.EffectiveEnabledWorkloads(),
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42)), nil
+		},
+	})
+}
+
+// SetOnHostPause registers a callback invoked whenever a desktop's host input
+// gate initiates a pause (for example when the active operator's last viewer
+// disconnects).
+func (a *LocalBrokerAdapter) SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onHostPause = fn
+}
+
 // SetBrokerUnreachable simulates a partitioned/unreachable host for testing
-// fail-closed control handoff behavior.
+// fail-closed control handoff and recoverable teardown behavior.
 func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -82,6 +120,14 @@ func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, target
 	if err != nil {
 		return "", err
 	}
+	alloc.Mux.Gate().SetOnHostPause(func(ack desktop.ControlAck) {
+		a.mu.RLock()
+		cb := a.onHostPause
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, ack)
+		}
+	})
 	return alloc.AllocationID, nil
 }
 
@@ -120,6 +166,50 @@ func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desk
 	return alloc.Mux.Gate().ActivateOperator(controlGen, principalID, principalKind)
 }
 
+// ConfirmTarget records explicit operator/agent target confirmation on the host
+// input gate after fresh frame observation.
+func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, desktopID, principalID, targetID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.Gate().ConfirmViewerTargetByPrincipal(principalID, targetID)
+}
+
+// RequireFreshObservation invalidates viewer observation and target confirmation
+// on the host input gate.
+func (a *LocalBrokerAdapter) RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	alloc.Mux.Gate().RequireFreshObservation()
+	return nil
+}
+
+// UpdatePrincipalRole updates the cached role of live viewer connections for
+// principalID.
+func (a *LocalBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	alloc.Mux.Gate().UpdateViewerRoles(principalID, newRole)
+	return nil
+}
+
 // DisconnectPrincipal immediately closes all live viewer streams for principalID.
 func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
 	mgr, err := a.lookup(brokerID)
@@ -147,9 +237,17 @@ func (a *LocalBrokerAdapter) StreamStatus(ctx context.Context, brokerID, desktop
 	return alloc.Mux.Status(), true
 }
 
-// ServeStream proxies an authenticated WebSocket viewer connection directly to
-// the broker's single-capture SessionMultiplexer.
-func (a *LocalBrokerAdapter) ServeStream(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity) error {
+// ServeStreamAuthorized proxies an authenticated WebSocket viewer connection
+// directly to the broker's single-capture SessionMultiplexer with origin
+// validation and an atomic pre-registration participant recheck.
+func (a *LocalBrokerAdapter) ServeStreamAuthorized(
+	w http.ResponseWriter,
+	r *http.Request,
+	brokerID, desktopID string,
+	ident desktop.ViewerIdentity,
+	checkOrigin func(*http.Request) bool,
+	recheck func() (string, bool),
+) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		http.Error(w, "desktop host unavailable", http.StatusServiceUnavailable)
@@ -160,5 +258,8 @@ func (a *LocalBrokerAdapter) ServeStream(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "desktop session not found", http.StatusNotFound)
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.ServeViewerWS(w, r, ident)
+	if checkOrigin != nil {
+		alloc.Mux.SetCheckOrigin(checkOrigin)
+	}
+	return alloc.Mux.ServeViewerWSAuthorized(w, r, ident, recheck)
 }

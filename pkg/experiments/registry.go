@@ -248,13 +248,12 @@ const ViewAsMember = "hub.view_as_member"
 // enforcement (telemetry.enforced in opsettings; ptone/scion#9370). While off,
 // setting telemetry.enforced=true is refused and telemetry dispatch and
 // project settings behave identically to when enforcement is not configured.
+const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 
 // Desktops gates Project Desktops (ptone/scion#12795): project-scoped Linux
 // desktops with authenticated Hub viewer streams, flat Runtime Broker workload
-// opt-in, and server-side exclusive operator handoff. Default off; may also be
-// opted in per project for isolated rollout.
+// opt-in, and server-side exclusive operator handoff. Default off.
 const Desktops = "hub.desktops"
-const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 
 // ProjectSSHKey gates project-scoped SSH git keys: the project SSH key and
 // known_hosts management API endpoints (/api/v1/projects/{id}/git/ssh-key,

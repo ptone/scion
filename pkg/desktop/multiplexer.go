@@ -23,12 +23,34 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+// Default viewer connection limits.
+const (
+	DefaultMaxViewers  = 16
+	DefaultWSReadLimit = 64 * 1024 // 64 KiB
+)
+
+// defaultCheckOrigin enforces same-origin host matching when an Origin header
+// is present, rejecting cross-origin browser WebSocket upgrades.
+func defaultCheckOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
 
 // CaptureSource abstracts the single upstream desktop capture & input
 // connection (either a real TCP RFB/WayVNC endpoint via RFBCaptureSource or an
@@ -70,12 +92,21 @@ func (v *viewerConn) enqueue(payload []byte) {
 		return
 	default:
 	}
+	// Coalesce to the single latest frame: drop any unread older frame before
+	// inserting payload so memory is O(1) per viewer and viewers see fresh state.
 	select {
 	case v.sendCh <- payload:
+		return
 	default:
-		// Slow viewer: drop intermediate frame rather than stalling other
-		// viewers or the single upstream capture loop.
-		v.sendBlocked.Store(true)
+		select {
+		case <-v.sendCh:
+			v.sendBlocked.Store(true)
+		default:
+		}
+		select {
+		case v.sendCh <- payload:
+		default:
+		}
 	}
 }
 
@@ -99,6 +130,8 @@ type SessionMultiplexer struct {
 	source       CaptureSource
 	gate         *InputGate
 	viewers      map[string]*viewerConn
+	maxViewers   int
+	wsReadLimit  int64
 	latestFrame  *Framebuffer
 	closed       bool
 	cancelSource context.CancelFunc
@@ -118,15 +151,40 @@ func NewSessionMultiplexer(desktopID, desktopName string, sessionGen, controlGen
 		source:      source,
 		gate:        gate,
 		viewers:     make(map[string]*viewerConn),
+		maxViewers:  DefaultMaxViewers,
+		wsReadLimit: DefaultWSReadLimit,
 		upgrader: websocket.Upgrader{
 			Subprotocols: []string{"binary"},
-			CheckOrigin:  func(r *http.Request) bool { return true },
+			CheckOrigin:  defaultCheckOrigin,
 		},
+	}
+	if rfbSrc, ok := source.(*RFBCaptureSource); ok {
+		rfbSrc.SetLivenessCallbacks(gate.RecordCaptureLiveness, gate.MarkCaptureStalled)
 	}
 	if initial := source.LatestFrame(); initial != nil {
 		m.onUpstreamFrame(initial)
 	}
 	return m
+}
+
+// SetCheckOrigin overrides the WebSocket Origin validator (e.g. with the Hub's
+// origin checker).
+func (m *SessionMultiplexer) SetCheckOrigin(fn func(*http.Request) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fn != nil {
+		m.upgrader.CheckOrigin = fn
+	}
+}
+
+// SetMaxViewers configures the maximum concurrent viewers allowed on this
+// desktop session.
+func (m *SessionMultiplexer) SetMaxViewers(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n > 0 {
+		m.maxViewers = n
+	}
 }
 
 // Start launches the single upstream capture loop in a background goroutine.
@@ -245,19 +303,34 @@ func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
 // streams frames from the single capture source, and enforces server-side
 // input gating on every client-to-server message.
 func (m *SessionMultiplexer) ServeViewerWS(w http.ResponseWriter, r *http.Request, ident ViewerIdentity) error {
+	return m.ServeViewerWSAuthorized(w, r, ident, nil)
+}
+
+// ServeViewerWSAuthorized is ServeViewerWS with an optional recheck callback
+// invoked under the multiplexer lock immediately before registering the viewer
+// (fencing concurrent participant revocation against in-flight upgrades).
+func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *http.Request, ident ViewerIdentity, recheck func() (string, bool)) error {
 	m.mu.RLock()
 	closed := m.closed
 	latest := m.latestFrame
+	atCap := len(m.viewers) >= m.maxViewers
+	upgrader := m.upgrader
+	readLimit := m.wsReadLimit
 	m.mu.RUnlock()
 	if closed {
 		http.Error(w, "desktop session closed", http.StatusGone)
 		return errors.New("desktop session closed")
 	}
+	if atCap {
+		http.Error(w, "desktop viewer limit reached", http.StatusTooManyRequests)
+		return errors.New("desktop viewer limit reached")
+	}
 
-	ws, err := m.upgrader.Upgrade(w, r, nil)
+	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return err
 	}
+	ws.SetReadLimit(readLimit)
 
 	viewerID := ident.ViewerID
 	if viewerID == "" {
@@ -269,7 +342,7 @@ func (m *SessionMultiplexer) ServeViewerWS(w http.ResponseWriter, r *http.Reques
 		id:       viewerID,
 		identity: ident,
 		conn:     ws,
-		sendCh:   make(chan []byte, 32),
+		sendCh:   make(chan []byte, 1),
 		closedCh: make(chan struct{}),
 	}
 
@@ -285,10 +358,22 @@ func (m *SessionMultiplexer) ServeViewerWS(w http.ResponseWriter, r *http.Reques
 	}
 
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || len(m.viewers) >= m.maxViewers {
 		m.mu.Unlock()
 		vc.close()
-		return errors.New("desktop session closed")
+		return errors.New("desktop session unavailable")
+	}
+	if recheck != nil {
+		role, stillAllowed := recheck()
+		if !stillAllowed {
+			m.mu.Unlock()
+			vc.close()
+			return errors.New("participant access revoked during stream handshake")
+		}
+		if role != "" {
+			ident.Role = role
+			vc.identity.Role = role
+		}
 	}
 	m.viewers[viewerID] = vc
 	latest = m.latestFrame
@@ -563,10 +648,16 @@ func MakeHealthyUniformGrayTestFrame(width, height uint16, sessionGen int64) *Fr
 
 // RFBCaptureSource connects ONCE over TCP to a real upstream RFB 3.8 server
 // (e.g. WayVNC / TigerVNC on an isolated Linux desktop), negotiates Raw 32-bpp
-// framebuffer updates, and forwards accepted input events.
+// framebuffer updates, probes idle server liveness with a 1x1 non-incremental
+// keepalive request, and forwards accepted input events.
 type RFBCaptureSource struct {
 	addr       string
 	sessionGen int64
+
+	livenessInterval time.Duration
+	livenessTimeout  time.Duration
+	onLiveness       func()
+	onStalled        func()
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -581,7 +672,32 @@ func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
 	if sessionGen <= 0 {
 		sessionGen = 1
 	}
-	return &RFBCaptureSource{addr: addr, sessionGen: sessionGen}
+	return &RFBCaptureSource{
+		addr:             addr,
+		sessionGen:       sessionGen,
+		livenessInterval: 2 * time.Second,
+		livenessTimeout:  5 * time.Second,
+	}
+}
+
+// SetLivenessTiming overrides the idle liveness probe interval and timeout.
+func (r *RFBCaptureSource) SetLivenessTiming(interval, timeout time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if interval > 0 {
+		r.livenessInterval = interval
+	}
+	if timeout > 0 {
+		r.livenessTimeout = timeout
+	}
+}
+
+// SetLivenessCallbacks wires callbacks for idle RFB liveness and stall events.
+func (r *RFBCaptureSource) SetLivenessCallbacks(onLiveness, onStalled func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onLiveness = onLiveness
+	r.onStalled = onStalled
 }
 
 // Start connects to the upstream RFB server and streams framebuffer updates
@@ -678,10 +794,50 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		return err
 	}
 
+	probePending := false
 	for {
+		r.mu.Lock()
+		interval := r.livenessInterval
+		timeout := r.livenessTimeout
+		onLiveness := r.onLiveness
+		onStalled := r.onStalled
+		r.mu.Unlock()
+
+		waitDur := interval
+		if probePending {
+			waitDur = timeout
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(waitDur))
 		msgType, err := br.ReadByte()
 		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				if probePending {
+					// Upstream RFB server stopped answering liveness probes:
+					// mark stalled so input is blocked even with a cached image.
+					if onStalled != nil {
+						onStalled()
+					}
+					continue
+				}
+				// Idle desktop: send a 1x1 non-incremental update request as a
+				// standards-compliant RFC 6143 liveness probe.
+				probe := EncodeRFBFramebufferUpdateRequest(false, 0, 0, 1, 1)
+				r.writeMu.Lock()
+				_, wErr := conn.Write(probe)
+				r.writeMu.Unlock()
+				if wErr != nil {
+					return wErr
+				}
+				probePending = true
+				continue
+			}
 			return err
+		}
+		probePending = false
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		if onLiveness != nil {
+			onLiveness()
 		}
 		if msgType != RFBMsgFramebufferUpdate {
 			// Skip ServerCutText / SetColourMapEntries / Bell if encountered.

@@ -552,3 +552,247 @@ func TestComponent_BrokerDesktopManager_EligibilityCapacityAndIdempotentDelete(t
 	assert.Equal(t, 0, used)
 	assert.Equal(t, 1, releases)
 }
+
+func TestComponent_WebSocketOriginCheckAndReadLimit(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x22)
+	src := NewSyntheticCaptureSource(live)
+	mux := NewSessionMultiplexer("desk-ws-sec", "WS Security", 1, 1, src)
+	mux.Start(context.Background())
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			PrincipalID:   "user-1",
+			PrincipalKind: "human",
+			Role:          "owner",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// 1. Foreign Origin header MUST be rejected with 403 Forbidden.
+	foreignHdr := http.Header{"Origin": []string{"https://evil.example"}}
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL, foreignHdr)
+	assert.Error(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// 2. Same-origin succeeds, and sending an oversize WS frame (>64 KiB)
+	// closes the connection.
+	sameOriginHdr := http.Header{"Origin": []string{srv.URL}}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, sameOriginHdr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	// Complete RFB handshake.
+	_, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte(RFBProtocolVersion38)))
+	_, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{RFBSecurityNone}))
+	_, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
+	_, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	_, _, err = ws.ReadMessage() // initial frame
+	require.NoError(t, err)
+
+	// Send oversize binary frame exceeding DefaultWSReadLimit (64 KiB).
+	oversize := make([]byte, DefaultWSReadLimit+1024)
+	_ = ws.WriteMessage(websocket.BinaryMessage, oversize)
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, readErr := ws.ReadMessage()
+	assert.Error(t, readErr, "oversize WS frame must close connection")
+
+	// 3. Oversize ClientCutText rejected by parser.
+	oversizeCut := EncodeRFBClientCutText(strings.Repeat("a", int(MaxClientCutTextBytes)+1))
+	_, _, parseErr := ParseRFBClientInput(oversizeCut, 1)
+	assert.Error(t, parseErr)
+}
+
+func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
+	t.Run("idle-alive-server-accepts-input-past-stale-timeout", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		frame := MakeLiveTestFrame(16, 16, 1, 0x33)
+		probeFrame := &Framebuffer{
+			Width: 1, Height: 1, SessionGeneration: 1,
+			Pixels: []byte{0x33, 0xEE, 0x11, 0xFF},
+		}
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			br := bufio.NewReader(conn)
+			_, _ = conn.Write([]byte(RFBProtocolVersion38))
+			ver := make([]byte, 12)
+			_, _ = br.Read(ver)
+			_, _ = conn.Write([]byte{1, RFBSecurityNone})
+			_, _ = br.ReadByte()
+			_, _ = conn.Write([]byte{0, 0, 0, 0})
+			_, _ = br.ReadByte()
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "Idle Live RFB"))
+			for {
+				msgType, err := br.ReadByte()
+				if err != nil {
+					return
+				}
+				switch msgType {
+				case RFBMsgSetEncodings:
+					var hdr [3]byte
+					_, _ = br.Read(hdr[:])
+					n := int(binary.BigEndian.Uint16(hdr[1:3]))
+					_, _ = br.Read(make([]byte, n*4))
+				case RFBMsgFramebufferUpdateRequest:
+					var req [9]byte
+					_, _ = br.Read(req[:])
+					if req[0] == 0 {
+						rw := binary.BigEndian.Uint16(req[5:7])
+						if rw == 1 {
+							_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(probeFrame))
+						} else {
+							_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(frame))
+						}
+					}
+				case RFBMsgKeyEvent:
+					_, _ = br.Read(make([]byte, 7))
+				}
+			}
+		}()
+
+		src := NewRFBCaptureSource(ln.Addr().String(), 1)
+		src.SetLivenessTiming(50*time.Millisecond, 200*time.Millisecond)
+		mux := NewSessionMultiplexer("desk-idle-live", "Idle Live", 1, 1, src)
+		mux.Gate().SetCaptureStaleTimeout(150 * time.Millisecond)
+		mux.Start(context.Background())
+		t.Cleanup(func() { _ = mux.Close() })
+
+		require.Eventually(t, func() bool {
+			return mux.Status().FrameReady
+		}, 2*time.Second, 15*time.Millisecond)
+
+		gate := mux.Gate()
+		gate.RegisterViewer("v1", "op-1", "human", "owner")
+		require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
+		gate.RecordFrameDeliveredToViewer("v1", src.LatestFrame())
+		require.NoError(t, gate.AckViewerObservation("v1"))
+
+		// Wait LONGER than captureStaleTimeout (150ms) with zero pixel changes;
+		// live 1x1 RFB liveness probes must keep capture ready and accept input!
+		time.Sleep(300 * time.Millisecond)
+		st := mux.Status()
+		assert.True(t, st.FrameReady, "idle live RFB server must stay ready past stale timeout")
+		assert.False(t, st.CaptureStalled)
+		ok, reason := gate.SubmitInput("v1", InputEvent{Kind: InputKindKey, Keysym: 'a', KeyDown: true, ControlGeneration: 1})
+		assert.True(t, ok, "input on idle live RFB desktop must be accepted (reason=%s)", reason)
+	})
+
+	t.Run("stalled-unresponsive-server-blocks-input", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		frame := MakeLiveTestFrame(16, 16, 1, 0x44)
+		stopCh := make(chan struct{})
+		t.Cleanup(func() { close(stopCh) })
+
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			br := bufio.NewReader(conn)
+			_, _ = conn.Write([]byte(RFBProtocolVersion38))
+			ver := make([]byte, 12)
+			_, _ = br.Read(ver)
+			_, _ = conn.Write([]byte{1, RFBSecurityNone})
+			_, _ = br.ReadByte()
+			_, _ = conn.Write([]byte{0, 0, 0, 0})
+			_, _ = br.ReadByte()
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "Stalled RFB"))
+
+			// Send one initial colorful frame, then freeze (stop answering probes).
+			for {
+				msgType, err := br.ReadByte()
+				if err != nil {
+					return
+				}
+				switch msgType {
+				case RFBMsgSetEncodings:
+					var hdr [3]byte
+					_, _ = br.Read(hdr[:])
+					n := int(binary.BigEndian.Uint16(hdr[1:3]))
+					_, _ = br.Read(make([]byte, n*4))
+				case RFBMsgFramebufferUpdateRequest:
+					var req [9]byte
+					_, _ = br.Read(req[:])
+					_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(frame))
+					<-stopCh
+					return
+				}
+			}
+		}()
+
+		src := NewRFBCaptureSource(ln.Addr().String(), 1)
+		src.SetLivenessTiming(40*time.Millisecond, 80*time.Millisecond)
+		mux := NewSessionMultiplexer("desk-stalled", "Stalled", 1, 1, src)
+		mux.Gate().SetCaptureStaleTimeout(120 * time.Millisecond)
+		mux.Start(context.Background())
+		t.Cleanup(func() { _ = mux.Close() })
+
+		require.Eventually(t, func() bool {
+			return mux.Status().FrameReady
+		}, 2*time.Second, 15*time.Millisecond)
+
+		gate := mux.Gate()
+		gate.RegisterViewer("v1", "op-1", "human", "owner")
+		require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
+		gate.RecordFrameDeliveredToViewer("v1", src.LatestFrame())
+		require.NoError(t, gate.AckViewerObservation("v1"))
+
+		// Wait for unresponsive server to fail liveness probe and mark stalled.
+		require.Eventually(t, func() bool {
+			st := mux.Status()
+			return !st.FrameReady && st.CaptureStalled
+		}, 2*time.Second, 20*time.Millisecond)
+
+		ok, reason := gate.SubmitInput("v1", InputEvent{Kind: InputKindKey, Keysym: 'b', KeyDown: true, ControlGeneration: 1})
+		assert.False(t, ok)
+		assert.Equal(t, RejectCaptureStalled, reason)
+	})
+}
+
+func TestSimulation_MultiTabOperatorDisconnect(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x55)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.UpdateFrame(live)
+
+	var hostPauses int
+	gate.SetOnHostPause(func(ack ControlAck) {
+		hostPauses++
+	})
+
+	gate.RegisterViewer("tab-1", "op-1", "human", "owner")
+	gate.RegisterViewer("tab-2", "op-1", "human", "owner")
+	require.NoError(t, gate.ActivateOperator(1, "op-1", "human"))
+
+	// Closing second tab MUST NOT pause active operator while tab-1 remains connected.
+	ack := gate.UnregisterViewer("tab-2")
+	assert.Nil(t, ack)
+	assert.False(t, gate.Status().ControlPaused)
+	assert.Equal(t, 0, hostPauses)
+
+	// Closing the last tab MUST pause control and invoke host-pause callback.
+	ack = gate.UnregisterViewer("tab-1")
+	require.NotNil(t, ack)
+	assert.True(t, gate.Status().ControlPaused)
+	assert.Equal(t, 1, hostPauses)
+}

@@ -27,8 +27,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// ProjectExperimentOptInLabel is the project label that opts a single project
-// into Project Desktops even while hub.desktops is globally off.
+// ProjectExperimentOptInLabel is the project label that marks a project as
+// eligible for Project Desktops when hub.desktops is enabled Hub-wide.
 const ProjectExperimentOptInLabel = "scion.dev/desktops"
 
 // Caller represents the authenticated human or agent principal invoking a
@@ -42,13 +42,18 @@ type Caller struct {
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
 // acknowledgment, and authenticated viewer stream transport.
 type BrokerAdapter interface {
+	EnsureBroker(broker *store.RuntimeBroker)
 	CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID string, newControlGen int64) (desktop.ControlAck, error)
 	ActivateControl(ctx context.Context, brokerID, desktopID string, controlGen int64, principalID, principalKind string) error
+	ConfirmTarget(ctx context.Context, brokerID, desktopID, principalID, targetID string) error
+	RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error
+	UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error
 	DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error
 	StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool)
-	ServeStream(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity) error
+	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
+	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))
 }
 
 // Deps supplies the Hub server capabilities required by pkg/hub/desktops
@@ -59,5 +64,6 @@ type Deps interface {
 	GlobalDesktopsExperimentEnabled() bool
 	CallerIdentity(ctx context.Context) (Caller, bool)
 	AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

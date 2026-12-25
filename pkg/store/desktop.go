@@ -111,7 +111,6 @@ type DesktopStore interface {
 	CreateDesktop(ctx context.Context, d *Desktop) error
 	GetDesktop(ctx context.Context, id string) (*Desktop, error)
 	ListDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)
-	UpdateDesktop(ctx context.Context, d *Desktop) error
 
 	// AdvanceDesktopControl atomically checks that the desktop is not deleted
 	// and has control_generation == expectedGen, increments control_generation
@@ -119,11 +118,22 @@ type DesktopStore interface {
 	// moved concurrently, or ErrNotFound if missing/deleted.
 	AdvanceDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
 
-	// MarkDesktopDeletingAndClaimCapacityRelease atomically transitions a
-	// desktop to deleted (setting deleted_at, clearing operators, pausing
-	// control) and claims the one-time capacity release token. Exactly one
-	// concurrent or repeated caller receives claimedRelease=true.
-	MarkDesktopDeletingAndClaimCapacityRelease(ctx context.Context, id string, deletedAt time.Time) (desktop *Desktop, claimedRelease bool, err error)
+	// CommitDesktopControl atomically commits control fields ONLY when
+	// control_generation == expectedGen and deleted_at IS NULL, without
+	// modifying deleted_at or control_generation. Returns ErrVersionConflict
+	// if another transition won concurrently, or ErrNotFound if deleted.
+	CommitDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
+
+	// MarkDesktopDeleting atomically transitions a desktop into deleting state
+	// (setting deleted_at if unset, clearing active/pending operators, and
+	// pausing control) while leaving capacity_released unchanged so broker
+	// teardown can be retried until confirmed.
+	MarkDesktopDeleting(ctx context.Context, id string, deletedAt time.Time) (*Desktop, error)
+
+	// MarkDesktopCapacityReleased atomically marks status=deleted and
+	// capacity_released=true once broker teardown has succeeded. Returns
+	// newlyReleased=true for the single transition from false to true.
+	MarkDesktopCapacityReleased(ctx context.Context, id string) (desktop *Desktop, newlyReleased bool, err error)
 
 	UpsertDesktopParticipant(ctx context.Context, p *DesktopParticipant) error
 	GetDesktopParticipant(ctx context.Context, desktopID, principalID string) (*DesktopParticipant, error)

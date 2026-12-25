@@ -4269,19 +4269,20 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 
 	srv := &Server{
-		config:        cfg,
-		store:         s,
-		mux:           http.NewServeMux(),
-		startTime:     time.Now(),
-		events:        noopEventPublisher{},
-		maintenance:   NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
-		hubID:         cfg.HubID,
-		instanceID:    newInstanceID(),
-		workstation:   cfg.Workstation,
-		ctx:           srvCtx,
-		ctxCancel:     srvCancel,
-		portTunnels:   NewPortTunnelManager(),
-		avatarService: avatars.NewService(s, nil),
+		config:               cfg,
+		store:                s,
+		mux:                  http.NewServeMux(),
+		startTime:            time.Now(),
+		events:               noopEventPublisher{},
+		maintenance:          NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
+		hubID:                cfg.HubID,
+		instanceID:           newInstanceID(),
+		workstation:          cfg.Workstation,
+		ctx:                  srvCtx,
+		ctxCancel:            srvCancel,
+		portTunnels:          NewPortTunnelManager(),
+		avatarService:        avatars.NewService(s, nil),
+		desktopBrokerAdapter: desktops.NewLocalBrokerAdapter(),
 
 		// Subsystem loggers
 		agentLifecycleLog: logging.Subsystem("hub.agent-lifecycle"),

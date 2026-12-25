@@ -104,6 +104,7 @@ testsupport internal/hubtestutil
 testsupport trigger/source/sourcetest
 
 testonly    attache2e
+testonly    desktopse2e
 testonly    proxye2e
 testonly    tzcontract
 testonly    uploadha

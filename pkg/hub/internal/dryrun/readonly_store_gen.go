@@ -346,6 +346,10 @@ func (r *ReadOnlyStore) CloseUsageGroupChargingEpisodeIfInactive(_ context.Conte
 	return nil, false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CommitDesktopControl(_ context.Context, _ string, _ int64, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CommitProjectWorkspaceMigration(_ context.Context, _ store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
 	return nil, nil, ErrReadOnly
 }
@@ -4662,8 +4666,12 @@ func (r *ReadOnlyStore) MarkDelegateReplyPresented(_ context.Context, _ string, 
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) MarkDesktopDeletingAndClaimCapacityRelease(_ context.Context, _ string, _ time.Time) (*store.Desktop, bool, error) {
+func (r *ReadOnlyStore) MarkDesktopCapacityReleased(_ context.Context, _ string) (*store.Desktop, bool, error) {
 	return nil, false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) MarkDesktopDeleting(_ context.Context, _ string, _ time.Time) (*store.Desktop, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) MarkHubInstanceStopped(_ context.Context, _ string) error {
@@ -5789,10 +5797,6 @@ func (r *ReadOnlyStore) UpdateDelegationAdoption(_ context.Context, _ *store.Del
 }
 
 func (r *ReadOnlyStore) UpdateDeliveryState(_ context.Context, _ string, _ string, _ *string) error {
-	return ErrReadOnly
-}
-
-func (r *ReadOnlyStore) UpdateDesktop(_ context.Context, _ *store.Desktop) error {
 	return ErrReadOnly
 }
 

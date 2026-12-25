@@ -303,6 +303,10 @@ func (d desktopDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Reque
 	return d.s.authorize(w, r, projectResource(project), action)
 }
 
+func (d desktopDeps) CheckOrigin(r *http.Request) bool {
+	return checkVoiceOrigin(r)
+}
+
 func (d desktopDeps) BrokerAdapter() desktops.BrokerAdapter {
 	return d.s.desktopBrokerAdapter
 }
