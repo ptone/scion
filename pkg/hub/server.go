@@ -66,6 +66,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -3917,6 +3918,10 @@ type Server struct {
 	// setExperimentRegistry(), never directly while handlers may be reading.
 	experimentsMu sync.RWMutex
 	experiments   *experiments.Registry
+
+	// desktopBrokerAdapter bridges Hub desktop routes to flat Runtime Broker
+	// desktop providers (ptone/scion#12795).
+	desktopBrokerAdapter desktops.BrokerAdapter
 
 	// reincarnationRequesterResolveTimeout bounds
 	// buildReincarnationRequesterContext's store calls (design Amendment
@@ -9722,6 +9727,9 @@ func (s *Server) registerRoutes() {
 	// Project-nested routes: /api/v1/projects/{projectId}/agents, /api/v1/projects/{projectId}/env, etc.
 	// This handler must come before the generic project-by-id handler
 	s.mux.HandleFunc("/api/v1/projects/", s.guarded("/api/v1/projects/", s.handleProjectRoutes))
+
+	// Project Desktops routes (experiment-gated via hub.desktops or project opt-in; ptone/scion#12795).
+	s.mux.HandleFunc("/api/v1/desktops/", s.guarded("/api/v1/desktops/", desktopsArea(s).HandleDesktopByID))
 
 	s.mux.HandleFunc("/api/v1/runtime-brokers", s.guarded("/api/v1/runtime-brokers", s.handleRuntimeBrokers))
 	s.mux.HandleFunc("/api/v1/runtime-brokers/", s.guarded("/api/v1/runtime-brokers/", s.handleRuntimeBrokerRoutes))

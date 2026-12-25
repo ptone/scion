@@ -1,0 +1,419 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package desktops
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+)
+
+type callerCtxKey struct{}
+
+type testDeps struct {
+	st            store.Store
+	globalEnabled bool
+	adapter       *LocalBrokerAdapter
+}
+
+func (d *testDeps) Store() store.Store                    { return d.st }
+func (d *testDeps) Now() time.Time                        { return time.Now().UTC() }
+func (d *testDeps) GlobalDesktopsExperimentEnabled() bool { return d.globalEnabled }
+func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerCtxKey{}).(Caller)
+	return c, ok
+}
+func (d *testDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
+	return true
+}
+func (d *testDeps) BrokerAdapter() BrokerAdapter { return d.adapter }
+
+type testEnv struct {
+	st      store.Store
+	deps    *testDeps
+	handler *Handlers
+	adapter *LocalBrokerAdapter
+	srv     *httptest.Server
+}
+
+func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
+	t.Helper()
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	adapter := NewLocalBrokerAdapter()
+	deps := &testDeps{
+		st:            st,
+		globalEnabled: globalEnabled,
+		adapter:       adapter,
+	}
+	h := NewHandlers(deps)
+
+	mux := http.NewServeMux()
+	withHeaderCaller := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			pid := r.Header.Get("X-Test-Principal-ID")
+			pkind := r.Header.Get("X-Test-Principal-Kind")
+			if pid != "" {
+				if pkind == "" {
+					pkind = store.DesktopPrincipalHuman
+				}
+				ctx := context.WithValue(r.Context(), callerCtxKey{}, Caller{
+					PrincipalID:   pid,
+					PrincipalKind: pkind,
+				})
+				r = r.WithContext(ctx)
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("/api/v1/projects/", withHeaderCaller(func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/projects/")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) == 2 && parts[1] == "desktops" {
+			h.HandleProjectDesktops(w, r, parts[0])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	mux.HandleFunc("/api/v1/desktops/", withHeaderCaller(h.HandleDesktopByID))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	return &testEnv{
+		st:      st,
+		deps:    deps,
+		handler: h,
+		adapter: adapter,
+		srv:     srv,
+	}
+}
+
+func (e *testEnv) seedProject(t *testing.T, slug string, labels map[string]string) *store.Project {
+	t.Helper()
+	p := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   slug,
+		Slug:   slug,
+		Labels: labels,
+	}
+	require.NoError(t, e.st.CreateProject(context.Background(), p))
+	return p
+}
+
+func (e *testEnv) seedBroker(t *testing.T, projectID, name string, supported, enabled []string, maxDesktops int) (*store.RuntimeBroker, *desktop.BrokerDesktopManager) {
+	t.Helper()
+	b := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   name,
+		Slug:   name + "-" + uuid.NewString()[:8],
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: supported,
+			EnabledWorkloads:   enabled,
+		},
+	}
+	require.NoError(t, e.st.CreateRuntimeBroker(context.Background(), b))
+	require.NoError(t, e.st.AddProjectProvider(context.Background(), &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   b.ID,
+		BrokerName: b.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           b.ID,
+		TargetID:           "linux:" + b.ID,
+		SupportedWorkloads: supported,
+		EnabledWorkloads:   enabled,
+		MaxDesktops:        maxDesktops,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	})
+	e.adapter.RegisterBroker(b.ID, mgr)
+	return b, mgr
+}
+
+func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind string, body any) *http.Response {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req, err := http.NewRequest(method, e.srv.URL+path, &buf)
+	require.NoError(t, err)
+	if principalID != "" {
+		req.Header.Set("X-Test-Principal-ID", principalID)
+	}
+	if principalKind != "" {
+		req.Header.Set("X-Test-Principal-Kind", principalKind)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	return resp
+}
+
+func dialAuthenticatedStream(t *testing.T, srvURL, desktopID, principalID, principalKind string) (*websocket.Conn, []byte) {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
+	hdr := http.Header{}
+	hdr.Set("X-Test-Principal-ID", principalID)
+	hdr.Set("X-Test-Principal-Kind", principalKind)
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err, "ws dial failed (resp=%v)", resp)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	// Complete RFB 3.8 handshake.
+	_, ver, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, desktop.RFBProtocolVersion38, string(ver))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte(desktop.RFBProtocolVersion38)))
+	_, _, err = ws.ReadMessage() // security types
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{desktop.RFBSecurityNone}))
+	_, secRes, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), binary.BigEndian.Uint32(secRes))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
+	_, _, err = ws.ReadMessage() // ServerInit
+	require.NoError(t, err)
+
+	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, frame, err := ws.ReadMessage()
+	require.NoError(t, err)
+	_ = ws.SetReadDeadline(time.Time{})
+	return ws, frame
+}
+
+func TestComponent_ExperimentGating_AndSeparateProjectEligibility(t *testing.T) {
+	// 1. Hub-wide hub.desktops OFF: even an opted-in project fails closed (404).
+	envOff := newComponentEnv(t, false)
+	optedInOff := envOff.seedProject(t, "opted-in-while-hub-off", map[string]string{ProjectExperimentOptInLabel: "true"})
+	envOff.seedBroker(t, optedInOff.ID, "desktop-broker-off", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := envOff.doJSON(t, http.MethodPost, "/api/v1/projects/"+optedInOff.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Blocked"})
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "hub.desktops off must fail closed even on eligible project")
+	_ = resp.Body.Close()
+
+	// 2. Hub-wide hub.desktops ON: enforce project eligibility SEPARATELY (D1).
+	envOn := newComponentEnv(t, true)
+	nonEligibleProj := envOn.seedProject(t, "non-eligible-proj", nil)
+	envOn.seedBroker(t, nonEligibleProj.ID, "desktop-broker-non-elig", []string{"desktops"}, []string{"desktops"}, 2)
+
+	eligibleProj := envOn.seedProject(t, "eligible-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	envOn.seedBroker(t, eligibleProj.ID, "desktop-broker-elig", []string{"desktops"}, []string{"desktops"}, 2)
+
+	// Explicit negative project test: Hub-wide hub.desktops is ON, yet a
+	// non-eligible project is STILL rejected with 403!
+	resp = envOn.doJSON(t, http.MethodGet, "/api/v1/projects/"+nonEligibleProj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "non-eligible project must be rejected even when hub.desktops is on Hub-wide")
+	_ = resp.Body.Close()
+
+	resp = envOn.doJSON(t, http.MethodPost, "/api/v1/projects/"+nonEligibleProj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Blocked Non-Eligible"})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Eligible project succeeds when Hub-wide hub.desktops is ON.
+	resp = envOn.doJSON(t, http.MethodPost, "/api/v1/projects/"+eligibleProj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Linux Desk"})
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	_ = resp.Body.Close()
+}
+
+func TestComponent_BrokerEligibility_AgentOnlyRejected_DesktopOnlyZeroAgentsAdmitted(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "zero-agent-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+
+	agentOnly, _ := env.seedBroker(t, proj.ID, "agent-only", nil, nil, 2)
+	disabled, _ := env.seedBroker(t, proj.ID, "desktops-disabled", []string{"agents", "desktops"}, []string{"agents"}, 2)
+	desktopOnly, _ := env.seedBroker(t, proj.ID, "desktop-only", []string{"desktops"}, []string{"desktops"}, 2)
+
+	// 1. Agent-only broker MUST reject desktop placement with structured error.
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{
+		Name: "Should Fail", BrokerID: agentOnly.ID,
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// 2. Supported-but-not-enabled broker MUST reject.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{
+		Name: "Should Fail Disabled", BrokerID: disabled.ID,
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// 3. Desktop-only broker admits desktop in a project with ZERO agents.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "user-1", store.DesktopPrincipalHuman, CreateDesktopRequest{
+		Name: "Checkout", BrokerID: desktopOnly.ID,
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var created DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))
+	_ = resp.Body.Close()
+
+	assert.Equal(t, desktopOnly.ID, created.BrokerID)
+	assert.Equal(t, "/api/v1/desktops/"+created.ID+"/stream", created.StreamPath)
+	assert.True(t, created.ControlPaused)
+	require.Len(t, created.Participants, 1)
+	assert.Equal(t, "user-1", created.Participants[0].PrincipalID)
+	assert.Equal(t, store.DesktopRoleOwner, created.Participants[0].Role)
+}
+
+func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "handoff-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	// Create desktop as human owner "owner-1".
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Editor"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Add agent Operator and human Viewer.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "agent-qa", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "viewer-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Viewer CANNOT take control or receive passed control.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "viewer-1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "viewer-1"})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Competing concurrent take requests against gen=1: strictly ONE wins!
+	gen1 := int64(1)
+	var wg sync.WaitGroup
+	results := make(chan int, 2)
+	for _, p := range []struct{ id, kind string }{
+		{"owner-1", store.DesktopPrincipalHuman},
+		{"agent-qa", store.DesktopPrincipalAgent},
+	} {
+		wg.Add(1)
+		go func(pid, pkind string) {
+			defer wg.Done()
+			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", pid, pkind, ControlRequest{ExpectedGeneration: &gen1})
+			results <- r.StatusCode
+			_ = r.Body.Close()
+		}(p.id, p.kind)
+	}
+	wg.Wait()
+	close(results)
+	var okCount, conflictCount int
+	for code := range results {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one competing take must win")
+	assert.Equal(t, 1, conflictCount, "competing take loser must receive 409 Conflict")
+
+	// Simulate host unreachable during pass: state MUST remain control_paused=true with zero active operator.
+	env.adapter.SetBrokerUnreachable(broker.ID, true)
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.ControlPaused)
+	assert.Empty(t, stored.ActiveOperatorID)
+
+	// Restore host -> pass succeeds with host acknowledgment.
+	env.adapter.SetBrokerUnreachable(broker.ID, false)
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var passed DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&passed))
+	_ = resp.Body.Close()
+	assert.Equal(t, "agent-qa", passed.ActiveOperatorID)
+	assert.False(t, passed.ControlPaused)
+	require.NotNil(t, passed.ControlAck)
+
+	// Connect viewer & operator streams; revoking viewer immediately closes viewer's socket.
+	viewerWS, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "viewer-1", store.DesktopPrincipalHuman)
+	ownerWS, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
+
+	resp = env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+d.ID+"/participants/viewer-1", "owner-1", store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	_ = viewerWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, wsErr := viewerWS.ReadMessage()
+	assert.Error(t, wsErr, "revoked participant stream must be closed immediately")
+
+	// Concurrent + repeated DELETE calls MUST release capacity strictly ONCE and close remaining streams.
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+d.ID, "owner-1", store.DesktopPrincipalHuman, nil)
+			assert.Equal(t, http.StatusOK, r.StatusCode)
+			_ = r.Body.Close()
+		}()
+	}
+	wg.Wait()
+
+	// Repeat delete after completion is still idempotent.
+	resp = env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+d.ID, "owner-1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	_ = ownerWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, ownerErr := ownerWS.ReadMessage()
+	assert.Error(t, ownerErr, "deleted desktop must close all remaining live streams")
+
+	used, _, releases := mgr.CapacitySnapshot()
+	assert.Equal(t, 0, used)
+	assert.Equal(t, 1, releases, "broker desktop capacity must be released strictly once")
+
+	// Stale stream reconnect after delete returns 410 Gone.
+	staleResp := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID+"/stream", "owner-1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusGone, staleResp.StatusCode)
+	_ = staleResp.Body.Close()
+}
