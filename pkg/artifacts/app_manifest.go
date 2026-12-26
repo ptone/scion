@@ -61,6 +61,13 @@ const (
 // leading ASCII letter.
 const AppActionModify = "$scion_modify_app"
 
+// IsReservedAppAction reports whether action is a Hub-owned reserved action
+// (prefixed with "$") that cannot be declared in scion-app.json or routed to
+// deterministic exec handlers.
+func IsReservedAppAction(action string) bool {
+	return strings.HasPrefix(action, "$")
+}
+
 // ModifyAppActionContract returns the built-in typed schema for reserved
 // Hub-owned in-app modification requests.
 func ModifyAppActionContract() AppActionContract {

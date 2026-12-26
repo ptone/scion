@@ -539,3 +539,42 @@ func TestAppModify_ValidationAuthzAndErrorPaths(t *testing.T) {
 		t.Fatalf("idempotent replay while stopped = %d %s, want 202", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAppModify_WildcardHandlerDoesNotCaptureModifyAction(t *testing.T) {
+	ctx := context.Background()
+	db, _ := testBackends()[0].open(t)
+	st := NewStore(db, testBackends()[0].driver)
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	artID := uuid.NewString()
+	publishTestAppVersion(t, ctx, st, artID, 1, 0, now)
+
+	// Register a wildcard "*" deterministic exec handler on the artifact.
+	if _, err := st.UpsertAppHandler(ctx, UpsertAppHandlerInput{
+		ArtifactID:   artID,
+		Action:       AppHandlerWildcardAction,
+		OwnerAgentID: "agent-1",
+		ProjectID:    "proj-1",
+		Argv:         []string{"/home/scion/handlers/all.sh"},
+		ArgvDigest:   strings.Repeat("b", 64),
+		Workdir:      DefaultAppHandlerWorkdir,
+		TimeoutS:     30,
+		Now:          now,
+	}); err != nil {
+		t.Fatalf("UpsertAppHandler(*): %v", err)
+	}
+
+	// Declared action resolves to the wildcard handler.
+	resolved, err := st.ResolveAppHandler(ctx, artID, "ping")
+	if err != nil || resolved == nil || resolved.Action != AppHandlerWildcardAction {
+		t.Fatalf("ResolveAppHandler(ping) = (%+v, %v), want wildcard handler", resolved, err)
+	}
+
+	// Reserved $scion_modify_app action must never resolve to any exec handler.
+	if modHandler, err := st.ResolveAppHandler(ctx, artID, AppActionModify); err != ErrNotFound || modHandler != nil {
+		t.Fatalf("ResolveAppHandler(%s) = (%+v, %v), want (nil, ErrNotFound)", AppActionModify, modHandler, err)
+	}
+}

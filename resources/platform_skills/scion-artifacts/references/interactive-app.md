@@ -485,9 +485,10 @@ directly from the Scion app panel (`POST /api/v1/artifacts/{id}/app/modify`).
   routed to deterministic exec handlers) and input `{"instructions": "..."}`.
 - **Handling a modify request:**
   1. Fetch the request with `scion artifact app get <artifact-id> <request-id> --format json`.
-  2. Update the app bundle and publish a new version against the request's
-     `seq` using optimistic concurrency:
-     `scion artifact publish --artifact <artifact-id> --app --base <seq> ...`.
+  2. Update the app bundle and publish a new version of the artifact:
+     `scion artifact publish <dir> --version-of scion://artifact/<artifact-id> --app`
+     (add `--entry <entry.html>` if the entry file is not `index.html`, and
+     `--note "..."` to describe the update).
   3. Keep `state.fields` backward-compatible so existing `artifact_app_state`
      carries over across the reload (or update shared state afterward with
      `scion artifact app state set` against the new version).
