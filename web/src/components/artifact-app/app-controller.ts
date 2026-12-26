@@ -32,7 +32,10 @@ import {
   clearAllAutoConfirmStorage,
 } from '../../client/app-autoconfirm-storage.js';
 import {
+  APP_ACTION_MODIFY,
   AppApiError,
+  MAX_APP_STRING_LENGTH,
+  createArtifactAppModifyRequest,
   createArtifactAppRequest,
   generateOperationId,
   getArtifactAppRequest,
@@ -148,6 +151,11 @@ export interface ArtifactAppStateSnapshot {
   stateDeclared: boolean;
   autoConfirm: boolean;
   autoConfirmPausedReason: string;
+  canModify: boolean;
+  modifyComposerOpen: boolean;
+  modifySubmitting: boolean;
+  modifyError: string;
+  observedCurrentSeq: number;
 }
 
 export interface ArtifactAppMountOptions {
@@ -216,6 +224,13 @@ export class ArtifactAppController {
   private suppressAutoConfirmRestore = false;
   private pendingAutoConfirmResetReason = '';
 
+  // Trusted-chrome in-app modification state (never accessible from iframe).
+  private canModify = false;
+  private modifyComposerOpen = false;
+  private modifySubmitting = false;
+  private modifyError = '';
+  private observedCurrentSeq = 0;
+
   // Hub-managed opt-in state hydration (ptone/scion#12473).
   private stateDeclared = false;
   private latestState: Record<string, AppScalarValue> | null = null;
@@ -261,6 +276,11 @@ export class ArtifactAppController {
       stateDeclared: this.stateDeclared,
       autoConfirm: this.autoConfirm,
       autoConfirmPausedReason: this.autoConfirmPausedReason,
+      canModify: this.canModify,
+      modifyComposerOpen: this.modifyComposerOpen,
+      modifySubmitting: this.modifySubmitting,
+      modifyError: this.modifyError,
+      observedCurrentSeq: this.observedCurrentSeq,
     };
   }
 
@@ -313,9 +333,116 @@ export class ArtifactAppController {
    */
   closePanel(): void {
     this.panelOpen = false;
+    this.modifyComposerOpen = false;
+    this.modifyError = '';
     this.disableAutoConfirm(true, '');
     this.stopPolling();
     this.emit();
+  }
+
+  /** Opens the trusted-chrome edit-app composer when the viewer holds write grant. */
+  openModifyComposer(): void {
+    if (!this.canModify || !this.appEnabled || !this.isCurrentVersion) return;
+    this.panelOpen = true;
+    this.modifyComposerOpen = true;
+    this.modifyError = '';
+    this.emit();
+  }
+
+  /** Closes the trusted-chrome edit-app composer. */
+  closeModifyComposer(): void {
+    if (!this.modifyComposerOpen && !this.modifyError) return;
+    this.modifyComposerOpen = false;
+    this.modifyError = '';
+    this.emit();
+  }
+
+  /**
+   * Submits a trusted-chrome in-app modification request to `POST /app/modify`.
+   * Always requires an explicit trusted-chrome submit gesture; `autoConfirm`
+   * never applies to modification requests.
+   */
+  async submitModifyRequest(rawInstructions: string): Promise<boolean> {
+    if (this.modifySubmitting) return false;
+    if (!this.canModify || !this.appEnabled || !this.isCurrentVersion) {
+      this.modifyError = safeAppErrorMessage('forbidden');
+      this.emit();
+      return false;
+    }
+    if (!this.binding || this.isBindingExpiredNow()) {
+      this.bindingExpired = true;
+      this.modifyError = safeAppErrorMessage('binding_expired');
+      this.emit();
+      return false;
+    }
+    const instructions = rawInstructions.trim();
+    if (!instructions || Array.from(instructions).length > MAX_APP_STRING_LENGTH) {
+      this.modifyError = `Enter edit instructions between 1 and ${MAX_APP_STRING_LENGTH} characters.`;
+      this.emit();
+      return false;
+    }
+
+    const expectedArtifact = this.artifactId;
+    const expectedMount = this.mountId;
+    const expectedGen = this.generation;
+    const opId = generateOperationId();
+
+    this.modifySubmitting = true;
+    this.modifyError = '';
+    this.statusError = '';
+    this.emit();
+
+    try {
+      const receipt = await createArtifactAppModifyRequest(expectedArtifact, {
+        binding: this.binding,
+        mountId: expectedMount,
+        operationId: opId,
+        instructions,
+      });
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return false;
+      }
+      this.modifySubmitting = false;
+      this.modifyComposerOpen = false;
+      this.modifyError = '';
+      this.activeRequest = {
+        id: receipt.id,
+        seq: receipt.seq,
+        action: APP_ACTION_MODIFY,
+        state: receipt.state,
+        revision: receipt.revision,
+        createdAt: new Date().toISOString(),
+        deadline: receipt.deadline,
+      };
+      this.activeCorrelationId = '';
+      this.activeMountId = expectedMount;
+      this.activeGeneration = expectedGen;
+      this.panelOpen = true;
+      this.emit();
+
+      if (!isTerminalAppRequestState(receipt.state)) {
+        void this.pollActiveRequest();
+      }
+      return true;
+    } catch (err) {
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return false;
+      }
+      this.handleApiErrorAutoConfirmReset(err);
+      this.modifySubmitting = false;
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      if (code === 'binding_expired') {
+        this.bindingExpired = true;
+        this.binding = '';
+        this.appEnabled = false;
+      }
+      if (err instanceof AppApiError && err.status === 403 && code === 'forbidden') {
+        this.canModify = false;
+      }
+      this.modifyError = safeAppErrorMessage(code);
+      this.emit();
+      return false;
+    }
   }
 
   /**
@@ -576,6 +703,9 @@ export class ArtifactAppController {
         return;
       }
       this.activeRequest = latest;
+      if (typeof latest.currentSeq === 'number' && latest.currentSeq > this.observedCurrentSeq) {
+        this.observedCurrentSeq = latest.currentSeq;
+      }
       this.emit();
       if (latest.state === 'completed' && this.stateDeclared && this.appEnabled) {
         void this.refreshStateFromLoad(expectedMount, expectedGen);
@@ -639,6 +769,11 @@ export class ArtifactAppController {
     this.autoConfirmTimestamps = [];
     this.suppressAutoConfirmRestore = false;
     this.pendingAutoConfirmResetReason = '';
+    this.canModify = false;
+    this.modifyComposerOpen = false;
+    this.modifySubmitting = false;
+    this.modifyError = '';
+    this.observedCurrentSeq = 0;
     this.stateDeclared = false;
     this.latestState = null;
     this.latestStateRevision = 0;
@@ -773,6 +908,9 @@ export class ArtifactAppController {
           break;
         }
         this.activeRequest = next;
+        if (typeof next.currentSeq === 'number' && next.currentSeq > this.observedCurrentSeq) {
+          this.observedCurrentSeq = next.currentSeq;
+        }
         this.emit();
 
         if (isTerminalAppRequestState(next.state)) {
@@ -826,6 +964,9 @@ export class ArtifactAppController {
     this.ownerAvailability = res.ownerAvailability ?? '';
     this.manifestDigest = res.digest ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
+    if (typeof res.currentSeq === 'number' && res.currentSeq > this.observedCurrentSeq) {
+      this.observedCurrentSeq = res.currentSeq;
+    }
     this.appEnabled = Boolean(
       res.enabled &&
       res.binding &&
@@ -833,6 +974,11 @@ export class ArtifactAppController {
       !this.bridgeTimedOut &&
       (!this.bridgeReady || this.appSupported)
     );
+    this.canModify = Boolean(this.appEnabled && res.canModify);
+    if (!this.canModify) {
+      this.modifyComposerOpen = false;
+      this.modifyError = '';
+    }
     this.appVersionDetected =
       Boolean(res.enabled) || this.ownerDisplayName !== '' || this.actions.length > 0;
     this.binding = this.appEnabled && res.binding ? res.binding : '';

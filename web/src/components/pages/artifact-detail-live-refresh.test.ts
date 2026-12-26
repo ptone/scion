@@ -182,8 +182,14 @@ function makeBaseAppSnapshot(
     polling: false,
     statusError: '',
     panelOpen: true,
+    stateDeclared: false,
     autoConfirm: false,
     autoConfirmPausedReason: '',
+    canModify: false,
+    modifyComposerOpen: false,
+    modifySubmitting: false,
+    modifyError: '',
+    observedCurrentSeq: 0,
     ...overrides,
   };
 }
@@ -526,6 +532,15 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
         },
         clear: () => {
           internal.appState = makeBaseAppSnapshot();
+        },
+      },
+      {
+        name: 'modifyComposerOpen',
+        engage: () => {
+          internal.appState = makeBaseAppSnapshot({ modifyComposerOpen: true });
+        },
+        clear: () => {
+          internal.appState = makeBaseAppSnapshot({ modifyComposerOpen: false });
         },
       },
       {

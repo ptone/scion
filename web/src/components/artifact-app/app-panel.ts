@@ -25,6 +25,8 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  APP_ACTION_MODIFY,
+  MAX_APP_STRING_LENGTH,
   isTerminalAppRequestState,
   listArtifactAppRequests,
   safeAppErrorMessage,
@@ -57,12 +59,22 @@ export class ScionAppPanel extends LitElement {
   @property({ type: Boolean }) stateDeclared = false;
   @property({ type: Boolean }) autoConfirm = false;
   @property({ type: String }) autoConfirmPausedReason = '';
+  @property({ type: Boolean }) canModify = false;
+  @property({ type: Boolean }) modifyComposerOpen = false;
+  @property({ type: Boolean }) modifySubmitting = false;
+  @property({ type: String }) modifyError = '';
+  @property({ type: Number }) availableSeq = 0;
+  @property({ type: Boolean }) liveRefreshEnabled = false;
+  @property({ type: Boolean }) liveRefreshActive = false;
+  @property({ type: Boolean }) deferredReload = false;
+  @property({ type: Boolean }) refreshing = false;
 
   @state() private historyOpen = false;
   @state() private historyLoading = false;
   @state() private historyError = '';
   @state() private historyItems: AppViewerRequestProjection[] = [];
   @state() private historyNextCursor = '';
+  @state() private modifyDraft = '';
 
   private historyAbort: AbortController | null = null;
 
@@ -187,6 +199,74 @@ export class ScionAppPanel extends LitElement {
       background: var(--scion-warning-bg);
       color: var(--scion-warning-text);
     }
+    .notice-bar.reload-banner {
+      border-color: var(--scion-primary);
+      background: var(--scion-primary-tint);
+      color: var(--scion-text);
+    }
+    .reload-banner-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+    .panel-btn.primary {
+      border-color: var(--scion-primary);
+      background: var(--scion-primary);
+      color: var(--scion-primary-text);
+    }
+    .panel-btn.primary:hover:not(:disabled) {
+      background: var(--scion-primary-hover);
+      border-color: var(--scion-primary-hover);
+    }
+    .modify-composer {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.75rem;
+      background: var(--scion-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .modify-composer-label {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+    .modify-composer-hint {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+    .modify-textarea {
+      width: 100%;
+      min-height: 4.5rem;
+      box-sizing: border-box;
+      padding: 0.5rem 0.65rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font: inherit;
+      font-size: 0.875rem;
+      line-height: 1.45;
+      resize: vertical;
+    }
+    .modify-textarea:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 1px;
+    }
+    .modify-composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .modify-composer-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
     .request-card {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
@@ -270,6 +350,10 @@ export class ScionAppPanel extends LitElement {
     // Remount or version change requires explicit reopening of viewer history.
     if (changed.has('artifactId') || changed.has('viewedSeq')) {
       this.resetHistory();
+      this.modifyDraft = '';
+    }
+    if (changed.has('modifyComposerOpen') && !this.modifyComposerOpen) {
+      this.modifyDraft = '';
     }
   }
 
@@ -291,6 +375,7 @@ export class ScionAppPanel extends LitElement {
   }
 
   private actionLabel(name: string): string {
+    if (name === APP_ACTION_MODIFY) return 'Edit app';
     const match = this.actions.find((a) => a.name === name);
     return match?.label || name;
   }
@@ -478,6 +563,41 @@ export class ScionAppPanel extends LitElement {
     );
   };
 
+  private onModifyToggle = (): void => {
+    this.dispatchEvent(
+      new CustomEvent(this.modifyComposerOpen ? 'app-modify-close' : 'app-modify-open', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+  };
+
+  private onModifyCancel = (): void => {
+    this.modifyDraft = '';
+    this.dispatchEvent(new CustomEvent('app-modify-close', { bubbles: true, composed: true }));
+  };
+
+  private onModifySubmit = (e: Event): void => {
+    e.preventDefault();
+    const instructions = this.modifyDraft.trim();
+    if (!instructions || this.modifySubmitting) return;
+    this.dispatchEvent(
+      new CustomEvent<{ instructions: string }>('app-modify-submit', {
+        detail: { instructions },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  };
+
+  private onReloadModeToggle = (): void => {
+    this.dispatchEvent(new CustomEvent('app-live-toggle', { bubbles: true, composed: true }));
+  };
+
+  private onReloadNowClick = (): void => {
+    this.dispatchEvent(new CustomEvent('app-live-reload', { bubbles: true, composed: true }));
+  };
+
   private computeLiveAnnouncement(): string {
     if (this.statusError) {
       return this.statusError;
@@ -559,6 +679,20 @@ export class ScionAppPanel extends LitElement {
             </div>
           </div>
           <div class="panel-actions">
+            ${this.canModify && this.appEnabled && this.isCurrentVersion
+              ? html`
+                  <button
+                    type="button"
+                    class="panel-btn"
+                    aria-expanded=${this.modifyComposerOpen ? 'true' : 'false'}
+                    data-testid="app-edit-toggle"
+                    @click=${this.onModifyToggle}
+                  >
+                    <sl-icon name="pencil-square"></sl-icon>
+                    <span>${this.modifyComposerOpen ? 'Close editor' : 'Edit app…'}</span>
+                  </button>
+                `
+              : nothing}
             ${this.appEnabled && this.isCurrentVersion
               ? html`
                   <button
@@ -604,6 +738,114 @@ export class ScionAppPanel extends LitElement {
           </div>
         </div>
 
+        ${this.availableSeq > this.viewedSeq && this.viewedSeq > 0
+          ? html`
+              <div
+                class="notice-bar reload-banner"
+                role="status"
+                aria-live="polite"
+                data-testid="app-reload-banner"
+              >
+                <span class="notice-bar-content">
+                  <sl-icon name="arrow-clockwise"></sl-icon>
+                  <span>
+                    ${this.liveRefreshActive && this.deferredReload
+                      ? `v${this.availableSeq} is ready — will auto-reload when idle.`
+                      : `v${this.availableSeq} is ready.`}
+                  </span>
+                </span>
+                <span class="reload-banner-actions">
+                  ${this.liveRefreshEnabled
+                    ? html`
+                        <button
+                          type="button"
+                          class="panel-btn"
+                          aria-pressed=${this.liveRefreshActive ? 'true' : 'false'}
+                          data-testid="app-reload-mode-toggle"
+                          @click=${this.onReloadModeToggle}
+                        >
+                          <span>${this.liveRefreshActive ? 'Auto-reload on idle' : 'Manual'}</span>
+                        </button>
+                      `
+                    : nothing}
+                  <button
+                    type="button"
+                    class="panel-btn primary"
+                    data-testid="app-reload-now"
+                    ?disabled=${this.refreshing}
+                    @click=${this.onReloadNowClick}
+                  >
+                    <sl-icon name="arrow-clockwise"></sl-icon>
+                    <span>Reload now</span>
+                  </button>
+                </span>
+              </div>
+            `
+          : nothing}
+        ${this.modifyComposerOpen && this.canModify && this.appEnabled && this.isCurrentVersion
+          ? html`
+              <form
+                class="modify-composer"
+                data-testid="app-modify-composer"
+                @submit=${this.onModifySubmit}
+              >
+                <label class="modify-composer-label" for="scion-app-modify-input">
+                  Request an app update from ${this.ownerDisplayName || 'the owning agent'}
+                </label>
+                <div class="modify-composer-hint">
+                  Describe the change you want. The agent will publish a new version
+                  (v${this.viewedSeq + 1}) without overwriting v${this.viewedSeq}.
+                </div>
+                <textarea
+                  id="scion-app-modify-input"
+                  class="modify-textarea"
+                  maxlength=${MAX_APP_STRING_LENGTH}
+                  placeholder="e.g., Add country flag emojis next to each city"
+                  .value=${this.modifyDraft}
+                  ?disabled=${this.modifySubmitting}
+                  data-testid="app-modify-input"
+                  @input=${(e: Event): void => {
+                    this.modifyDraft = (e.target as HTMLTextAreaElement).value;
+                  }}
+                ></textarea>
+                ${this.modifyError
+                  ? html`
+                      <div class="notice-bar warning" role="alert" data-testid="app-modify-error">
+                        <span class="notice-bar-content">
+                          <sl-icon name="exclamation-triangle"></sl-icon>
+                          <span>${this.modifyError}</span>
+                        </span>
+                      </div>
+                    `
+                  : nothing}
+                <div class="modify-composer-footer">
+                  <span class="modify-composer-hint">
+                    ${Array.from(this.modifyDraft).length} / ${MAX_APP_STRING_LENGTH}
+                  </span>
+                  <span class="modify-composer-actions">
+                    <button
+                      type="button"
+                      class="panel-btn"
+                      data-testid="app-modify-cancel"
+                      ?disabled=${this.modifySubmitting}
+                      @click=${this.onModifyCancel}
+                    >
+                      <span>Cancel</span>
+                    </button>
+                    <button
+                      type="submit"
+                      class="panel-btn primary"
+                      data-testid="app-modify-submit"
+                      ?disabled=${this.modifySubmitting || !this.modifyDraft.trim()}
+                    >
+                      <sl-icon name="send"></sl-icon>
+                      <span>${this.modifySubmitting ? 'Sending…' : 'Send edit request'}</span>
+                    </button>
+                  </span>
+                </div>
+              </form>
+            `
+          : nothing}
         ${this.autoConfirm && this.appEnabled && this.isCurrentVersion
           ? html`
               <div class="notice-bar warning" role="status" data-app-autoconfirm-notice>

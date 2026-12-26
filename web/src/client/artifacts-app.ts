@@ -45,11 +45,13 @@ export type AppStateScope = 'shared' | 'viewer';
 
 export interface AppLoadResponse {
   seq: number;
+  currentSeq?: number | undefined;
   ownerDisplayName?: string | undefined;
   ownerAvailability?: AppOwnerAvailability | undefined;
   digest?: string | undefined;
   actions: AppActionContract[];
   enabled: boolean;
+  canModify?: boolean | undefined;
   binding?: string | undefined;
   expiresAt?: string | undefined;
   stateScope?: AppStateScope | undefined;
@@ -77,6 +79,7 @@ export interface AppCreateRequestReceipt {
 export interface AppViewerRequestProjection {
   id: string;
   seq: number;
+  currentSeq?: number | undefined;
   action: string;
   state: AppRequestState;
   revision: number;
@@ -94,6 +97,8 @@ export interface AppViewerHistoryResponse {
 
 export type AppScalarValue = string | number | boolean;
 
+export const APP_ACTION_MODIFY = '$scion_modify_app';
+export const MAX_APP_STRING_LENGTH = 2000;
 export const MAX_APP_PAYLOAD_BYTES = 16 * 1024;
 export const MIN_APP_INT_VALUE = -2147483647;
 export const MAX_APP_INT_VALUE = 2147483647;
@@ -333,6 +338,28 @@ export async function createArtifactAppRequest(
   signal?: AbortSignal
 ): Promise<AppCreateRequestReceipt> {
   const res = await apiFetch(`${appBase(artifactId)}/requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal: signal ?? null,
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return (await res.json()) as AppCreateRequestReceipt;
+}
+
+export async function createArtifactAppModifyRequest(
+  artifactId: string,
+  params: {
+    binding: string;
+    mountId: string;
+    operationId: string;
+    instructions: string;
+  },
+  signal?: AbortSignal
+): Promise<AppCreateRequestReceipt> {
+  const res = await apiFetch(`${appBase(artifactId)}/modify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
