@@ -109,17 +109,18 @@ type recallState struct {
 	enabled  bool
 	// kinds is the explicit set of read kinds the Hub enabled for this
 	// session; nil with enabled set means the four legacy kinds.
-	kinds            []recall.Kind
-	readTimeout      time.Duration
-	checkingDelay    time.Duration
-	readsPerMin      int
-	reads            []time.Time
-	nextActionSeq    uint64
-	answers          map[string]*answerRecord
-	answerOrder      []string
-	focus            *focusedAnswer
-	fallbackObserver func(recall.FallbackReason)
-	fallbacks        recall.FallbackCounters
+	kinds               []recall.Kind
+	readTimeout         time.Duration
+	checkingDelay       time.Duration
+	readsPerMin         int
+	reads               []time.Time
+	nextActionSeq       uint64
+	answers             map[string]*answerRecord
+	answerOrder         []string
+	focus               *focusedAnswer
+	pendingInboxConfirm *pendingInboxConfirm
+	fallbackObserver    func(recall.FallbackReason)
+	fallbacks           recall.FallbackCounters
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -339,6 +340,13 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				return nil
 			}
 		}
+	}
+
+	// When the model proposes an Inbox read without independent evidence of
+	// Inbox intent (e.g. absent input transcript), ask a short spoken
+	// confirmation instead of reading or speaking any private Inbox data.
+	if isInbox && enabled && kindsOK && strings.TrimSpace(utteranceText) == "" {
+		return s.askInboxConfirmLocked(ctx, s.provider, in, reqID, turnEpoch, turnID)
 	}
 
 	if strings.TrimSpace(utteranceText) == "" {

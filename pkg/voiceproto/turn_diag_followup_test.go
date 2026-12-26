@@ -189,9 +189,8 @@ func (p wordlessProvider) PlanUtterance(ctx context.Context, req UtteranceReques
 }
 
 // Inbox read turns. executed_op is "read" only when the recaller was actually
-// invoked, even if it answered unavailable; a refusal before the read leaves it
-// "none". Absent-input behavior is documented, not changed: with no transcript
-// the source-mismatch guard has nothing to check, so the read proceeds.
+// invoked, even if it answered unavailable; a refusal or confirmation prompt
+// before the read leaves it "none".
 func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -223,11 +222,12 @@ func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 			wantState: AnswerSourceVerified, wantKind: AnswerKindInbox,
 		},
 		{
-			// Gemini turn with no input transcription: nothing to veto the read.
-			name: "absent_input_reads", provider: "gemini",
+			// Gemini turn with no input transcription: no independent evidence
+			// of Inbox intent, so ask spoken confirmation before any read.
+			name: "absent_input_asks_confirmation", provider: "gemini",
 			transcript: "", heard: "send agent build a message",
-			wantInput: TurnInputAbsent, wantExec: TurnOpRead, wantReads: 1,
-			wantState: AnswerSourceVerified, wantKind: AnswerKindInbox,
+			wantInput: TurnInputAbsent, wantExec: TurnOpNone, wantReads: 0,
+			wantState: AnswerSourceAmbiguous, wantKind: AnswerKindRecall,
 		},
 		{
 			// The recaller ran and failed: still an executed read attempt.

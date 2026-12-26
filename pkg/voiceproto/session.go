@@ -930,6 +930,7 @@ func (s *Session) Close() {
 	s.activeRecapSynthIDs = nil
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearPendingInboxConfirmLocked()
 	s.clearActiveDraftsOnReconnectLocked()
 	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	if s.activePlayback != nil {
@@ -1031,6 +1032,7 @@ func (s *Session) disconnectLocked() {
 	s.activeRecapSynthIDs = nil
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearPendingInboxConfirmLocked()
 	s.clearActiveDraftsOnReconnectLocked()
 	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	if s.activePlayback != nil {
@@ -1642,6 +1644,12 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	s.inFlightTurnMemoryVersion = turnMemoryVersion
 	turnMemorySnap := s.memorySnapshot.Clone()
 
+	// Pending Inbox confirmation bound to the immediately preceding prompt.
+	if handled, confirmErr := s.tryHandlePendingInboxConfirmFastPathLocked(turnCtx, provider, in, turnEpoch, turnID, dg); handled {
+		clear(pcm)
+		return confirmErr
+	}
+
 	// Bounded fast path: when a trusted user transcript asks for capabilities
 	// or limits ("What can you help me with?" / "What can't you do?"), answer
 	// directly from the Hub's session catalog with zero model planning round
@@ -1763,6 +1771,13 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider returned mutually exclusive tool calls", true, in.RequestID)
 		s.mu.Unlock()
 		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
+	}
+
+	// Audio-only response to an active Inbox confirmation (using sealed input
+	// evidence). Every turn consumes the pending confirmation; confirmation
+	// never sends a message.
+	if handled, confirmErr := s.tryHandlePendingInboxConfirmAfterPlanLocked(turnCtx, provider, in, turnEpoch, turnID, plan, dg); handled {
+		return confirmErr
 	}
 
 	// Stage 3 hands-free proactive triage: when an active proactive update was
@@ -2402,6 +2417,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 	s.lastActivity = s.clock()
 
 	s.cancelPendingCuesLocked("cancelled by client")
+	s.clearPendingInboxConfirmLocked()
 	if s.activePlayback == nil {
 		return nil
 	}
@@ -2679,6 +2695,7 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearPendingInboxConfirmLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "idle_timeout",
@@ -2734,6 +2751,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.clearPendingInboxConfirmLocked()
 	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,

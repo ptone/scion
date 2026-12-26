@@ -668,7 +668,18 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			a.cacheMu.Lock()
 			a.metrics.ToolCallsReceived++
 			a.cacheMu.Unlock()
-			return voiceproto.ProviderPlan{ReadCall: rc}, nil
+			// Seal the provider's input transcription so the session can
+			// corroborate the read against what the user actually said.
+			if hasAudio && a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() && !evBucket.IsUnavailable() {
+				if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, time.Now()); err != nil {
+					return voiceproto.ProviderPlan{}, err
+				}
+			}
+			sealedEv := evBucket.Seal(time.Now())
+			return voiceproto.ProviderPlan{
+				ReadCall: rc,
+				Evidence: sealedEv.ToInputEvidence(),
+			}, nil
 		}
 		if fc.name == catalog.RequestHelpToolName && a.cfg.Catalog != nil {
 			callID := strings.TrimSpace(fc.callID)
@@ -907,6 +918,17 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	// No-tool direct outcome path: gate through shared provider-neutral
 	// ValidateDirectAnswer (direct answers, Hub-rendered canonical
 	// clarifications, and truthful limitations).
+	if hasAudio && a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() && !evBucket.IsUnavailable() {
+		if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, time.Now()); err != nil {
+			return voiceproto.ProviderPlan{}, err
+		}
+	}
+	sealedNoToolEv := evBucket.Seal(time.Now())
+	var noToolEvidence *voiceproto.InputEvidence
+	if hasAudio {
+		noToolEvidence = sealedNoToolEv.ToInputEvidence()
+	}
+
 	replyText := strings.TrimSpace(textBuf.String())
 	if replyText == "" {
 		replyText = strings.TrimSpace(textDone)
@@ -926,6 +948,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		return voiceproto.ProviderPlan{
 			DirectReply: outCopy.Text,
 			Direct:      &outCopy,
+			Evidence:    noToolEvidence,
 		}, nil
 	}
 
@@ -955,7 +978,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		a.metrics.SuppressedPreambles++
 		a.cacheMu.Unlock()
 	}
-	return voiceproto.ProviderPlan{}, nil
+	return voiceproto.ProviderPlan{Evidence: noToolEvidence}, nil
 }
 
 // RespondToReceipt delivers the Hub's authoritative ToolResultMessage back to

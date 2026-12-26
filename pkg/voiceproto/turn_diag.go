@@ -449,14 +449,14 @@ func (d *turnDiag) finish(err error) {
 	if !d.executedSet {
 		d.ev.ExecutedOp = TurnOpNone
 		switch {
-		case d.ev.ProposedOp == TurnOpRead:
+		case d.readInvoked:
 			// executed_op reports the observed recaller invocation, independent
 			// of the final answer status: a read whose answer turn failed still
-			// ran. A refused read (source mismatch, read disabled) never reached
-			// the recaller, so nothing was executed.
-			if d.readInvoked {
-				d.ev.ExecutedOp = TurnOpRead
-			}
+			// ran, and a confirmed Inbox read counts as an executed read.
+			d.ev.ExecutedOp = TurnOpRead
+		case d.ev.ProposedOp == TurnOpRead:
+			// A refused or confirmation-deferred read never reached the
+			// recaller, so nothing was executed.
 		case status == TurnStatusCompleted && d.ev.ProposedOp != TurnOpSend:
 			d.ev.ExecutedOp = d.ev.ProposedOp
 		}
