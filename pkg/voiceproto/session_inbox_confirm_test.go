@@ -346,18 +346,27 @@ func TestInboxConfirm_TTLExpiryAndCancelMessageClearPending(t *testing.T) {
 		}
 	})
 
-	t.Run("absent_second_turn_does_not_confirm", func(t *testing.T) {
+	t.Run("absent_second_turn_speaks_limitation_and_clears", func(t *testing.T) {
 		rig := newInboxConfirmRig(t,
 			inboxPlan("fc_1", nil),
 			inboxPlan("fc_2", nil),
+			func(UtteranceRequest) ProviderPlan { return ProviderPlan{} },
 		)
 		rig.turn(t, "")
-		msgs2, _ := rig.turn(t, "")
+		msgs2, frames2 := rig.turn(t, "")
 		if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
 			t.Fatalf("unverified second turn read Inbox: reads=%d access=%d dms=%d", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
 		}
-		if caps := assistantCaptions(msgs2); len(caps) != 1 || caps[0] != InboxConfirmPromptText {
-			t.Fatalf("turn 2 captions = %q, want [%q]", caps, InboxConfirmPromptText)
+		if caps := assistantCaptions(msgs2); len(caps) != 1 || caps[0] != InboxConfirmUnverifiableText {
+			t.Fatalf("turn 2 captions = %q, want [%q]", caps, InboxConfirmUnverifiableText)
+		}
+		if len(frames2) == 0 {
+			t.Fatal("expected spoken truthful limitation on turn 2")
+		}
+		// Pending state was cleared: a later "yes" must not read.
+		rig.turn(t, "yes")
+		if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+			t.Fatalf("turn 3 late yes triggered read: reads=%d access=%d dms=%d", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
 		}
 	})
 }

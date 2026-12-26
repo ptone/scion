@@ -158,13 +158,14 @@ func seededGeminiInboxFacts() recall.Facts {
 	return recall.Facts{Status: recall.StatusOK, AsOf: sum.GeneratedAt, Inbox: &sum}
 }
 
-// startGeminiInboxConfirmServer runs an offline Gemini Live mock that proposes
-// read_context{kind: "inbox"} on planning turns (unless directReply is set) and
-// echoes the requested text on synthesis turns.
-func startGeminiInboxConfirmServer(t *testing.T, directReply string) (string, *bool) {
+// startGeminiInboxConfirmServer runs an offline Gemini Live mock that replays
+// scripted audio-only actions ("inbox", "send", or "direct:<text>"; defaults to
+// "inbox") on planning turns and echoes the requested text on synthesis turns.
+func startGeminiInboxConfirmServer(t *testing.T, audioActions ...string) (string, *bool) {
 	t.Helper()
 	var sawInputTranscribe bool
 	var mu sync.Mutex
+	audioTurnIdx := 0
 	inboxSpeech := recall.InboxSpeech(seededGeminiInboxFacts().Inbox)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -208,12 +209,17 @@ func startGeminiInboxConfirmServer(t *testing.T, directReply string) (string, *b
 					for _, phrase := range []string{
 						voiceproto.InboxConfirmPromptText,
 						voiceproto.InboxConfirmDeclinedText,
+						voiceproto.InboxConfirmUnverifiableText,
 						inboxSpeech,
 					} {
 						if strings.Contains(text, phrase) {
 							_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0102, voiceproto.DefaultAudioFormat(), 2), phrase, true))
 							goto nextMsg
 						}
+					}
+					if strings.EqualFold(strings.TrimSpace(text), "yes") {
+						_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0103, voiceproto.DefaultAudioFormat(), 2), "Which agent did you mean?", true))
+						goto nextMsg
 					}
 					_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []map[string]any{{
 						"id":   "fc_gem_txt",
@@ -235,15 +241,29 @@ func startGeminiInboxConfirmServer(t *testing.T, directReply string) (string, *b
 			if rt.ActivityEnd == nil {
 				continue
 			}
-			if directReply != "" {
-				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0103, voiceproto.DefaultAudioFormat(), 2), directReply, true))
-				continue
+			mu.Lock()
+			action := "inbox"
+			if audioTurnIdx < len(audioActions) {
+				action = audioActions[audioTurnIdx]
+				audioTurnIdx++
 			}
-			_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []map[string]any{{
-				"id":   "fc_gem_aud",
-				"name": recall.ToolName,
-				"args": map[string]any{"facts": []map[string]any{{"kind": "inbox"}}},
-			}}}})
+			mu.Unlock()
+			switch {
+			case strings.HasPrefix(action, "direct:"):
+				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0103, voiceproto.DefaultAudioFormat(), 2), strings.TrimPrefix(action, "direct:"), true))
+			case action == "send":
+				_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []map[string]any{{
+					"id":   "fc_gem_send",
+					"name": sendAgentMessageToolName,
+					"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "hello"},
+				}}}})
+			default:
+				_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []map[string]any{{
+					"id":   "fc_gem_aud",
+					"name": recall.ToolName,
+					"args": map[string]any{"facts": []map[string]any{{"kind": "inbox"}}},
+				}}}})
+			}
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -260,9 +280,9 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 	pcm := makeDeterministicPCM(0x42420001, voiceproto.DefaultAudioFormat(), 2)
 	bpf := voiceproto.DefaultAudioFormat().BytesPerFrame()
 
-	newSession := func(t *testing.T, directReply string) (*voiceproto.Session, uint64, *geminiInboxRecaller, *voiceproto.SimDispatcher, *[]voiceproto.TurnDiagEvent, *bool) {
+	newSession := func(t *testing.T, audioActions ...string) (*voiceproto.Session, uint64, *geminiInboxRecaller, *voiceproto.SimDispatcher, *[]voiceproto.TurnDiagEvent, *bool) {
 		t.Helper()
-		wsURL, sawInput := startGeminiInboxConfirmServer(t, directReply)
+		wsURL, sawInput := startGeminiInboxConfirmServer(t, audioActions...)
 		adapter, err := NewAdapter(Config{
 			EndpointURL:      wsURL,
 			CredentialLookup: StaticCredentialLookup("test-key"),
@@ -346,8 +366,8 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		return out
 	}
 
-	t.Run("absent_audio_only_asks_then_yes_reads", func(t *testing.T) {
-		sess, epoch, rec, disp, diags, sawInput := newSession(t, "")
+	t.Run("absent_audio_only_asks_then_trusted_text_yes_reads", func(t *testing.T) {
+		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox")
 		msgs1, frames1 := runTurn(t, sess, epoch, 1, "", true)
 		if *sawInput {
 			t.Fatal("Gemini must not enable inputAudioTranscription")
@@ -382,8 +402,85 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		}
 	})
 
+	t.Run("consecutive_audio_only_inbox_proposals_speak_limitation_no_loop", func(t *testing.T) {
+		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox", "inbox")
+		// Turn 1: audio-only (no transcript) proposes Inbox read -> asks confirmation.
+		msgs1, frames1 := runTurn(t, sess, epoch, 1, "", true)
+		if *sawInput {
+			t.Fatal("Gemini must not enable inputAudioTranscription")
+		}
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 1: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmPromptText {
+			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxConfirmPromptText)
+		}
+		if len(frames1) == 0 {
+			t.Fatal("turn 1 expected spoken confirmation prompt")
+		}
+
+		// Turn 2: second consecutive audio-only turn (no injected transcript)
+		// proposing Inbox read again must NOT self-confirm and must NOT loop:
+		// 0 reads, 0 access checks, 0 DMs, clears pending state, and speaks
+		// one truthful limitation.
+		msgs2, frames2 := runTurn(t, sess, epoch, 2, "", true)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmUnverifiableText {
+			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.InboxConfirmUnverifiableText)
+		}
+		if len(frames2) == 0 {
+			t.Fatal("turn 2 expected spoken truthful limitation")
+		}
+		if len(*diags) != 2 || (*diags)[0].InputCategory != voiceproto.TurnInputAbsent || (*diags)[0].ExecutedOp != voiceproto.TurnOpNone ||
+			(*diags)[1].InputCategory != voiceproto.TurnInputAbsent || (*diags)[1].ExecutedOp != voiceproto.TurnOpNone {
+			t.Fatalf("diags = %+v", *diags)
+		}
+
+		// Turn 3: pending state is cleared, so a later "Yes" does not read.
+		runTurn(t, sess, epoch, 3, "Yes", false)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 3 late yes triggered read: reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+	})
+
+	t.Run("consecutive_audio_only_inbox_then_send_proposal_zero_side_effects", func(t *testing.T) {
+		sess, epoch, rec, disp, diags, _ := newSession(t, "inbox", "send")
+		// Turn 1: audio-only Inbox proposal -> asks confirmation.
+		msgs1, _ := runTurn(t, sess, epoch, 1, "", true)
+		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmPromptText {
+			t.Fatalf("turn 1 captions = %q", caps)
+		}
+
+		// Turn 2: second consecutive audio-only turn (no injected transcript)
+		// where the model proposes send_agent_message -> expires pending
+		// confirmation, speaks the truthful limitation, and preserves 0 reads,
+		// 0 access checks, and 0 DMs (never turns "yes" into a send).
+		msgs2, frames2 := runTurn(t, sess, epoch, 2, "", true)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmUnverifiableText {
+			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.InboxConfirmUnverifiableText)
+		}
+		if len(frames2) == 0 {
+			t.Fatal("turn 2 expected spoken truthful limitation")
+		}
+		if len(*diags) != 2 || (*diags)[1].InputCategory != voiceproto.TurnInputAbsent ||
+			(*diags)[1].ProposedOp != voiceproto.TurnOpSend || (*diags)[1].ExecutedOp != voiceproto.TurnOpNone {
+			t.Fatalf("turn 2 diag = %+v", (*diags)[1])
+		}
+
+		// Turn 3: a later "Yes" does not trigger the expired Inbox read.
+		runTurn(t, sess, epoch, 3, "Yes", false)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 3 late yes triggered expired read: reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+	})
+
 	t.Run("verified_send_shaped_refused_before_read", func(t *testing.T) {
-		sess, epoch, rec, disp, diags, _ := newSession(t, "")
+		sess, epoch, rec, disp, diags, _ := newSession(t, "inbox")
 		msgs, _ := runTurn(t, sess, epoch, 1, "Send agent Build a message", false)
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
@@ -397,7 +494,7 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 	})
 
 	t.Run("explicit_inbox_control_reads_directly", func(t *testing.T) {
-		sess, epoch, rec, disp, diags, _ := newSession(t, "")
+		sess, epoch, rec, disp, diags, _ := newSession(t, "inbox")
 		msgs, frames := runTurn(t, sess, epoch, 1, "what's in my scion inbox", false)
 		if rec.reads != 1 || rec.accessCalls != 1 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
@@ -415,7 +512,7 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 	})
 
 	t.Run("non_inbox_audio_only_not_blocked", func(t *testing.T) {
-		sess, epoch, rec, disp, _, _ := newSession(t, "Which agent did you mean?")
+		sess, epoch, rec, disp, _, _ := newSession(t, "direct:Which agent did you mean?")
 		msgs, _ := runTurn(t, sess, epoch, 1, "", true)
 		if rec.reads != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("reads=%d dms=%d", rec.reads, len(disp.SentDMs()))

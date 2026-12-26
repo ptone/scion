@@ -27,8 +27,9 @@ import (
 // Deterministic spoken and captioned phrases for the absent-transcript Inbox
 // confirmation guard.
 const (
-	InboxConfirmPromptText   = "Do you want me to read your Scion Inbox?"
-	InboxConfirmDeclinedText = "Okay, I won't read your Scion Inbox."
+	InboxConfirmPromptText       = "Do you want me to read your Scion Inbox?"
+	InboxConfirmDeclinedText     = "Okay, I won't read your Scion Inbox."
+	InboxConfirmUnverifiableText = "I couldn’t confirm your answer, so I left your Inbox closed."
 	// DefaultPendingInboxConfirmTTL bounds how long a pending Inbox read
 	// confirmation remains valid before expiring automatically.
 	DefaultPendingInboxConfirmTTL = 2 * time.Minute
@@ -137,6 +138,89 @@ func isInboxConfirmDecline(text string) bool {
 	return false
 }
 
+// emitInboxConfirmSpeechLocked discards any unused planning audio cached under
+// in.UtteranceID and speaks/captions a Hub-authored confirmation, decline, or
+// limitation phrase using fresh remote synthesis (empty refID avoids colliding
+// with seenReceiptRefs[in.UtteranceID]). Caller holds s.mu; releases s.mu.
+func (s *Session) emitInboxConfirmSpeechLocked(
+	turnCtx context.Context,
+	provider Provider,
+	in *CommittedTurn,
+	turnEpoch, turnID uint64,
+	direct DirectOutcome,
+) error {
+	discardLocalSpeech(provider, in.UtteranceID)
+	pbKind := PlaybackKindReceipt
+	if direct.Kind == DirectOutcomeClarification {
+		pbKind = PlaybackKindClarification
+	}
+	notify := s.onOutboundReady
+	if !s.speechAllowedForTurnLocked() {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
+	frames, directTranscript, _, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, "", direct.Text, 4, false)
+	if synthErr != nil {
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_inbox_confirm_caption")
+			s.mu.Unlock()
+			return nil
+		}
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_inbox_confirm_synthesis")
+		s.mu.Unlock()
+		return nil
+	}
+	if !s.canEmitAudioLocked() || s.activePlayback != nil {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	directCorr := captionCorrelation{
+		UtteranceID:       in.UtteranceID,
+		OutcomeKind:       direct.Kind,
+		SkipVisibleRecord: true,
+	}
+	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	directCorr.RequestID = in.RequestID
+	s.recordDebugPlaybackStartedLocked(pbKind, nil, direct.Text, directTranscript, directCorr, debugPlaybackMeta{
+		entryKind:             DebugEntryDirectClarification,
+		turnID:                turnID,
+		rawProviderTranscript: directTranscript,
+		hasRawTranscript:      directTranscript != "",
+	})
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return nil
+}
+
 // askInboxConfirmLocked records a pending Inbox confirmation and speaks and
 // captions InboxConfirmPromptText without invoking the recaller or any access
 // check. Caller holds s.mu; releases s.mu before returning.
@@ -158,20 +242,14 @@ func (s *Session) askInboxConfirmLocked(
 		text:  InboxConfirmPromptText,
 		asOf:  now,
 	})
-	notify := s.onOutboundReady
-	err := s.emitLocalDirectOutcomeLocked(
+	return s.emitInboxConfirmSpeechLocked(
 		ctx,
 		provider,
 		in,
 		turnEpoch,
 		turnID,
 		DirectOutcome{Kind: DirectOutcomeClarification, Text: InboxConfirmPromptText},
-		true,
 	)
-	if notify != nil {
-		notify()
-	}
-	return err
 }
 
 // tryHandlePendingInboxConfirmFastPathLocked handles a trusted-transcript
@@ -202,20 +280,14 @@ func (s *Session) tryHandlePendingInboxConfirmFastPathLocked(
 	}
 	if isInboxConfirmDecline(in.Transcript) {
 		dg.fastPath(TurnOpNone, inputCategoryFor(in.Transcript, nil))
-		notify := s.onOutboundReady
-		err := s.emitLocalDirectOutcomeLocked(
+		return true, s.emitInboxConfirmSpeechLocked(
 			turnCtx,
 			provider,
 			in,
 			turnEpoch,
 			turnID,
 			DirectOutcome{Kind: DirectOutcomeAnswer, Text: InboxConfirmDeclinedText},
-			true,
 		)
-		if notify != nil {
-			notify()
-		}
-		return true, err
 	}
 	// Unrelated turn: confirmation is already cleared; let normal routing run.
 	return false, nil
@@ -247,23 +319,38 @@ func (s *Session) tryHandlePendingInboxConfirmAfterPlanLocked(
 		return true, s.runConfirmedInboxReadLocked(withTurnDiag(turnCtx, dg), in, turnEpoch, turnID)
 	}
 	if isInboxConfirmDecline(utterance) {
-		discardLocalSpeech(provider, in.UtteranceID)
-		notify := s.onOutboundReady
-		err := s.emitLocalDirectOutcomeLocked(
+		return true, s.emitInboxConfirmSpeechLocked(
 			turnCtx,
 			provider,
 			in,
 			turnEpoch,
 			turnID,
 			DirectOutcome{Kind: DirectOutcomeAnswer, Text: InboxConfirmDeclinedText},
-			true,
 		)
-		if notify != nil {
-			notify()
-		}
-		return true, err
 	}
-	// Unrelated or unverified turn: confirmation is already cleared.
+	// When no independent transcript/evidence is available on the confirmation
+	// response turn, never loop back to another confirmation prompt and never
+	// turn the unverified response into a send: clear pending state and speak
+	// one truthful limitation while letting unrelated non-Inbox turns proceed.
+	if strings.TrimSpace(utterance) == "" {
+		isRepeatedInbox := plan.ReadCall != nil && isInboxCall(plan.ReadCall)
+		isSendProposal := plan.ToolCall != nil
+		isEmptyPlan := plan.ReadCall == nil && plan.ToolCall == nil &&
+			plan.PendingReplyCall == nil && plan.RequestHelpCall == nil &&
+			plan.ProposeMemoryCall == nil && plan.ListMemoryCall == nil &&
+			plan.Direct == nil && strings.TrimSpace(plan.DirectReply) == ""
+		if isRepeatedInbox || isSendProposal || isEmptyPlan {
+			return true, s.emitInboxConfirmSpeechLocked(
+				turnCtx,
+				provider,
+				in,
+				turnEpoch,
+				turnID,
+				DirectOutcome{Kind: DirectOutcomeLimitation, Text: InboxConfirmUnverifiableText},
+			)
+		}
+	}
+	// Unrelated turn: confirmation is already cleared.
 	return false, nil
 }
 
