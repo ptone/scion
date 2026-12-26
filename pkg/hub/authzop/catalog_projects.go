@@ -2746,6 +2746,32 @@ var projectOperations = []OperationSpec{
 		Bearer: artifactVersionBearer,
 	},
 	{
+		ID:          "artifact.app.modify",
+		Domain:      "artifact",
+		Description: "Admit a trusted-chrome reserved in-app modification request ($scion_modify_app) against the current ready app publication; 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, write (or admin) artifact grant, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/app/modify", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "artifact-home-project",
+		BasePermission:   "artifact.app.invoke",
+		Effects:          []SecurityEffect{EffectCreateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		AuditObligation: &AuditObligation{
+			EventType:     "artifact_app_request (trusted-chrome reserved $scion_modify_app request with non-secret authority snapshot)",
+			ContextFields: []string{"artifact_id", "version_id", "viewer_id", "target_agent_id", "operation_id"},
+			AfterFields:   []string{"request_id", "action", "state", "revision"},
+			Atomic:        true,
+		},
+		DenialCodes: []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "viewer_ineligible", "binding_expired", "invalid_binding", "policy_denied", "quota_exceeded", "stale_version", "agent_temporarily_unavailable"},
+		TestRefs: []TestRef{
+			{Package: "pkg/artifacts", Function: "TestAppModify_GrantLadderAndLifecycle"},
+		},
+		Bearer: artifactVersionBearer,
+	},
+	{
 		ID:          "artifact.app.read",
 		Domain:      "artifact",
 		Description: "Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal",

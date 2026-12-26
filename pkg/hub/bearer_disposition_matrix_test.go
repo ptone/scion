@@ -995,6 +995,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
 		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
 	},
+	{OperationID: "artifact.app.modify", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/modify"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
 	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests"}: {
 		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
 		Pin:    "TestArtifactApp_HubWiringAndSigningKey",

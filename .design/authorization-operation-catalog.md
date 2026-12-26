@@ -155,6 +155,7 @@
 - [artifact.review.mentions.check](#artifactreviewmentionscheck) — Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)
 - [artifact.app.load](#artifactappload) — Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission
 - [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
+- [artifact.app.modify](#artifactappmodify) — Admit a trusted-chrome reserved in-app modification request ($scion_modify_app) against the current ready app publication; 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, write (or admin) artifact grant, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent
 - [artifact.app.read](#artifactappread) — Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
 - [artifact.app.respond](#artifactapprespond) — Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
 - [artifact.app.handlers](#artifactapphandlers) — Register, list (argvDigest only, never raw argv), clear, or self-test owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474, ptone/scion#12748); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
@@ -6655,6 +6656,45 @@
 ### Tests
 
 - `pkg/artifacts:TestAppStore_LifecycleQuotasClaimsAndPurge`
+
+---
+
+## artifact.app.modify
+
+**Domain:** artifact
+
+**Description:** Admit a trusted-chrome reserved in-app modification request ($scion_modify_app) against the current ready app publication; 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, write (or admin) artifact grant, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/app/modify` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.app.invoke`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `artifact_app_request (trusted-chrome reserved $scion_modify_app request with non-secret authority snapshot)`
+- **Context Fields:** artifact_id, version_id, viewer_id, target_agent_id, operation_id
+- **After Fields:** request_id, action, state, revision
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `viewer_ineligible`, `binding_expired`, `invalid_binding`, `policy_denied`, `quota_exceeded`, `stale_version`, `agent_temporarily_unavailable`
+
+### Tests
+
+- `pkg/artifacts:TestAppModify_GrantLadderAndLifecycle`
 
 ---
 

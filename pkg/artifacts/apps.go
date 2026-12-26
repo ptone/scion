@@ -189,11 +189,13 @@ func (s *Service) appFeatureEnabled(ctx context.Context) bool {
 
 type appLoadResponse struct {
 	Seq               int                 `json:"seq"`
+	CurrentSeq        int                 `json:"currentSeq,omitempty"`
 	OwnerDisplayName  string              `json:"ownerDisplayName,omitempty"`
 	OwnerAvailability string              `json:"ownerAvailability,omitempty"`
 	Digest            string              `json:"digest,omitempty"`
 	Actions           []AppActionContract `json:"actions"`
 	Enabled           bool                `json:"enabled"`
+	CanModify         bool                `json:"canModify,omitempty"`
 	Binding           string              `json:"binding,omitempty"`
 	ExpiresAt         string              `json:"expiresAt,omitempty"`
 	StateScope        string              `json:"stateScope,omitempty"`
@@ -220,6 +222,7 @@ type appCreateRequestResponse struct {
 type appViewerRequestProjection struct {
 	ID          string          `json:"id"`
 	Seq         int             `json:"seq"`
+	CurrentSeq  int             `json:"currentSeq,omitempty"`
 	Action      string          `json:"action"`
 	State       string          `json:"state"`
 	Revision    int             `json:"revision"`
@@ -260,7 +263,7 @@ type appRespondReceipt struct {
 	CompletedAt string `json:"completedAt,omitempty"`
 }
 
-func projectViewerAppRequest(req *AppRequest, now time.Time) appViewerRequestProjection {
+func projectViewerAppRequest(req *AppRequest, currentSeq int, now time.Time) appViewerRequestProjection {
 	state := req.State
 	errCode := req.ErrorCode
 	if !IsTerminalAppRequestState(state) && !req.Deadline.After(now) {
@@ -268,14 +271,15 @@ func projectViewerAppRequest(req *AppRequest, now time.Time) appViewerRequestPro
 		errCode = AppErrorExpired
 	}
 	p := appViewerRequestProjection{
-		ID:        req.ID,
-		Seq:       req.Seq,
-		Action:    req.Action,
-		State:     state,
-		Revision:  req.Revision,
-		CreatedAt: req.CreatedAt.UTC().Format(time.RFC3339),
-		Deadline:  req.Deadline.UTC().Format(time.RFC3339),
-		Error:     errCode,
+		ID:         req.ID,
+		Seq:        req.Seq,
+		CurrentSeq: currentSeq,
+		Action:     req.Action,
+		State:      state,
+		Revision:   req.Revision,
+		CreatedAt:  req.CreatedAt.UTC().Format(time.RFC3339),
+		Deadline:   req.Deadline.UTC().Format(time.RFC3339),
+		Error:      errCode,
 	}
 	if req.CompletedAt != nil {
 		p.CompletedAt = req.CompletedAt.UTC().Format(time.RFC3339)
@@ -309,6 +313,13 @@ func (s *Service) handleApp(w http.ResponseWriter, r *http.Request, id string, t
 			return
 		}
 		s.handleAppLoad(w, r, id, kind, ref)
+
+	case len(tail) == 1 && tail[0] == "modify":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleAppModifyRequest(w, r, id, kind, ref)
 
 	case len(tail) == 1 && tail[0] == "state":
 		switch {
@@ -457,7 +468,7 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		return
 	}
 	if a.ScopeKind != ScopeKindProject || a.OwnerKind != PrincipalKindAgent {
-		writeJSON(w, http.StatusOK, appLoadResponse{Seq: a.CurrentSeq, Actions: []AppActionContract{}, Enabled: false})
+		writeJSON(w, http.StatusOK, appLoadResponse{Seq: a.CurrentSeq, CurrentSeq: a.CurrentSeq, Actions: []AppActionContract{}, Enabled: false})
 		return
 	}
 	if !s.host.Authorize(ctx, a.ScopeRef, PermissionAppInvoke) {
@@ -503,6 +514,7 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	if errors.Is(err, ErrNotFound) || (err == nil && (appVer.DisabledAt != nil || targetSeq != a.CurrentSeq || appVer.OwnerAgentID != a.OwnerRef || appVer.ProjectID != a.ScopeRef)) {
 		writeJSON(w, http.StatusOK, appLoadResponse{
 			Seq:               targetSeq,
+			CurrentSeq:        a.CurrentSeq,
 			OwnerDisplayName:  checkRes.OwnerDisplayName,
 			OwnerAvailability: checkRes.OwnerAvailability,
 			Actions:           []AppActionContract{},
@@ -542,6 +554,7 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 
 	resp := appLoadResponse{
 		Seq:               appVer.Seq,
+		CurrentSeq:        a.CurrentSeq,
 		OwnerDisplayName:  checkRes.OwnerDisplayName,
 		OwnerAvailability: checkRes.OwnerAvailability,
 		Digest:            appVer.ManifestDigest,
@@ -549,6 +562,11 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		Enabled:           true,
 		Binding:           binding,
 		ExpiresAt:         exp.UTC().Format(time.RFC3339),
+	}
+	if access, werr := s.canWriteErr(ctx, b, a); werr == nil && access == accessWriteGrant {
+		resp.CanModify = true
+	} else if werr != nil {
+		slog.ErrorContext(ctx, "artifacts: app load write check failed", "error", werr)
 	}
 
 	// SEC-12473-2: single fail-closed projection path for artifact_app_state.
@@ -964,6 +982,255 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 	})
 }
 
+// handleAppModifyRequest implements POST /api/v1/artifacts/{id}/app/modify.
+// It admits a Hub-owned reserved modification request ($scion_modify_app) on
+// behalf of an authenticated human user who holds write (or admin) grant
+// access on the artifact via the existing grant ladder (read < review < write < admin).
+func (s *Service) handleAppModifyRequest(w http.ResponseWriter, r *http.Request, id, kind, ref string) {
+	ctx := r.Context()
+	if kind != PrincipalKindUser {
+		writeError(w, http.StatusForbidden, "forbidden", "only authenticated human users may request app modifications")
+		return
+	}
+	raw, ok := readBoundedBody(w, r, maxAppReqBodyBytes)
+	if !ok {
+		return
+	}
+	obj, err := decodeStrictJSONObject(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid modify request body")
+		return
+	}
+	for k := range obj {
+		switch k {
+		case "binding", "mountId", "operationId", "instructions":
+		default:
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown field %q", k))
+			return
+		}
+	}
+	bindingToken, ok := obj["binding"].(string)
+	if !ok || bindingToken == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "binding is required")
+		return
+	}
+	mountID, ok := obj["mountId"].(string)
+	if !ok || strings.TrimSpace(mountID) == "" || len(mountID) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "mountId is required")
+		return
+	}
+	opIDRaw, ok := obj["operationId"].(string)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "operationId is required")
+		return
+	}
+	if !canonicalID(opIDRaw) {
+		writeError(w, http.StatusBadRequest, "bad_request", "operationId must be a canonical lowercase UUID")
+		return
+	}
+	opID := opIDRaw
+	instructions, ok := obj["instructions"].(string)
+	if !ok || strings.TrimSpace(instructions) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_input", "instructions must be a non-empty string")
+		return
+	}
+
+	b, a, ok := s.readableArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if a.ScopeKind != ScopeKindProject || a.OwnerKind != PrincipalKindAgent {
+		writeError(w, http.StatusConflict, "app_disabled", "artifact does not support interactive apps")
+		return
+	}
+	if !s.host.Authorize(ctx, a.ScopeRef, PermissionAppInvoke) {
+		writeError(w, http.StatusForbidden, "forbidden", "missing artifact.app.invoke permission")
+		return
+	}
+	access, err := s.canWriteErr(ctx, b, a)
+	if err != nil {
+		writeGrantsReadFailed(w, r, err)
+		return
+	}
+	if access != accessWriteGrant {
+		writeError(w, http.StatusForbidden, "forbidden", "write grant on this artifact is required to request in-app edits")
+		return
+	}
+
+	claims, err := VerifyAppBinding(s.appHost.AppBindingKeys(), bindingToken)
+	switch {
+	case errors.Is(err, ErrAppBindingExpired):
+		writeError(w, http.StatusConflict, "binding_expired", "app binding expired; reload to refresh")
+		return
+	case err != nil:
+		writeError(w, http.StatusForbidden, "invalid_binding", "app binding is invalid")
+		return
+	}
+	expectedSurface := ExpectedAppSurfaceFromContext(ctx)
+	if claims.ViewerID != ref || claims.ArtifactID != a.ID || claims.ProjectID != a.ScopeRef ||
+		claims.OwnerAgentID != a.OwnerRef || claims.MountID != mountID || claims.Surface != expectedSurface {
+		writeError(w, http.StatusForbidden, "invalid_binding", "app binding does not match current viewer, mount, or artifact")
+		return
+	}
+
+	appVer, err := b.store.GetAppVersionByID(ctx, claims.VersionID)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusConflict, "app_disabled", "app version not found")
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: get app version for modify failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read app version")
+		return
+	}
+	if appVer.DisabledAt != nil || appVer.ArtifactID != a.ID || appVer.Seq != claims.Seq ||
+		appVer.ProjectID != a.ScopeRef || appVer.OwnerAgentID != a.OwnerRef ||
+		appVer.ManifestDigest != claims.ManifestDigest {
+		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled or mismatched")
+		return
+	}
+
+	modifyContract := ModifyAppActionContract()
+	canonicalInput, _, err := ValidateAppPayloadMap(map[string]any{"instructions": instructions}, modifyContract.Input)
+	if err != nil {
+		if errors.Is(err, ErrAppPayloadTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "modify instructions exceed size limit")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_input", "modify instructions failed validation")
+		return
+	}
+
+	intentDigest := ComputeAppIntentDigest(appVer.VersionID, appVer.OwnerAgentID, appVer.ManifestDigest, AppActionModify, canonicalInput)
+
+	_, checkErr := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, appVer.OwnerAgentID, true)
+	ownerUnavailable := errors.Is(checkErr, ErrAppAgentTemporarilyUnavailable)
+	if checkErr != nil && !ownerUnavailable {
+		if errors.Is(checkErr, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return
+		}
+		if errors.Is(checkErr, ErrAppForbidden) {
+			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
+			return
+		}
+		slog.ErrorContext(ctx, "artifacts: app modify viewer check failed", "error", checkErr)
+		writeError(w, http.StatusInternalServerError, "internal", "could not verify invocation authority")
+		return
+	}
+
+	if ownerUnavailable {
+		if _, err := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, appVer.OwnerAgentID, false); err != nil {
+			if errors.Is(err, ErrAppViewerIneligible) {
+				writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+				return
+			}
+			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
+			return
+		}
+		existing, gerr := b.store.GetAppRequestByOperation(ctx, a.ID, ref, opID)
+		if gerr == nil {
+			if existing.IntentDigest != intentDigest {
+				writeError(w, http.StatusConflict, "conflict", "operationId already used with different intent")
+				return
+			}
+			writeJSON(w, http.StatusAccepted, appCreateRequestResponse{
+				ID:       existing.ID,
+				Seq:      existing.Seq,
+				State:    existing.State,
+				Revision: existing.Revision,
+				Deadline: existing.Deadline.UTC().Format(time.RFC3339),
+			})
+			return
+		}
+		if !errors.Is(gerr, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: lookup app modify request by operation failed", "error", gerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not look up existing app request")
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "agent_temporarily_unavailable", "owning agent is not currently running")
+		return
+	}
+
+	if err := s.appHost.EvaluateAppInputPolicy(ctx, a.ScopeRef, appVer.OwnerAgentID, AppActionModify, canonicalInput); err != nil {
+		if errors.Is(err, ErrAppPolicyDenied) {
+			writeError(w, http.StatusForbidden, "policy_denied", "modify instructions denied by project message policy")
+			return
+		}
+		slog.ErrorContext(ctx, "artifacts: app modify policy evaluation failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not evaluate message policy")
+		return
+	}
+
+	authSnap, err := s.appHost.SnapshotViewerAuthority(ctx, a.ScopeRef)
+	if err != nil {
+		if errors.Is(err, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return
+		}
+		if errors.Is(err, ErrAppForbidden) {
+			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
+			return
+		}
+		slog.ErrorContext(ctx, "artifacts: snapshot viewer authority for modify failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not snapshot viewer authority")
+		return
+	}
+	authSnapBytes, err := json.Marshal(authSnap)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not encode authority snapshot")
+		return
+	}
+
+	admitted, replayed, err := b.store.AdmitAppRequest(ctx, AdmitAppRequestInput{
+		ArtifactID:        a.ID,
+		VersionID:         appVer.VersionID,
+		Seq:               appVer.Seq,
+		ProjectID:         a.ScopeRef,
+		ViewerID:          ref,
+		TargetAgentID:     appVer.OwnerAgentID,
+		ManifestDigest:    appVer.ManifestDigest,
+		AuthoritySnapshot: string(authSnapBytes),
+		OperationID:       opID,
+		IntentDigest:      intentDigest,
+		Action:            AppActionModify,
+		InputJSON:         canonicalInput,
+		Now:               time.Now().UTC(),
+	})
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeNotFound(w)
+		return
+	case errors.Is(err, ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", "operationId already used with different intent")
+		return
+	case errors.Is(err, ErrAppVersionStale):
+		writeError(w, http.StatusConflict, "stale_version", "a newer version of this artifact has been published")
+		return
+	case errors.Is(err, ErrAppVersionDisabled):
+		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled")
+		return
+	case errors.Is(err, ErrAppQuotaExceeded):
+		writeError(w, http.StatusTooManyRequests, "quota_exceeded", "too many app requests for this artifact")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "artifacts: admit app modify request failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not admit app modify request")
+		return
+	}
+
+	if !replayed {
+		s.appHost.NotifyAppRequestAdmitted(appVer.OwnerAgentID)
+	}
+	writeJSON(w, http.StatusAccepted, appCreateRequestResponse{
+		ID:       admitted.ID,
+		Seq:      admitted.Seq,
+		State:    admitted.State,
+		Revision: admitted.Revision,
+		Deadline: admitted.Deadline.UTC().Format(time.RFC3339),
+	})
+}
+
 func (s *Service) authorizeAppViewerRead(w http.ResponseWriter, r *http.Request, id string) (backend, *Artifact, bool) {
 	ctx := r.Context()
 	b, a, ok := s.readableArtifact(w, r, id)
@@ -1069,7 +1336,7 @@ func (s *Service) handleAppGetRequest(w http.ResponseWriter, r *http.Request, id
 			writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
 			return
 		}
-		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, now))
+		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, a.CurrentSeq, now))
 		return
 	}
 
@@ -1230,7 +1497,7 @@ func (s *Service) handleAppListRequests(w http.ResponseWriter, r *http.Request, 
 		if rows[i].ScrubbedAt != nil {
 			continue
 		}
-		out = append(out, projectViewerAppRequest(&rows[i], now))
+		out = append(out, projectViewerAppRequest(&rows[i], a.CurrentSeq, now))
 	}
 	var nextCursor string
 	if hasMore && len(rows) > 0 {
@@ -1293,7 +1560,7 @@ func (s *Service) handleAppWaitRequest(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if req.Revision > afterRev {
-		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, time.Now().UTC()))
+		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, a.CurrentSeq, time.Now().UTC()))
 		return
 	}
 
@@ -1367,7 +1634,7 @@ func (s *Service) handleAppWaitRequest(w http.ResponseWriter, r *http.Request, i
 				writeError(w, http.StatusGone, "record_expired", "app request payload has expired")
 				return
 			}
-			writeJSON(w, http.StatusOK, projectViewerAppRequest(cur, now))
+			writeJSON(w, http.StatusOK, projectViewerAppRequest(cur, curArt.CurrentSeq, now))
 			return
 		}
 	}
@@ -1473,15 +1740,27 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 	var canonicalState string
 	var stateWrite *AppStateWrite
 	if hasResult {
-		contract, err := appVer.ParseContract()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "stored app contract is invalid")
-			return
-		}
-		action, ok := contract.ActionByName(existing.Action)
-		if !ok {
-			writeError(w, http.StatusInternalServerError, "internal", "action missing from stored contract")
-			return
+		var action AppActionContract
+		var contract *AppManifestContract
+		if existing.Action == AppActionModify {
+			if hasState {
+				writeError(w, http.StatusBadRequest, "bad_request", "state updates are not supported on modify responses; use PUT /app/state against the new version")
+				return
+			}
+			action = ModifyAppActionContract()
+		} else {
+			var cerr error
+			contract, cerr = appVer.ParseContract()
+			if cerr != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "stored app contract is invalid")
+				return
+			}
+			var found bool
+			action, found = contract.ActionByName(existing.Action)
+			if !found {
+				writeError(w, http.StatusInternalServerError, "internal", "action missing from stored contract")
+				return
+			}
 		}
 		canonicalResult, _, err = ValidateAppPayloadMap(resultMap, action.Output)
 		if err != nil {

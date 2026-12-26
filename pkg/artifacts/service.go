@@ -762,6 +762,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleApp(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == appSegment && segs[2] == "modify":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
 	case len(segs) == 3 && segs[1] == appSegment && segs[2] == "state":
 		switch {
 		case isRead(r.Method), r.Method == http.MethodPut:
