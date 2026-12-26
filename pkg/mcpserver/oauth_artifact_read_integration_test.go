@@ -362,13 +362,14 @@ func TestMCPOAuth_ArtifactReadScope_EndToEnd(t *testing.T) {
 		t.Fatalf("expected invalid_scope redirect when apps disabled, got %q", disabledRec.Header().Get("Location"))
 	}
 
-	// Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read and mcp:artifact:invoke.
+	// Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read
+	// and omit mcp:artifact:invoke (operator-trusted static clients only).
 	setExperiments(t, st, ops, map[string]bool{
 		experiments.MCPServer:     true,
 		experiments.MCPOAuth:      true,
 		experiments.ArtifactsApps: true,
 	})
-	checkDiscovery([]string{"mcp:messaging:read", "mcp:messaging", "mcp:artifact:read", "mcp:artifact:invoke"})
+	checkDiscovery([]string{"mcp:messaging:read", "mcp:messaging", "mcp:artifact:read"})
 
 	// Stand up real HTTP listener for go-sdk StreamableClientTransport.
 	mcpHTTP := httptest.NewServer(mcpSrv.Handler())
@@ -533,5 +534,66 @@ func TestMCPOAuth_ArtifactReadScope_EndToEnd(t *testing.T) {
 	staticNarrowTok := runOAuthFlowForTest(t, hubSrv, mcpSrv, aliceJWT, narrowClientID, redirectURI, publicURL, "", "hub", "")
 	if staticNarrowTok.Scope != "mcp:messaging" {
 		t.Fatalf("restricted static client omitted scope = %q, want %q", staticNarrowTok.Scope, "mcp:messaging")
+	}
+
+	// 9. Fresh DCR client requesting the entire publicly advertised scope list succeeds
+	//    through authorize/consent/token and OAuth-only open_app; cached 4-scope request
+	//    with mcp:artifact:invoke is still rejected with invalid_scope (no silent downscoping).
+	prmRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(prmRec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+	if prmRec.Code != http.StatusOK {
+		t.Fatalf("GET PRM: got %d", prmRec.Code)
+	}
+	var livePRM oauthex.ProtectedResourceMetadata
+	if err := json.Unmarshal(prmRec.Body.Bytes(), &livePRM); err != nil {
+		t.Fatalf("unmarshal live PRM: %v", err)
+	}
+	advertisedAll := strings.Join(livePRM.ScopesSupported, " ")
+
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"Spec Compliant DCR Client","redirect_uris":["http://127.0.0.1/callback"]}`))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	dcrRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(dcrRec, dcrReq)
+	if dcrRec.Code != http.StatusCreated {
+		t.Fatalf("DCR register: got %d: %s", dcrRec.Code, dcrRec.Body.String())
+	}
+	var dcrResp struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(dcrRec.Body.Bytes(), &dcrResp); err != nil {
+		t.Fatalf("unmarshal DCR response: %v", err)
+	}
+
+	dcrAllTok := runOAuthFlowForTest(t, hubSrv, mcpSrv, aliceJWT, dcrResp.ClientID, redirectURI, publicURL, advertisedAll, "hub", "")
+	if dcrAllTok.Scope != "mcp:messaging:read mcp:messaging mcp:artifact:read" {
+		t.Fatalf("DCR full advertised scope = %q, want %q", dcrAllTok.Scope, "mcp:messaging:read mcp:messaging mcp:artifact:read")
+	}
+	dcrSess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, dcrAllTok.AccessToken, true)
+	dcrOpenRes, err := dcrSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": permittedArtID},
+	})
+	if err != nil || dcrOpenRes.IsError {
+		t.Fatalf("DCR full-advertised open_app failed: err=%v res=%+v", err, dcrOpenRes)
+	}
+
+	// Cached 4-scope request from untrusted DCR client is still strictly rejected.
+	cached4Q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {dcrResp.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {oauthPKCES256("verifier-cached4-0123456789012345678901234567890")},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:messaging:read mcp:messaging mcp:artifact:read mcp:artifact:invoke"},
+		"state":                 {"s-cached4"},
+	}
+	cached4Rec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(cached4Rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+cached4Q.Encode(), nil))
+	if cached4Rec.Code != http.StatusFound {
+		t.Fatalf("cached 4-scope authorize: expected 302, got %d", cached4Rec.Code)
+	}
+	if u, _ := url.Parse(cached4Rec.Header().Get("Location")); u.Query().Get("error") != "invalid_scope" {
+		t.Fatalf("cached 4-scope authorize redirect = %q, want error=invalid_scope", cached4Rec.Header().Get("Location"))
 	}
 }

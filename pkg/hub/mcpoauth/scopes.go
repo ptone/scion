@@ -71,14 +71,29 @@ var (
 	}
 )
 
-// SupportedScopes returns the baseline list of OAuth scopes advertised when
+// SupportedScopes returns the baseline list of OAuth scopes supported when
 // optional feature-gated scopes are disabled.
 func SupportedScopes() []string {
 	return SupportedScopesFor(false)
 }
 
-// SupportedScopesFor returns the canonical list of OAuth scopes advertised in
-// RFC 9728 PRM and RFC 8414 AS metadata for the given feature-flag state.
+// AdvertisedScopesFor returns the canonical list of OAuth scopes publicly
+// advertised in RFC 9728 PRM and RFC 8414 AS metadata for the given
+// feature-flag state. Scopes that require explicit operator static-client
+// trust (such as mcp:artifact:invoke) are intentionally omitted so
+// spec-compliant DCR and CIMD clients requesting every advertised scope do
+// not fail authorization with invalid_scope.
+func AdvertisedScopesFor(artifactsAppsEnabled bool) []string {
+	if artifactsAppsEnabled {
+		return []string{ScopeMessagingRead, ScopeMessaging, ScopeArtifactRead}
+	}
+	return []string{ScopeMessagingRead, ScopeMessaging}
+}
+
+// SupportedScopesFor returns the canonical list of all OAuth scopes supported
+// for authorization validation, registration filtering, and canonical ordering
+// for the given feature-flag state, including operator-trusted static-client
+// scopes omitted from public discovery documents.
 func SupportedScopesFor(artifactsAppsEnabled bool) []string {
 	if artifactsAppsEnabled {
 		return []string{ScopeMessagingRead, ScopeMessaging, ScopeArtifactRead, ScopeArtifactInvoke}
@@ -90,7 +105,7 @@ func isKnownScope(scope string) bool {
 	return scope == ScopeMessagingRead || scope == ScopeMessaging || scope == ScopeArtifactRead || scope == ScopeArtifactInvoke
 }
 
-func isAdvertisedScope(scope string, artifactsAppsEnabled bool) bool {
+func isSupportedScope(scope string, artifactsAppsEnabled bool) bool {
 	switch scope {
 	case ScopeMessagingRead, ScopeMessaging:
 		return true
@@ -165,7 +180,7 @@ func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []str
 		if s == ScopeArtifactInvoke {
 			continue
 		}
-		if isAdvertisedScope(s, artifactsAppsEnabled) {
+		if isSupportedScope(s, artifactsAppsEnabled) {
 			seen[s] = true
 		}
 	}
@@ -235,7 +250,7 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
-		if !isAdvertisedScope(s, artifactsAppsEnabled) {
+		if !isSupportedScope(s, artifactsAppsEnabled) {
 			return nil, fmt.Errorf("unsupported scope %q", s)
 		}
 		if allowedSet != nil && !allowedSet[s] {

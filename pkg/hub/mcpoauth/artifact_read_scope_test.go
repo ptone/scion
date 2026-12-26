@@ -43,7 +43,9 @@ import (
 )
 
 func TestArtifactReadScope_NormalizationAndCeiling(t *testing.T) {
-	// Advertisement is gated on hub.artifacts_apps.
+	// Advertisement is gated on hub.artifacts_apps and omits static-client-only mcp:artifact:invoke.
+	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging}, mcpoauth.AdvertisedScopesFor(false))
+	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead}, mcpoauth.AdvertisedScopesFor(true))
 	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging}, mcpoauth.SupportedScopesFor(false))
 	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke}, mcpoauth.SupportedScopesFor(true))
 
@@ -207,9 +209,10 @@ func TestArtifactReadScope_MetadataAndPendingConsentRecheck(t *testing.T) {
 
 	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging})
 
-	// 2. Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read and mcp:artifact:invoke.
+	// 2. Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read
+	//    and omit mcp:artifact:invoke (which requires explicit static-client operator trust).
 	deps.exps[experiments.ArtifactsApps] = true
-	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke})
+	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead})
 
 	// 3. Start omitted-scope authorization while apps are enabled -> pending request includes mcp:artifact:read.
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"

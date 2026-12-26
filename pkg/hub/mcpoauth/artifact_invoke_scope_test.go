@@ -43,7 +43,13 @@ import (
 )
 
 func TestArtifactInvokeScope_PairingCeilingAndNormalization(t *testing.T) {
-	// Advertisement is gated on hub.artifacts_apps.
+	// Public advertisement omits mcp:artifact:invoke; supported scopes retain it for trusted static clients.
+	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging}, mcpoauth.AdvertisedScopesFor(false))
+	assert.Equal(t, []string{
+		mcpoauth.ScopeMessagingRead,
+		mcpoauth.ScopeMessaging,
+		mcpoauth.ScopeArtifactRead,
+	}, mcpoauth.AdvertisedScopesFor(true))
 	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging}, mcpoauth.SupportedScopesFor(false))
 	assert.Equal(t, []string{
 		mcpoauth.ScopeMessagingRead,
@@ -553,4 +559,213 @@ func TestValidateAccessTokenForDeferred(t *testing.T) {
 	require.NoError(t, cs.RevokeMCPOAuthAccessToken(ctx, baseCheck.AccessTokenID))
 	_, err = svc.ValidateAccessTokenForDeferred(ctx, baseCheck)
 	assert.ErrorIs(t, err, mcpoauth.ErrInvalidToken)
+}
+
+func TestArtifactInvokeScope_PublicDiscoveryAndClientFlows(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	userID := uuid.NewString()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       "discovery@example.com",
+		DisplayName: "Discovery User",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Kind:        store.UserKindHuman,
+	}))
+
+	cimdFreshURL := "https://fresh-client.example.com/oauth/client.json"
+	cimdFreshDoc := `{"client_id":"` + cimdFreshURL + `","client_name":"Fresh CIMD Client","redirect_uris":["https://fresh-client.example.com/cb"],"token_endpoint_auth_method":"none"}`
+	cimdOldMsgURL := "https://old-msg-client.example.com/oauth/client.json"
+	cimdOldMsgDoc := `{"client_id":"` + cimdOldMsgURL + `","client_name":"Old Messaging CIMD Client","redirect_uris":["https://old-msg-client.example.com/cb"],"token_endpoint_auth_method":"none","scope":"mcp:messaging"}`
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	deps := &fakeDeps{
+		st: cs,
+		exps: map[string]bool{
+			experiments.MCPServer:     true,
+			experiments.MCPOAuth:      true,
+			experiments.ArtifactsApps: true,
+		},
+		mcpPublicURL: "https://mcp.example.com/mcp",
+		mcpPath:      "/mcp",
+		webPublicURL: "https://hub.example.com",
+		staticClients: []config.MCPOAuthStaticClientConfig{{
+			ClientID:      "trusted-static-app",
+			ClientName:    "Trusted Static App",
+			RedirectURIs:  []string{"http://127.0.0.1/callback"},
+			AllowedScopes: []string{mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke},
+		}},
+		activeSession: true,
+		caller:        principal.NewAuthenticatedUser(userID, "discovery@example.com", "Discovery User", store.UserRoleMember, "session"),
+		canAccessProj: true,
+		now:           now,
+	}
+	rt := mcpoauth.NewRuntime(mcpoauth.WithCIMDTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.String() {
+		case cimdFreshURL:
+			body = cimdFreshDoc
+		case cimdOldMsgURL:
+			body = cimdOldMsgDoc
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(body)),
+		}, nil
+	})))
+	svc := mcpoauth.NewWithRuntime(deps, rt)
+
+	// 1. Both public discovery documents advertise mcp:artifact:read and omit mcp:artifact:invoke.
+	prmRec := httptest.NewRecorder()
+	svc.HandleProtectedResourceMetadata(prmRec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+	require.Equal(t, http.StatusOK, prmRec.Code)
+	var prm oauthex.ProtectedResourceMetadata
+	require.NoError(t, json.Unmarshal(prmRec.Body.Bytes(), &prm))
+	wantPublic := []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead}
+	assert.Equal(t, wantPublic, prm.ScopesSupported)
+
+	asRec := httptest.NewRecorder()
+	svc.HandleAuthorizationServerMetadata(asRec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	require.Equal(t, http.StatusOK, asRec.Code)
+	var asMeta oauthex.AuthServerMeta
+	require.NoError(t, json.Unmarshal(asRec.Body.Bytes(), &asMeta))
+	assert.Equal(t, wantPublic, asMeta.ScopesSupported)
+
+	advertisedScopeParam := strings.Join(prm.ScopesSupported, " ")
+
+	runFullFlow := func(clientID, redirectURI, scopeParam string) mcpoauth.TokenResponse {
+		t.Helper()
+		verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {clientID},
+			"redirect_uri":          {redirectURI},
+			"code_challenge":        {pkceS256(verifier)},
+			"code_challenge_method": {"S256"},
+			"resource":              {"https://mcp.example.com/mcp"},
+			"scope":                 {scopeParam},
+			"state":                 {"s-flow"},
+		}
+		authRec := httptest.NewRecorder()
+		svc.HandleAuthorize(authRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		require.Equal(t, http.StatusFound, authRec.Code)
+		loc := authRec.Header().Get("Location")
+		require.True(t, strings.HasPrefix(loc, "/oauth/consent/"), "expected consent redirect, got %q", loc)
+		reqID := strings.TrimPrefix(loc, "/oauth/consent/")
+
+		approveReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, strings.NewReader(`{"decision":"approve","boundary_kind":"hub"}`))
+		approveReq.Header.Set("Content-Type", "application/json")
+		approveRec := httptest.NewRecorder()
+		svc.HandleConsent(approveRec, approveReq, reqID)
+		require.Equal(t, http.StatusOK, approveRec.Code)
+		var consentResp mcpoauth.ConsentDecisionResponse
+		require.NoError(t, json.Unmarshal(approveRec.Body.Bytes(), &consentResp))
+		u, err := url.Parse(consentResp.RedirectURL)
+		require.NoError(t, err)
+		code := u.Query().Get("code")
+		require.NotEmpty(t, code)
+
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"redirect_uri":  {redirectURI},
+			"code_verifier": {verifier},
+			"resource":      {"https://mcp.example.com/mcp"},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		svc.HandleToken(tokRec, tokReq)
+		require.Equal(t, http.StatusOK, tokRec.Code, "token exchange failed: %s", tokRec.Body.String())
+		var tokResp mcpoauth.TokenResponse
+		require.NoError(t, json.Unmarshal(tokRec.Body.Bytes(), &tokResp))
+		return tokResp
+	}
+
+	assertAuthorizeInvalidScope := func(clientID, redirectURI, scopeParam string) {
+		t.Helper()
+		verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {clientID},
+			"redirect_uri":          {redirectURI},
+			"code_challenge":        {pkceS256(verifier)},
+			"code_challenge_method": {"S256"},
+			"resource":              {"https://mcp.example.com/mcp"},
+			"scope":                 {scopeParam},
+			"state":                 {"s-reject"},
+		}
+		authRec := httptest.NewRecorder()
+		svc.HandleAuthorize(authRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		require.Equal(t, http.StatusFound, authRec.Code)
+		u, err := url.Parse(authRec.Header().Get("Location"))
+		require.NoError(t, err)
+		assert.Equal(t, "invalid_scope", u.Query().Get("error"), "expected invalid_scope redirect, got %q", authRec.Header().Get("Location"))
+	}
+
+	// 2. Fresh DCR client requesting the entire public advertised list succeeds.
+	dcrPayload, _ := json.Marshal(map[string]any{
+		"client_name":   "Fresh DCR Client",
+		"redirect_uris": []string{"http://127.0.0.1/callback"},
+	})
+	dcrRec := postDCR(svc, "203.0.113.30", "application/json", dcrPayload)
+	require.Equal(t, http.StatusCreated, dcrRec.Code)
+	var dcrResp oauthex.ClientRegistrationResponse
+	require.NoError(t, json.Unmarshal(dcrRec.Body.Bytes(), &dcrResp))
+
+	dcrTok := runFullFlow(dcrResp.ClientID, "http://127.0.0.1:45555/callback", advertisedScopeParam)
+	assert.Equal(t, "mcp:messaging:read mcp:messaging mcp:artifact:read", dcrTok.Scope)
+
+	// 3. Fresh CIMD client requesting the entire public advertised list succeeds.
+	cimdTok := runFullFlow(cimdFreshURL, "https://fresh-client.example.com/cb", advertisedScopeParam)
+	assert.Equal(t, "mcp:messaging:read mcp:messaging mcp:artifact:read", cimdTok.Scope)
+
+	// 4. Cached 4-scope request (including mcp:artifact:invoke) from untrusted DCR and CIMD
+	//    clients is still strictly rejected with invalid_scope (no silent downscoping).
+	const cachedFourScopes = "mcp:messaging:read mcp:messaging mcp:artifact:read mcp:artifact:invoke"
+	assertAuthorizeInvalidScope(dcrResp.ClientID, "http://127.0.0.1:45555/callback", cachedFourScopes)
+	assertAuthorizeInvalidScope(cimdFreshURL, "https://fresh-client.example.com/cb", cachedFourScopes)
+
+	// 5. Old messaging-only registrations (DCR and CIMD) continue to work.
+	oldDCRPayload, _ := json.Marshal(map[string]any{
+		"client_name":   "Old Messaging DCR Client",
+		"redirect_uris": []string{"http://127.0.0.1/callback"},
+		"scope":         "mcp:messaging",
+	})
+	oldDCRRec := postDCR(svc, "203.0.113.31", "application/json", oldDCRPayload)
+	require.Equal(t, http.StatusCreated, oldDCRRec.Code)
+	var oldDCRResp oauthex.ClientRegistrationResponse
+	require.NoError(t, json.Unmarshal(oldDCRRec.Body.Bytes(), &oldDCRResp))
+
+	oldDCRTok := runFullFlow(oldDCRResp.ClientID, "http://127.0.0.1:45556/callback", "mcp:messaging")
+	assert.Equal(t, "mcp:messaging", oldDCRTok.Scope)
+
+	oldCIMDTok := runFullFlow(cimdOldMsgURL, "https://old-msg-client.example.com/cb", "mcp:messaging")
+	assert.Equal(t, "mcp:messaging", oldCIMDTok.Scope)
+
+	// 6. Explicitly trusted static client requesting mcp:artifact:read mcp:artifact:invoke
+	//    still succeeds through authorize -> consent -> token -> refresh.
+	trustedTok := runFullFlow("trusted-static-app", "http://127.0.0.1:45557/callback", "mcp:artifact:read mcp:artifact:invoke")
+	assert.Equal(t, "mcp:artifact:read mcp:artifact:invoke", trustedTok.Scope)
+
+	refForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {trustedTok.RefreshToken},
+		"client_id":     {"trusted-static-app"},
+	}
+	refReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+	refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refRec := httptest.NewRecorder()
+	svc.HandleToken(refRec, refReq)
+	require.Equal(t, http.StatusOK, refRec.Code, "trusted static refresh failed: %s", refRec.Body.String())
+	var refResp mcpoauth.TokenResponse
+	require.NoError(t, json.Unmarshal(refRec.Body.Bytes(), &refResp))
+	assert.Equal(t, "mcp:artifact:read mcp:artifact:invoke", refResp.Scope)
 }
