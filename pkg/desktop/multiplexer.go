@@ -734,7 +734,12 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			paceTimerCh = paceTimer.C
 		}
 
+		sentW, sentH := initW, initH
 		writeFrame := func(item outboundFrame) bool {
+			if item.width > 0 && item.height > 0 && (item.width != sentW || item.height != sentH) {
+				item.payload = withDesktopSizeRect(item.payload, item.width, item.height)
+				sentW, sentH = item.width, item.height
+			}
 			m.mu.RLock()
 			hook := m.beforeWriteHook
 			m.mu.RUnlock()
@@ -1420,6 +1425,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 			return fmt.Errorf("upstream RFB rectangle count %d exceeds cap %d", numRects, MaxRFBRectsPerUpdate)
 		}
 		resized := false
+		coveredPixels := 0
 		for i := uint16(0); i < numRects; i++ {
 			var rect [12]byte
 			if err := readExact(br, rect[:]); err != nil {
@@ -1440,6 +1446,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 				width, height = nw, nh
 				pixels = make([]byte, int(width)*int(height)*4)
 				resized = true
+				coveredPixels = 0
 				continue
 			}
 			if enc != RFBEncodingRaw {
@@ -1455,6 +1462,18 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 					return err
 				}
 			}
+			coveredPixels += rw * rh
+		}
+		if resized && coveredPixels < int(width)*int(height) {
+			// The framebuffer was reallocated (zeroed) and this update did not
+			// carry the whole new surface. Publishing it would show a black
+			// frame, so withhold it and ask for the full new geometry; the
+			// next update publishes real pixels.
+			fullReq := EncodeRFBFramebufferUpdateRequest(false, 0, 0, width, height)
+			if err := r.writeWithDeadline(conn, fullReq); err != nil {
+				return err
+			}
+			continue
 		}
 		snap := make([]byte, len(pixels))
 		copy(snap, pixels)
