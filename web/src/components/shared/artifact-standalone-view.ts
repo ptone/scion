@@ -715,12 +715,27 @@ export class ScionArtifactStandaloneView extends LitElement {
                 .stateDeclared=${this.appState.stateDeclared}
                 .autoConfirm=${this.appState.autoConfirm}
                 .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
+                .canModify=${this.appState.canModify}
+                .modifyComposerOpen=${this.appState.modifyComposerOpen}
+                .modifySubmitting=${this.appState.modifySubmitting}
+                .modifyError=${this.appState.modifyError}
+                .availableSeq=${this.availableSeq}
+                .liveRefreshEnabled=${this.liveRefreshEnabled}
+                .liveRefreshActive=${this.liveRefreshActive}
+                .deferredReload=${this.deferredReload}
+                .refreshing=${this.refreshing}
                 @app-panel-close=${this.onAppPanelClose}
                 @app-panel-retry=${(): void =>
                   void this.appController?.refreshActiveRequestStatus()}
                 @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
                 @app-panel-autoconfirm-change=${(e: CustomEvent<{ enabled: boolean }>): void =>
                   this.appController?.setAutoConfirm(Boolean(e.detail?.enabled))}
+                @app-modify-open=${(): void => this.appController?.openModifyComposer()}
+                @app-modify-close=${(): void => this.appController?.closeModifyComposer()}
+                @app-modify-submit=${(e: CustomEvent<{ instructions: string }>): void =>
+                  void this.appController?.submitModifyRequest(e.detail?.instructions ?? '')}
+                @app-live-toggle=${this.onLiveToggle}
+                @app-live-reload=${this.onLiveReload}
               ></scion-app-panel>
             </div>`
           : nothing}

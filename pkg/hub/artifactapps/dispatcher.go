@@ -385,11 +385,17 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 
 	// Look up whether this action has a registered deterministic exec handler
 	// before checking runtime compatibility so handled actions fail closed and
-	// never fall back to LLM delivery.
-	execHandler, herr := st.ResolveAppHandler(ctx, req.ArtifactID, req.Action)
-	if herr != nil && !errors.Is(herr, artifacts.ErrNotFound) {
-		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
-		return herr
+	// never fall back to LLM delivery. Reserved Hub-owned actions (such as
+	// $scion_modify_app) always use LLM reference delivery and are never
+	// captured by exact or wildcard ("*") exec handlers.
+	var execHandler *artifacts.AppHandler
+	if !artifacts.IsReservedAppAction(req.Action) {
+		var herr error
+		execHandler, herr = st.ResolveAppHandler(ctx, req.ArtifactID, req.Action)
+		if herr != nil && !errors.Is(herr, artifacts.ErrNotFound) {
+			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
+			return herr
+		}
 	}
 
 	// A definitely stopped target fails accepted work without waking it.

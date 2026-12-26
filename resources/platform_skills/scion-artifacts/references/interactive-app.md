@@ -466,3 +466,37 @@ with open(LOCK_PATH, "a") as lock_fd:
         os.fsync(out.fileno())
     os.replace(tmp_path, STATE_PATH)
 ```
+
+## In-app edit requests (`$scion_modify_app`)
+
+Trusted Scion chrome allows authorized human users to request an app update
+directly from the Scion app panel (`POST /api/v1/artifacts/{id}/app/modify`).
+
+- **Grantable permission:** Only human users who hold a `write` (or `admin`)
+  artifact grant (`read ⊂ review ⊂ write ⊂ admin`) see the **Edit app…**
+  control and can submit modification requests. Ordinary viewers (`read`) and
+  reviewers (`review`, including the automatic sponsor review grant) cannot
+  submit `$scion_modify_app` requests until a steward or admin grants them
+  `write`. To disallow user-driven edits, do not grant `write`, instruct the
+  agent not to accept edit requests, and omit free-form text actions from
+  `scion-app.json`.
+- **Reserved Hub action:** Modification requests arrive with the reserved
+  action name `$scion_modify_app` (never declared in `scion-app.json` and never
+  routed to deterministic exec handlers) and input `{"instructions": "..."}`.
+- **Handling a modify request:**
+  1. Fetch the request with `scion artifact app get <artifact-id> <request-id> --format json`.
+  2. Update the app bundle and publish a new version of the artifact:
+     `scion artifact publish <dir> --version-of scion://artifact/<artifact-id> --app`
+     (add `--entry <entry.html>` if the entry file is not `index.html`, and
+     `--note "..."` to describe the update).
+  3. Keep `state.fields` backward-compatible so existing `artifact_app_state`
+     carries over across the reload (or update shared state afterward with
+     `scion artifact app state set` against the new version).
+  4. Respond to the original request with a short plain-text summary (do not
+     include `"state"` on `$scion_modify_app` responses):
+     `{"result": {"summary": "Added country flag emojis next to each city."}}`
+     (or `{"error": "cannot_answer"}` if you decline or cannot apply the change).
+- **Safe reload:** When the new version is published, viewers see a reload
+  banner in the app panel with an **Auto-reload on idle / Manual** toggle and
+  an always-available **Reload now** button. Reloading remounts the app
+  controller against the new version and resets `autoConfirm` (`SEC-12472-2`).

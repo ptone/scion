@@ -2832,6 +2832,7 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!app) return false;
     if (app.pendingProposal !== null) return true;
     if (app.submitting) return true;
+    if (app.modifyComposerOpen || app.modifySubmitting) return true;
     if (app.activeRequest !== null && !isTerminalAppRequest(app.activeRequest.state)) {
       return true;
     }
@@ -2978,7 +2979,12 @@ export class ScionPageArtifactDetail extends LitElement {
   private onStandaloneAppStateChange = (
     e: CustomEvent<{ state: ArtifactAppStateSnapshot | null }>
   ): void => {
-    this.standaloneAppState = e.detail?.state ?? null;
+    const snap = e.detail?.state ?? null;
+    this.standaloneAppState = snap;
+    if (snap && snap.observedCurrentSeq > 0) {
+      this.noteSeq(snap.observedCurrentSeq);
+      this.onLiveSeqObserved(snap.observedCurrentSeq);
+    }
   };
 
   private renderLiveControls(): TemplateResult | typeof nothing {
@@ -6697,11 +6703,28 @@ export class ScionPageArtifactDetail extends LitElement {
               .stateDeclared=${this.appState.stateDeclared}
               .autoConfirm=${this.appState.autoConfirm}
               .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
+              .canModify=${this.appState.canModify}
+              .modifyComposerOpen=${this.appState.modifyComposerOpen}
+              .modifySubmitting=${this.appState.modifySubmitting}
+              .modifyError=${this.appState.modifyError}
+              .availableSeq=${this.latestSeq > v.seq ? this.latestSeq : 0}
+              .liveRefreshEnabled=${this.canShowLiveToggle}
+              .liveRefreshActive=${this.liveEnabled}
+              .deferredReload=${this.liveEnabled &&
+              this.seq === 0 &&
+              this.pendingLiveReloadSeq > v.seq}
+              .refreshing=${this.refreshing}
               @app-panel-close=${this.onAppPanelClose}
               @app-panel-retry=${(): void => void this.appController?.refreshActiveRequestStatus()}
               @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
               @app-panel-autoconfirm-change=${(e: CustomEvent<{ enabled: boolean }>): void =>
                 this.appController?.setAutoConfirm(Boolean(e.detail?.enabled))}
+              @app-modify-open=${(): void => this.appController?.openModifyComposer()}
+              @app-modify-close=${(): void => this.appController?.closeModifyComposer()}
+              @app-modify-submit=${(e: CustomEvent<{ instructions: string }>): void =>
+                void this.appController?.submitModifyRequest(e.detail?.instructions ?? '')}
+              @app-live-toggle=${this.onToggleLive}
+              @app-live-reload=${this.onLiveReloadClick}
             ></scion-app-panel>`
           : nothing}
         ${this.appState?.pendingProposal
@@ -7183,6 +7206,10 @@ export class ScionPageArtifactDetail extends LitElement {
       this.appController = loaded.createController((snap) => {
         const prevTimedOut = this.appState?.bridgeTimedOut ?? false;
         this.appState = snap;
+        if (snap.observedCurrentSeq > 0) {
+          this.noteSeq(snap.observedCurrentSeq);
+          this.onLiveSeqObserved(snap.observedCurrentSeq);
+        }
         if (
           snap.bridgeTimedOut &&
           !prevTimedOut &&

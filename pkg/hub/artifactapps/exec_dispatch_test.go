@@ -584,3 +584,77 @@ func TestDispatcher_ExecRouting_CrashTimeoutBusyAndNoLLMFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestDispatcher_WildcardExecHandlerDoesNotCaptureModifyAction(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	st := openTestArtifactStore(t)
+	artID, verID := seedAppArtifact(t, st, now)
+
+	argv := []string{"/home/scion/handlers/wildcard.sh"}
+	if _, err := st.UpsertAppHandler(ctx, artifacts.UpsertAppHandlerInput{
+		ArtifactID:   artID,
+		Action:       artifacts.AppHandlerWildcardAction,
+		OwnerAgentID: "agent-1",
+		ProjectID:    "proj-1",
+		Argv:         argv,
+		ArgvDigest:   agentcontrol.ExecArgvDigest(argv),
+		Workdir:      artifacts.DefaultAppHandlerWorkdir,
+		TimeoutS:     30,
+		Now:          now,
+	}); err != nil {
+		t.Fatalf("UpsertAppHandler(*): %v", err)
+	}
+
+	snapJSON, _ := json.Marshal(artifacts.AppAuthoritySnapshot{
+		PrincipalKind:  artifacts.PrincipalKindUser,
+		PrincipalID:    "user-editor",
+		CredentialKind: "session",
+		ProjectID:      "proj-1",
+	})
+	req, _, err := st.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+		ArtifactID:        artID,
+		VersionID:         verID,
+		Seq:               1,
+		ProjectID:         "proj-1",
+		ViewerID:          "user-editor",
+		TargetAgentID:     "agent-1",
+		ManifestDigest:    "digest-1",
+		AuthoritySnapshot: string(snapJSON),
+		OperationID:       "00000000-0000-4000-8000-000000000201",
+		IntentDigest:      "intent-modify-wildcard",
+		Action:            artifacts.AppActionModify,
+		InputJSON:         `{"instructions":"Add flag emojis"}`,
+		Now:               now,
+	})
+	if err != nil {
+		t.Fatalf("AdmitAppRequest($scion_modify_app): %v", err)
+	}
+
+	refTransport := &fakeTransport{
+		placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+	}
+	execTransport := &fakeExecTransport{
+		placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+	}
+	disp := NewDispatcher(Deps{
+		ArtifactStore:  func() artifacts.Store { return st },
+		FeatureEnabled: func() bool { return true },
+		Transport:      refTransport,
+		ExecTransport:  execTransport,
+		RevalidateViewer: func(_ context.Context, _, _ string, _ artifacts.AppAuthoritySnapshot) (bool, error) {
+			return true, nil
+		},
+		Now: func() time.Time { return now },
+	})
+
+	if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+		t.Fatalf("DispatchTargetOnce: %v", err)
+	}
+	if len(execTransport.starts) != 0 {
+		t.Fatalf("wildcard exec handler must not capture %s; got StartExec=%+v", artifacts.AppActionModify, execTransport.starts)
+	}
+	if len(refTransport.dispatched) != 1 || refTransport.dispatched[0].RequestID != req.ID {
+		t.Fatalf("expected LLM reference delivery for %s, got dispatched=%+v", req.ID, refTransport.dispatched)
+	}
+}

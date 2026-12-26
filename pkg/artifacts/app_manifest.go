@@ -55,6 +55,41 @@ const (
 	AppStateScopeViewer = "viewer"
 )
 
+// AppActionModify is the reserved Hub-owned action name used for trusted-chrome
+// in-app modification requests (POST /api/v1/artifacts/{id}/app/modify). It
+// cannot be declared in scion-app.json because appIdentifierPattern requires a
+// leading ASCII letter.
+const AppActionModify = "$scion_modify_app"
+
+// IsReservedAppAction reports whether action is a Hub-owned reserved action
+// (prefixed with "$") that cannot be declared in scion-app.json or routed to
+// deterministic exec handlers.
+func IsReservedAppAction(action string) bool {
+	return strings.HasPrefix(action, "$")
+}
+
+// ModifyAppActionContract returns the built-in typed schema for reserved
+// Hub-owned in-app modification requests.
+func ModifyAppActionContract() AppActionContract {
+	return AppActionContract{
+		Name:  AppActionModify,
+		Label: "Modify app",
+		Mode:  AppActionModeTyped,
+		Input: map[string]AppFieldSchema{
+			"instructions": {
+				Kind:      AppFieldKindString,
+				MaxLength: MaxAppStringLength,
+			},
+		},
+		Output: map[string]AppFieldSchema{
+			"summary": {
+				Kind:      AppFieldKindString,
+				MaxLength: MaxAppStringLength,
+			},
+		},
+	}
+}
+
 var appIdentifierPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 // AppFieldKind discriminates the four allowed field schema shapes in manifest v1.

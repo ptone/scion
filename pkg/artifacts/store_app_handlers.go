@@ -304,7 +304,12 @@ func (s *sqlStore) DeleteAppHandler(ctx context.Context, artifactID, action stri
 
 // ResolveAppHandler implements Store. It returns the exact-action handler if
 // registered, falling back to the wildcard ("*") handler, or ErrNotFound.
+// Hub-owned reserved actions (such as $scion_modify_app) never resolve to
+// deterministic exec handlers, including wildcard ("*") handlers.
 func (s *sqlStore) ResolveAppHandler(ctx context.Context, artifactID, action string) (*AppHandler, error) {
+	if IsReservedAppAction(action) {
+		return nil, ErrNotFound
+	}
 	h, err := scanAppHandler(s.db.QueryRowContext(ctx, s.rebind(`SELECT
 		artifact_id, action, owner_agent_id, project_id,
 		argv_json, argv_digest, workdir, timeout_s, updated_at
