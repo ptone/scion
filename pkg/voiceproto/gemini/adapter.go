@@ -291,7 +291,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stateMu.Lock()
 				a.stats.ToolCallsReceived++
 				a.stateMu.Unlock()
-				return voiceproto.ProviderPlan{ReadCall: rc}, nil
+				return voiceproto.ProviderPlan{
+					ReadCall: rc,
+					Evidence: &voiceproto.InputEvidence{
+						Source:      "gemini_input_transcription",
+						Unavailable: true,
+					},
+				}, nil
 			}
 			allowPropose := a.cfg.MemoryEnabled
 			allowList := a.cfg.MemoryEnabled
