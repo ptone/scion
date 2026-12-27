@@ -182,3 +182,22 @@ func TestComponent_DisconnectPrincipalRun_IsRunBound(t *testing.T) {
 	assert.Equal(t, 1, mux.LiveViewerCount())
 	expectOpen(t, src, wsHuman, 0x34, "unrelated human after unbound fence")
 }
+
+// TestComponent_CheckLiveViewerRun_IsRunBound: a connection is a valid
+// transfer target for its principal only when it was authenticated for the
+// run the check names; an empty run accepts any connection of the principal.
+func TestComponent_CheckLiveViewerRun_IsRunBound(t *testing.T) {
+	gate := NewInputGate(1, 1, NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x55)))
+	gate.SetInstanceID("alloc-run-check")
+	gate.RegisterViewer("conn-run1", "agent-1", "agent", "operator", "run-1")
+	gate.RegisterViewer("conn-human", "user-1", "human", "owner", "")
+
+	require.NoError(t, gate.CheckLiveViewerRun("alloc-run-check", "conn-run1", "agent-1", "run-1"))
+	require.NoError(t, gate.CheckLiveViewerRun("alloc-run-check", "conn-run1", "agent-1", ""))
+	require.NoError(t, gate.CheckLiveViewer("alloc-run-check", "conn-run1", "agent-1"))
+	err := gate.CheckLiveViewerRun("alloc-run-check", "conn-run1", "agent-1", "run-2")
+	require.ErrorIs(t, err, ErrTargetConnectionUnavailable, "a superseded run's connection is not a target for the current run")
+	err = gate.CheckLiveViewerRun("alloc-run-check", "conn-human", "user-1", "run-1")
+	require.ErrorIs(t, err, ErrTargetConnectionUnavailable, "a human connection carries no run")
+	require.NoError(t, gate.CheckLiveViewerRun("alloc-run-check", "conn-human", "user-1", ""))
+}

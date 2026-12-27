@@ -203,6 +203,20 @@ func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desk
 	return alloc.Mux.CheckLiveViewer(allocationID, connectionID, principalID)
 }
 
+// CheckLiveViewerRun is CheckLiveViewer that also requires the connection to
+// be bound to runID when runID is non-empty.
+func (a *LocalBrokerAdapter) CheckLiveViewerRun(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, runID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.CheckLiveViewerRun(allocationID, connectionID, principalID, runID)
+}
+
 // ActivateControl enables principalID on the host input gate for allocationID,
 // controlGen, and explicit live drivingConnID, and schedules full-frame
 // renewal for connected viewers.

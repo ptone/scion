@@ -330,6 +330,18 @@ func (m *SessionMultiplexer) CheckLiveViewer(allocationID, connectionID, princip
 	return m.gate.CheckLiveViewer(allocationID, connectionID, principalID)
 }
 
+// CheckLiveViewerRun is CheckLiveViewer that also requires the connection to
+// be bound to runID when runID is non-empty.
+func (m *SessionMultiplexer) CheckLiveViewerRun(allocationID, connectionID, principalID, runID string) error {
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("%w: desktop session closed", ErrTargetConnectionUnavailable)
+	}
+	return m.gate.CheckLiveViewerRun(allocationID, connectionID, principalID, runID)
+}
+
 // ActivateOperator activates principalID on the host gate for allocationID,
 // expectedGen, and an active drivingConnID belonging to principalID, and
 // immediately schedules full-frame renewal for connected viewers so idle
@@ -662,7 +674,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			evicted = old
 		}
 		m.viewers[viewerID] = vc
-		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
+		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role, ident.RunID)
 		latest = m.latestFrame
 		registered = true
 		m.mu.Unlock()

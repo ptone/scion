@@ -48,6 +48,9 @@ type fenceFixture struct {
 	mgr     *desktop.BrokerDesktopManager
 	desk    DesktopResponse
 	agentID string
+	// run is the run the agent client's credential is bound to; agent
+	// requests and streams authenticate with it.
+	run string
 }
 
 const (
@@ -70,7 +73,7 @@ func newFenceFixture(t *testing.T, slug string) *fenceFixture {
 	_ = resp.Body.Close()
 
 	env.seedAgent(t, proj.ID, fenceAgent)
-	f := &fenceFixture{env: env, proj: proj, broker: broker, src: src, mgr: mgr, desk: d, agentID: fenceAgent}
+	f := &fenceFixture{env: env, proj: proj, broker: broker, src: src, mgr: mgr, desk: d, agentID: fenceAgent, run: fenceRun1}
 	f.setAgent(func(a *store.Agent) { a.Phase = string(state.PhaseRunning); a.RunID = fenceRun1 })
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", fenceOwner, store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: fenceAgent, PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
@@ -90,8 +93,33 @@ func (f *fenceFixture) suspendAgentRow() {
 	f.setAgent(func(a *store.Agent) { a.Phase = string(state.PhaseSuspended) })
 }
 
+// resumeAgentRow records a new live run on the row and hands the agent
+// client a credential for it.
 func (f *fenceFixture) resumeAgentRow(runID string) {
 	f.setAgent(func(a *store.Agent) { a.Phase = string(state.PhaseRunning); a.RunID = runID })
+	f.run = runID
+}
+
+// runFor is the authenticated run a caller sends: the agent client's run,
+// nothing for a human.
+func (f *fenceFixture) runFor(principal, kind string) string {
+	if kind == store.DesktopPrincipalAgent && principal == f.agentID {
+		return f.run
+	}
+	return ""
+}
+
+// agentDo sends a desktop request as the agent client with its run.
+func (f *fenceFixture) agentDo(t *testing.T, action string, body any) *http.Response {
+	t.Helper()
+	return f.env.doJSONRun(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/"+action, f.agentID, store.DesktopPrincipalAgent, f.run, body)
+}
+
+// dialAgent opens the agent client's stream with its run.
+func (f *fenceFixture) dialAgent(t *testing.T) (*websocket.Conn, desktop.ObservationMarker) {
+	t.Helper()
+	ws, _, init := dialCorrelatedStreamRun(t, f.env.srv.URL, f.desk.ID, f.agentID, store.DesktopPrincipalAgent, f.run)
+	return ws, init
 }
 
 func (f *fenceFixture) gate() *desktop.InputGate {
@@ -111,10 +139,16 @@ func (f *fenceFixture) stored(t *testing.T) *store.Desktop {
 
 func (f *fenceFixture) control(t *testing.T, action, principal, kind string, req ControlRequest) *http.Response {
 	t.Helper()
-	return f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/"+action, principal, kind, req)
+	return f.env.doJSONRun(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/"+action, principal, kind, f.runFor(principal, kind), req)
 }
 
 func (f *fenceFixture) errCode(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	return decodeErrCode(t, resp)
+}
+
+// decodeErrCode reads the error code of an error response body and closes it.
+func decodeErrCode(t *testing.T, resp *http.Response) string {
 	t.Helper()
 	defer func() { _ = resp.Body.Close() }()
 	var body map[string]any
@@ -128,6 +162,21 @@ func (f *fenceFixture) errCode(t *testing.T, resp *http.Response) string {
 		}
 	}
 	return ""
+}
+
+// expectStreamRefused asserts a stream dial by the caller is refused before
+// the upgrade and returns the refusal's status and error code.
+func expectStreamRefused(t *testing.T, srvURL, desktopID, principal, kind, runID string) (int, string) {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, streamHeaders(principal, kind, runID))
+	if err == nil {
+		_ = ws.Close()
+		t.Fatal("stream must be refused before the upgrade")
+	}
+	require.ErrorIs(t, err, websocket.ErrBadHandshake)
+	require.NotNil(t, resp)
+	return resp.StatusCode, decodeErrCode(t, resp)
 }
 
 // ownerTakes connects owner-1 and takes control; the owner's stream and the
@@ -152,10 +201,13 @@ func (f *fenceFixture) passToAgent(t *testing.T, agentConn string) *http.Respons
 func (f *fenceFixture) agentReady(t *testing.T, ws *websocket.Conn, connID string) {
 	t.Helper()
 	m := fenceReadCurrentMarker(t, f.gate(), ws, connID)
-	ack := ackStreamMarker(t, f.env, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent, m)
+	ack := f.agentDo(t, "control/ack-observation", AckObservationRequest{
+		ConnectionID: m.ConnectionID, CorrelationToken: m.CorrelationToken, ObservationSeq: m.ObservationSeq,
+		SessionGeneration: m.SessionGeneration, ControlGeneration: m.ControlGeneration, Width: m.Width, Height: m.Height,
+	})
 	require.Equal(t, http.StatusOK, ack.StatusCode)
 	_ = ack.Body.Close()
-	confirm := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/confirm-target", fenceAgent, store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-main"})
+	confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
 	require.Equal(t, http.StatusOK, confirm.StatusCode)
 	_ = confirm.Body.Close()
 }
@@ -167,7 +219,7 @@ func (f *fenceFixture) agentReady(t *testing.T, ws *websocket.Conn, connID strin
 func (f *fenceFixture) handoffToAgent(t *testing.T) (ownerWS, agentWS *websocket.Conn, agentConn string, gen int64) {
 	t.Helper()
 	ownerWS, _ = f.ownerTakes(t)
-	agentWS, _, agentInit := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+	agentWS, agentInit := f.dialAgent(t)
 	resp := f.passToAgent(t, agentInit.ConnectionID)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
@@ -311,14 +363,14 @@ func TestComponent_AgentFence_SuspendWithRetainedSocket(t *testing.T) {
 	// Resume under run-2: the preserved grant admits the stream, but control
 	// is not restored and input is refused until a fresh explicit transfer.
 	f.resumeAgentRow(fenceRun2)
-	agentWS2, _, init2 := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+	agentWS2, init2 := f.dialAgent(t)
 	assert.True(t, f.stored(t).ControlPaused, "resume must not restore control")
 	curGen := f.stored(t).ControlGeneration
 	require.NoError(t, agentWS2.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'q')))
 	require.Eventually(t, func() bool {
 		return f.gate().MetricsSnapshot()[curGen].RejectedByReason[desktop.RejectControlPaused] >= 1
 	}, 2*time.Second, 10*time.Millisecond)
-	confirm := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/confirm-target", fenceAgent, store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-main"})
+	confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
 	assert.Equal(t, http.StatusForbidden, confirm.StatusCode, "no target confirmation without an active transfer")
 	_ = confirm.Body.Close()
 
@@ -359,7 +411,7 @@ func TestComponent_AgentFence_SuspendRacesPendingPass(t *testing.T) {
 			alloc := f.stored(t).AllocationID
 			ownerWS, _ := f.ownerTakes(t)
 			defer func() { _ = ownerWS.Close() }()
-			agentWS, _, agentInit := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+			agentWS, agentInit := f.dialAgent(t)
 
 			var once sync.Once
 			var fenceErr error
@@ -382,7 +434,7 @@ func TestComponent_AgentFence_SuspendRacesPendingPass(t *testing.T) {
 			if !tc.writeRow {
 				f.suspendAgentRow()
 			}
-			confirm := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/confirm-target", fenceAgent, store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-main"})
+			confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
 			assert.Equal(t, http.StatusConflict, confirm.StatusCode)
 			assert.Equal(t, "agent_not_live", f.errCode(t, confirm))
 			assert.Empty(t, f.src.InjectedEvents(), "no input was admitted during or after the pending transfer")
@@ -400,14 +452,13 @@ func TestComponent_AgentFence_SuspendRacesPendingPass(t *testing.T) {
 // confirmation, closes its retained stream on the periodic recheck and
 // refuses a reconnect.
 func TestComponent_AgentFence_SuspendedAgentRefusedFailClosed(t *testing.T) {
-	prev := streamRevalidateInterval
-	streamRevalidateInterval = 100 * time.Millisecond
-	t.Cleanup(func() { streamRevalidateInterval = prev })
+	prev := setStreamRevalidateInterval(100 * time.Millisecond)
+	t.Cleanup(func() { setStreamRevalidateInterval(prev) })
 
 	f := newFenceFixture(t, "fence-failclosed")
 	ownerWS, _ := f.ownerTakes(t)
 	defer func() { _ = ownerWS.Close() }()
-	agentWS, _, agentInit := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+	agentWS, agentInit := f.dialAgent(t)
 
 	f.suspendAgentRow()
 
@@ -418,7 +469,7 @@ func TestComponent_AgentFence_SuspendedAgentRefusedFailClosed(t *testing.T) {
 	assert.Equal(t, fenceOwner, cur.ActiveOperatorID, "the owner keeps control")
 	assert.Empty(t, cur.PendingOperatorID)
 
-	confirm := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/confirm-target", fenceAgent, store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-main"})
+	confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
 	assert.Equal(t, http.StatusConflict, confirm.StatusCode)
 	assert.Equal(t, "agent_not_live", f.errCode(t, confirm))
 
@@ -426,33 +477,10 @@ func TestComponent_AgentFence_SuspendedAgentRefusedFailClosed(t *testing.T) {
 	expectStreamClosed(t, agentWS, "suspended agent stream on recheck")
 	assert.Equal(t, fenceOwner, f.stored(t).ActiveOperatorID, "closing the agent's stream leaves the owner driving")
 
-	// A reconnect by the suspended agent is refused at registration.
-	wsURL := "ws" + strings.TrimPrefix(f.env.srv.URL, "http") + "/api/v1/desktops/" + f.desk.ID + "/stream"
-	hdr := http.Header{}
-	hdr.Set("X-Test-Principal-ID", fenceAgent)
-	hdr.Set("X-Test-Principal-Kind", store.DesktopPrincipalAgent)
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ws.Close() })
-	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-	closed := false
-	for i := 0; i < 8 && !closed; i++ {
-		mt, data, rerr := ws.ReadMessage()
-		if rerr != nil {
-			closed = true
-			break
-		}
-		// Answer the RFB handshake so the server reaches its registration recheck.
-		switch {
-		case mt == websocket.BinaryMessage && string(data) == desktop.RFBProtocolVersion38:
-			_ = ws.WriteMessage(websocket.BinaryMessage, []byte(desktop.RFBProtocolVersion38))
-		case mt == websocket.BinaryMessage && len(data) >= 2 && data[1] == desktop.RFBSecurityNone:
-			_ = ws.WriteMessage(websocket.BinaryMessage, []byte{desktop.RFBSecurityNone})
-		case mt == websocket.BinaryMessage && len(data) == 4:
-			_ = ws.WriteMessage(websocket.BinaryMessage, []byte{1})
-		}
-	}
-	assert.True(t, closed, "a suspended agent must not get a served stream")
+	// A reconnect by the suspended agent is refused before the upgrade.
+	status, code := expectStreamRefused(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent, f.run)
+	assert.Equal(t, http.StatusConflict, status)
+	assert.Equal(t, "agent_not_live", code)
 
 	// Once paused, the suspended agent cannot Take either.
 	pause := f.control(t, "pause", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{})
@@ -484,7 +512,7 @@ func TestComponent_AgentFence_LateOldRunCleanupKeepsReplacement(t *testing.T) {
 	replace := func() {
 		f.resumeAgentRow(fenceRun2)
 		var init2 desktop.ObservationMarker
-		agentWS2, _, init2 = dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+		agentWS2, init2 = f.dialAgent(t)
 		o, _ := f.ownerTakes(t)
 		t.Cleanup(func() { _ = o.Close() })
 		resp := f.passToAgent(t, init2.ConnectionID)
@@ -542,7 +570,7 @@ func TestComponent_AgentFence_UnrelatedHumanDriverPreserved(t *testing.T) {
 	require.Equal(t, http.StatusOK, ack.StatusCode)
 	_ = ack.Body.Close()
 	assertAcceptedEdit(t, f.gate(), ownerWS, gen, 'h')
-	agentWS, _, _ := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent)
+	agentWS, _ := f.dialAgent(t)
 
 	f.suspendAgentRow()
 	require.NoError(t, f.env.handler.FenceAgentRun(context.Background(), fenceAgent, fenceRun1))
@@ -580,17 +608,299 @@ func TestComponent_AgentFence_BrokerUnreachableIsUnconfirmed(t *testing.T) {
 	assert.True(t, cur.ControlPaused, "the Hub row is paused regardless")
 	assert.Empty(t, cur.ActiveOperatorID)
 	assert.Greater(t, cur.ControlGeneration, gen)
+	assert.Equal(t, store.DesktopStatusFenceUnconfirmed, cur.Status, "the unconfirmed fence is recorded durably")
 	_, pErr := f.env.st.GetDesktopParticipant(context.Background(), f.desk.ID, fenceAgent)
 	require.NoError(t, pErr)
 
 	// No new authority while the host is unreachable; once reachable the
-	// owner's fresh Take advances the host past the fenced generation.
+	// owner's fresh Take first reconciles the host (the agent's retained
+	// connection is closed) and then succeeds.
 	take := f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
-	assert.Equal(t, http.StatusServiceUnavailable, take.StatusCode)
-	_ = take.Body.Close()
+	assert.Equal(t, http.StatusConflict, take.StatusCode)
+	assert.Equal(t, "fence_unconfirmed", f.errCode(t, take))
 	f.env.adapter.SetBrokerUnreachable(f.broker.ID, false)
 	take = f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
 	require.Equal(t, http.StatusOK, take.StatusCode)
 	_ = take.Body.Close()
 	assert.Equal(t, fenceOwner, f.gate().Status().ActiveOperatorID)
+	assert.Equal(t, store.DesktopStatusRunning, f.stored(t).Status)
+}
+
+// TestComponent_AgentFence_MissingRunIdentityRefused: an agent caller whose
+// credential carries no run identity is refused fail-closed on the stream
+// and on every control endpoint, even though the agent row is live and
+// current; the same caller with its run is served. Human callers are
+// unaffected.
+func TestComponent_AgentFence_MissingRunIdentityRefused(t *testing.T) {
+	f := newFenceFixture(t, "fence-norun")
+	ownerWS, _ := f.ownerTakes(t)
+	defer func() { _ = ownerWS.Close() }()
+
+	status, code := expectStreamRefused(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent, "")
+	assert.Equal(t, http.StatusConflict, status)
+	assert.Equal(t, "agent_run_required", code)
+
+	noRun := func(action string, body any) *http.Response {
+		return f.env.doJSONRun(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/"+action, fenceAgent, store.DesktopPrincipalAgent, "", body)
+	}
+	for _, tc := range []struct {
+		action string
+		body   any
+	}{
+		{"take", ControlRequest{ConnectionID: "any"}},
+		{"pass", ControlRequest{TargetPrincipalID: fenceOwner, ConnectionID: "any"}},
+		{"confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}},
+	} {
+		resp := noRun(tc.action, tc.body)
+		assert.Equal(t, http.StatusConflict, resp.StatusCode, tc.action)
+		assert.Equal(t, "agent_run_required", f.errCode(t, resp), tc.action)
+	}
+	assert.Equal(t, fenceOwner, f.stored(t).ActiveOperatorID, "the owner keeps control")
+
+	// With its run the same agent is served and receives a fresh transfer.
+	agentWS, init := f.dialAgent(t)
+	resp := f.passToAgent(t, init.ConnectionID)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+	f.agentReady(t, agentWS, init.ConnectionID)
+	assertAcceptedEdit(t, f.gate(), agentWS, f.stored(t).ControlGeneration, 'k')
+}
+
+// TestComponent_AgentFence_SupersededRunRefused: once run-2 is the agent's
+// current run, a run-1 credential is refused on reconnect, Take and
+// confirm-target; a run-1 connection that is still open is never a transfer
+// target; the periodic recheck closes it; and a run-2 credential streams and
+// receives a fresh explicit transfer.
+func TestComponent_AgentFence_SupersededRunRefused(t *testing.T) {
+	t.Run("stale_credential_and_connection_refused", func(t *testing.T) {
+		f := newFenceFixture(t, "fence-stale")
+		ownerWS, agentWS, agentConn, _ := f.handoffToAgent(t)
+		defer func() { _ = ownerWS.Close() }()
+
+		// Run-2 becomes current (a missed fence left run-1's socket open);
+		// the test client still holds the run-1 credential.
+		f.setAgent(func(a *store.Agent) { a.RunID = fenceRun2 })
+
+		status, code := expectStreamRefused(t, f.env.srv.URL, f.desk.ID, fenceAgent, store.DesktopPrincipalAgent, fenceRun1)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, "stale_run", code)
+		confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
+		assert.Equal(t, http.StatusConflict, confirm.StatusCode)
+		assert.Equal(t, "stale_run", f.errCode(t, confirm))
+
+		// The owner pauses and takes; run-1's open connection is not a valid
+		// target for run-2, and run-1's Take is refused.
+		pause := f.control(t, "pause", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{})
+		require.Equal(t, http.StatusOK, pause.StatusCode)
+		_ = pause.Body.Close()
+		take := f.control(t, "take", fenceAgent, store.DesktopPrincipalAgent, ControlRequest{ConnectionID: agentConn})
+		assert.Equal(t, http.StatusConflict, take.StatusCode)
+		assert.Equal(t, "stale_run", f.errCode(t, take))
+		o2, _ := f.ownerTakes(t)
+		defer func() { _ = o2.Close() }()
+		pass := f.passToAgent(t, agentConn)
+		assert.Equal(t, http.StatusConflict, pass.StatusCode)
+		assert.Equal(t, "target_connection_unavailable", f.errCode(t, pass))
+		cur := f.stored(t)
+		assert.Equal(t, fenceOwner, cur.ActiveOperatorID, "the owner keeps control")
+		assert.Empty(t, cur.PendingOperatorID)
+		expectStreamOpen(t, f.src, agentWS, 0x41, "run-1 socket (not yet rechecked) is merely a viewer")
+		assert.Equal(t, fenceOwner, f.gate().Status().ActiveOperatorID)
+
+		// A run-2 credential is served and receives the fresh transfer.
+		f.run = fenceRun2
+		agentWS2, init2 := f.dialAgent(t)
+		pass = f.passToAgent(t, init2.ConnectionID)
+		require.Equal(t, http.StatusOK, pass.StatusCode)
+		_ = pass.Body.Close()
+		f.agentReady(t, agentWS2, init2.ConnectionID)
+		gen2 := f.stored(t).ControlGeneration
+		assertAcceptedEdit(t, f.gate(), agentWS2, gen2, 'n')
+		assert.Equal(t, init2.ConnectionID, f.gate().Status().DrivingConnID, "run-2's own connection drives")
+	})
+
+	t.Run("stale_stream_closed_on_recheck", func(t *testing.T) {
+		prev := setStreamRevalidateInterval(100 * time.Millisecond)
+		t.Cleanup(func() { setStreamRevalidateInterval(prev) })
+
+		f := newFenceFixture(t, "fence-stale-recheck")
+		ownerWS, agentWS, _, gen := f.handoffToAgent(t)
+		defer func() { _ = ownerWS.Close() }()
+		f.setAgent(func(a *store.Agent) { a.RunID = fenceRun2 })
+
+		expectStreamClosed(t, agentWS, "run-1 stream once run-2 is current")
+		cur := f.stored(t)
+		assert.True(t, cur.ControlPaused, "closing the driving stale connection pauses control")
+		assert.Empty(t, cur.ActiveOperatorID)
+		assert.Greater(t, cur.ControlGeneration, gen)
+		assert.True(t, f.gate().Status().ControlPaused)
+		_ = agentWS.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'z'))
+		time.Sleep(50 * time.Millisecond)
+		assert.Equal(t, 1, keyDowns(f.src.InjectedEvents()), "nothing from the stale run after the recheck")
+
+		// Fresh positive control under run-2.
+		f.run = fenceRun2
+		agentWS2, init2 := f.dialAgent(t)
+		o2, _ := f.ownerTakes(t)
+		defer func() { _ = o2.Close() }()
+		pass := f.passToAgent(t, init2.ConnectionID)
+		require.Equal(t, http.StatusOK, pass.StatusCode)
+		_ = pass.Body.Close()
+		f.agentReady(t, agentWS2, init2.ConnectionID)
+		assertAcceptedEdit(t, f.gate(), agentWS2, f.stored(t).ControlGeneration, 'p')
+	})
+}
+
+// TestComponent_AgentFence_UnconfirmedFenceSurvivesRestart: a fence the host
+// could not confirm is recorded durably on the desktop. After a simulated Hub
+// restart (fresh Handlers over the same store and hosts) Take, Pass and
+// confirm-target stay refused while the host still cannot confirm, an
+// owner pause keeps the record, and once the host is reachable the next
+// authority request reconciles it (the agent's retained connection is
+// closed, the host acknowledges a paused generation) and then succeeds; a
+// fresh explicit transfer to the resumed agent works.
+func TestComponent_AgentFence_UnconfirmedFenceSurvivesRestart(t *testing.T) {
+	f := newFenceFixture(t, "fence-restart")
+	alloc := f.stored(t).AllocationID
+	ownerWS, agentWS, agentConn, _ := f.handoffToAgent(t)
+	defer func() { _ = ownerWS.Close() }()
+	ownerInit := func() desktop.ObservationMarker {
+		_, _, init := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceOwner, store.DesktopPrincipalHuman)
+		return init
+	}
+	oi := ownerInit()
+
+	f.env.adapter.SetBrokerUnreachable(f.broker.ID, true)
+	f.suspendAgentRow()
+	require.Error(t, f.env.handler.FenceAgentRun(context.Background(), fenceAgent, fenceRun1))
+	require.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status)
+
+	// Hub restart: nothing in memory survives; the row does.
+	f.env.restart(t)
+	require.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status)
+
+	refused := func(what string, resp *http.Response) {
+		t.Helper()
+		assert.Equal(t, http.StatusConflict, resp.StatusCode, what)
+		assert.Equal(t, "fence_unconfirmed", f.errCode(t, resp), what)
+	}
+	refused("take", f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: oi.ConnectionID}))
+	refused("pass", f.passToAgent(t, agentConn))
+	refused("confirm-target", f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}))
+	f.resumeAgentRow(fenceRun2)
+	refused("confirm-target after resume", f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}))
+	f.suspendAgentRow()
+
+	// An owner pause while the host is unreachable keeps the record.
+	pause := f.control(t, "pause", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{})
+	assert.Equal(t, http.StatusServiceUnavailable, pause.StatusCode)
+	_ = pause.Body.Close()
+	assert.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status)
+	assert.True(t, f.stored(t).ControlPaused)
+
+	// The host is reachable again: the owner's Take reconciles, then succeeds.
+	f.env.adapter.SetBrokerUnreachable(f.broker.ID, false)
+	oi = ownerInit()
+	take := f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: oi.ConnectionID})
+	require.Equal(t, http.StatusOK, take.StatusCode)
+	_ = take.Body.Close()
+	expectStreamClosed(t, agentWS, "retained run-1 stream on reconciliation")
+	cur := f.stored(t)
+	assert.Equal(t, store.DesktopStatusRunning, cur.Status)
+	assert.Equal(t, fenceOwner, cur.ActiveOperatorID)
+	assert.Equal(t, alloc, cur.AllocationID)
+	st := f.gate().Status()
+	assert.Equal(t, fenceOwner, st.ActiveOperatorID)
+	assert.Equal(t, cur.ControlGeneration, st.ControlGeneration, "host and Hub agree after reconciliation")
+	_, pErr := f.env.st.GetDesktopParticipant(context.Background(), f.desk.ID, fenceAgent)
+	require.NoError(t, pErr, "the grant survives")
+
+	// Fresh explicit transfer to the resumed agent under run-2.
+	f.resumeAgentRow(fenceRun2)
+	agentWS2, init2 := f.dialAgent(t)
+	pass := f.passToAgent(t, init2.ConnectionID)
+	require.Equal(t, http.StatusOK, pass.StatusCode)
+	_ = pass.Body.Close()
+	f.agentReady(t, agentWS2, init2.ConnectionID)
+	assertAcceptedEdit(t, f.gate(), agentWS2, f.stored(t).ControlGeneration, 'w')
+}
+
+// TestComponent_AgentFence_PendingPassFencedAfterEligibilityRecheck: the
+// window after the pending transfer's last eligibility recheck and before
+// the conditional commit. In "fence_in_window" the suspension and the full
+// fence land there. In "pending_pause_in_window" only the pause path runs
+// there, with the target's connection left intact: the row pauses solely
+// because the agent is its pending operator, so the commit fails and the
+// agent never drives (the pending-operator clause of
+// pauseControlIfPrincipalActive is exercised on its own).
+func TestComponent_AgentFence_PendingPassFencedAfterEligibilityRecheck(t *testing.T) {
+	t.Run("fence_in_window", func(t *testing.T) {
+		f := newFenceFixture(t, "fence-after-recheck")
+		alloc := f.stored(t).AllocationID
+		ownerWS, _ := f.ownerTakes(t)
+		defer func() { _ = ownerWS.Close() }()
+		agentWS, init := f.dialAgent(t)
+
+		var once sync.Once
+		var fenceErr error
+		var pendingSeen string
+		f.env.handler.SetAfterEligibilityRecheckHook(func() {
+			once.Do(func() {
+				pendingSeen = f.stored(t).PendingOperatorID
+				f.suspendAgentRow()
+				fenceErr = f.env.handler.FenceAgentRun(context.Background(), fenceAgent, fenceRun1)
+			})
+		})
+		resp := f.passToAgent(t, init.ConnectionID)
+		f.env.handler.SetAfterEligibilityRecheckHook(nil)
+		require.NoError(t, fenceErr)
+		assert.Equal(t, fenceAgent, pendingSeen, "the fence ran while the agent was the pending operator")
+		assert.NotEqual(t, http.StatusOK, resp.StatusCode, "the transfer must not complete")
+		_ = resp.Body.Close()
+
+		expectStreamClosed(t, agentWS, "agent stream fenced before commit")
+		f.assertFenced(t, alloc)
+		assert.Empty(t, f.src.InjectedEvents(), "no input was admitted")
+		assert.Empty(t, f.gate().Status().DrivingConnID)
+	})
+
+	t.Run("pending_pause_in_window", func(t *testing.T) {
+		f := newFenceFixture(t, "fence-pause-after-recheck")
+		ownerWS, _ := f.ownerTakes(t)
+		defer func() { _ = ownerWS.Close() }()
+		agentWS, init := f.dialAgent(t)
+
+		var once sync.Once
+		var pauseErr error
+		var genBefore, genAfter int64
+		f.env.handler.SetAfterEligibilityRecheckHook(func() {
+			once.Do(func() {
+				cur := f.stored(t)
+				genBefore = cur.ControlGeneration
+				require.Equal(t, fenceAgent, cur.PendingOperatorID)
+				require.Empty(t, cur.ActiveOperatorID)
+				pauseErr = f.env.handler.pauseControlIfPrincipalActive(context.Background(), f.desk.ID, f.broker.ID, fenceAgent)
+				genAfter = f.stored(t).ControlGeneration
+			})
+		})
+		resp := f.passToAgent(t, init.ConnectionID)
+		f.env.handler.SetAfterEligibilityRecheckHook(nil)
+		require.NoError(t, pauseErr)
+		assert.Greater(t, genAfter, genBefore, "a pending operator is paused")
+		assert.NotEqual(t, http.StatusOK, resp.StatusCode, "the transfer must not complete")
+		_ = resp.Body.Close()
+
+		cur := f.stored(t)
+		assert.True(t, cur.ControlPaused)
+		assert.Empty(t, cur.ActiveOperatorID)
+		assert.Empty(t, cur.PendingOperatorID)
+		st := f.gate().Status()
+		assert.True(t, st.ControlPaused)
+		assert.Empty(t, st.ActiveOperatorID)
+		assert.Empty(t, st.DrivingConnID)
+		expectStreamOpen(t, f.src, agentWS, 0x4d, "the agent's connection was never closed")
+		_ = agentWS.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'm'))
+		time.Sleep(50 * time.Millisecond)
+		assert.Empty(t, f.src.InjectedEvents(), "the agent never drove")
+	})
 }

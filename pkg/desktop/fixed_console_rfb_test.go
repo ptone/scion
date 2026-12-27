@@ -402,7 +402,7 @@ func TestRFBDesktopSizeLiveResize(t *testing.T) {
 	geom := func() (uint16, uint16) { st := mux.Status(); return st.Width, st.Height }
 
 	require.Eventually(t, func() bool { w, h := geom(); return w == 1280 && h == 768 && mux.Status().FrameReady }, 5*time.Second, 10*time.Millisecond)
-	gate.RegisterViewer("v1", "p1", "human", "owner")
+	gate.RegisterViewer("v1", "p1", "human", "owner", "")
 	needs, obs, sg, cg := gate.ViewerNeedsRenewal("v1")
 	_ = needs
 	deliverAndAckForUnitTest(t, gate, "alloc-resize", "v1", "p1", src.LatestFrame())
@@ -494,7 +494,7 @@ func TestInputGateWatchOnly(t *testing.T) {
 	g.SetInstanceID("alloc-wo")
 	g.EnableWatchOnly()
 	g.UpdateFrame(MakeLiveTestFrame(16, 16, 1, 0x20))
-	g.RegisterViewer("v1", "p1", "human", "owner")
+	g.RegisterViewer("v1", "p1", "human", "owner", "")
 
 	require.ErrorIs(t, g.ActivateOperator("alloc-wo", 1, "p1", "human", "v1"), ErrWatchOnly)
 	st := g.Status()
@@ -551,7 +551,7 @@ func TestMuxWatchOnlySourceFixesCapabilityBeforeUse(t *testing.T) {
 	mux := NewSessionMultiplexer("alloc-wo", "wo", 1, 1, src)
 	t.Cleanup(func() { _ = mux.Close() })
 	require.True(t, mux.Gate().WatchOnly())
-	mux.Gate().RegisterViewer("v1", "p1", "human", "owner")
+	mux.Gate().RegisterViewer("v1", "p1", "human", "owner", "")
 	require.ErrorIs(t, mux.ActivateOperator("alloc-wo", 1, "p1", "human", "v1"), ErrWatchOnly)
 }
 

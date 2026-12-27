@@ -367,7 +367,7 @@ func newLiveHarnessWith(t *testing.T, mkFence func(*liveRFBServer) func(context.
 	t.Cleanup(func() { _ = mux.Close() })
 	require.Eventually(t, func() bool { return mux.Status().FrameReady }, 3*time.Second, 10*time.Millisecond)
 	gate := mux.Gate()
-	gate.RegisterViewer("v1", "op-1", "human", "owner")
+	gate.RegisterViewer("v1", "op-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator(liveAlloc, 1, "op-1", "human", "v1"))
 	deliverAndAckForUnitTest(t, gate, liveAlloc, "v1", "op-1", src.LatestFrame())
 	return &liveHarness{srv: srv, src: src, mux: mux, gate: gate}

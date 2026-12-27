@@ -149,6 +149,9 @@ type ViewerSession struct {
 	PrincipalID   string
 	PrincipalKind string
 	Role          string // "owner", "operator", "viewer"
+	// RunID is the agent run the connection was authenticated for; empty
+	// for human connections.
+	RunID string
 
 	// Per-connection monotonic observation sequence invalidated on control
 	// change, late activation, reconnect, explicit reset, geometry/session
@@ -405,10 +408,10 @@ func (g *InputGate) UpdateViewerRoles(principalID, newRole string) {
 }
 
 // RegisterViewer registers a viewer connection with its authenticated
-// principal and role. It starts with RequiredObservationSeq=1 and
-// NeedsRenewal=true (blind input blocked until a valid refresh write completes
-// and is explicitly acknowledged).
-func (g *InputGate) RegisterViewer(viewerID, principalID, principalKind, role string) {
+// principal, role and (for an agent) run. It starts with
+// RequiredObservationSeq=1 and NeedsRenewal=true (blind input blocked until a
+// valid refresh write completes and is explicitly acknowledged).
+func (g *InputGate) RegisterViewer(viewerID, principalID, principalKind, role, runID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.viewers[viewerID] = &ViewerSession{
@@ -416,6 +419,7 @@ func (g *InputGate) RegisterViewer(viewerID, principalID, principalKind, role st
 		PrincipalID:            principalID,
 		PrincipalKind:          principalKind,
 		Role:                   role,
+		RunID:                  runID,
 		RequiredObservationSeq: 1,
 		NeedsRenewal:           true,
 	}
@@ -894,6 +898,13 @@ func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
 // CheckLiveViewer verifies that connectionID is an active, currently connected
 // viewer session on allocationID belonging to principalID.
 func (g *InputGate) CheckLiveViewer(allocationID, connectionID, principalID string) error {
+	return g.CheckLiveViewerRun(allocationID, connectionID, principalID, "")
+}
+
+// CheckLiveViewerRun is CheckLiveViewer that additionally requires, when
+// runID is non-empty, that the connection was authenticated for runID: a
+// connection of a superseded agent run is unavailable as a transfer target.
+func (g *InputGate) CheckLiveViewerRun(allocationID, connectionID, principalID, runID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := g.checkInstanceLocked(allocationID); err != nil {
@@ -908,6 +919,9 @@ func (g *InputGate) CheckLiveViewer(allocationID, connectionID, principalID stri
 	}
 	if v.PrincipalID != principalID {
 		return fmt.Errorf("%w: connection %q belongs to principal %q, not %q", ErrTargetConnectionUnavailable, connectionID, v.PrincipalID, principalID)
+	}
+	if runID != "" && v.RunID != runID {
+		return fmt.Errorf("%w: connection %q is not bound to the current run of principal %q", ErrTargetConnectionUnavailable, connectionID, principalID)
 	}
 	return nil
 }

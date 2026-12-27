@@ -51,6 +51,9 @@ type BrokerAdapter interface {
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
 	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error
+	// CheckLiveViewerRun is CheckLiveViewer that also requires, when runID is
+	// non-empty, that the connection was authenticated for runID.
+	CheckLiveViewerRun(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, runID string) error
 	ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error
 	AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
 	ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error

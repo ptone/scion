@@ -76,6 +76,18 @@ type fenceAdapter struct {
 }
 
 func (a *fenceAdapter) CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error {
+	a.liveCheckBarrier(connectionID)
+	return a.BrokerAdapter.CheckLiveViewer(ctx, brokerID, desktopID, allocationID, connectionID, principalID)
+}
+
+func (a *fenceAdapter) CheckLiveViewerRun(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, runID string) error {
+	a.liveCheckBarrier(connectionID)
+	return a.BrokerAdapter.CheckLiveViewerRun(ctx, brokerID, desktopID, allocationID, connectionID, principalID, runID)
+}
+
+// liveCheckBarrier counts live checks per connection (either form) and
+// blocks on the configured n-th one.
+func (a *fenceAdapter) liveCheckBarrier(connectionID string) {
 	a.mu.Lock()
 	if a.liveChecks == nil {
 		a.liveChecks = map[string]int{}
@@ -88,7 +100,6 @@ func (a *fenceAdapter) CheckLiveViewer(ctx context.Context, brokerID, desktopID,
 		close(b.entered)
 		<-b.release
 	}
-	return a.BrokerAdapter.CheckLiveViewer(ctx, brokerID, desktopID, allocationID, connectionID, principalID)
 }
 
 func (a *fenceAdapter) DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error {
@@ -502,7 +513,7 @@ func (h *fenceHub) expectStreamRefused(token, what string) {
 	})
 	if err != nil {
 		require.NotNil(h.t, resp, what)
-		assert.Contains(h.t, []int{http.StatusUnauthorized, http.StatusForbidden}, resp.StatusCode, what)
+		assert.Contains(h.t, []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict}, resp.StatusCode, what)
 		return
 	}
 	defer func() { _ = ws.Close() }()
@@ -890,4 +901,71 @@ func TestE2E_AgentSuspendFence_DeleteRevokesGrant(t *testing.T) {
 	_ = agentWS.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, 'x'))
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, 1, keyDownsOf(h.src.InjectedEvents()))
+}
+
+// mintCredential issues a production agent credential for runID without
+// touching the agent row (the row keeps its current run).
+func (h *fenceHub) mintCredential(runID string) string {
+	h.t.Helper()
+	tok, cred, err := h.srv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   h.agent.ID,
+		ProjectID: h.proj.ID,
+		AgentName: h.agent.Slug,
+		Scopes:    []hub.AgentTokenScope{hub.AgentTokenScope("project:read"), hub.ScopeAgentStatusUpdate},
+	}, runID)
+	require.NoError(h.t, err)
+	require.NoError(h.t, h.st.CreateAgentCredential(context.Background(), cred))
+	return tok
+}
+
+// TestE2E_AgentSuspendFence_RunIdentityRequired: through the real Hub, an
+// agent credential that carries no run identity, or one of a superseded run
+// while run-2 is current, gets no stream and no control (Take, Pass as
+// caller, confirm-target), while the current run's credential streams and
+// receives a fresh explicit transfer. Refusals are fail-closed whether the
+// Hub's auth layer or the desktops area rejects them first.
+func TestE2E_AgentSuspendFence_RunIdentityRequired(t *testing.T) {
+	h := newFenceHub(t, "run-identity")
+	ownerWS, _ := h.ownerTakes()
+	defer func() { _ = ownerWS.Close() }()
+
+	refusedAll := func(token, what string) {
+		t.Helper()
+		h.expectStreamRefused(token, what+" stream")
+		for _, tc := range []struct {
+			action string
+			body   any
+		}{
+			{"take", desktops.ControlRequest{ConnectionID: "any"}},
+			{"pass", desktops.ControlRequest{TargetPrincipalID: h.observer.ID, ConnectionID: "any"}},
+			{"confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"}},
+		} {
+			resp := h.control(token, tc.action, tc.body)
+			assert.Contains(t, []int{http.StatusUnauthorized, http.StatusConflict}, resp.StatusCode, "%s %s", what, tc.action)
+			code := errCodeOf(t, resp)
+			assert.NotEqual(t, "", code, "%s %s carries an error code", what, tc.action)
+			t.Logf("%s %s: refused with %s", what, tc.action, code)
+		}
+	}
+
+	// A credential without run identity, while the row is live in run-1.
+	refusedAll(h.mintCredential(""), "run-less credential")
+	assert.False(t, h.stored().ControlPaused, "the owner keeps driving")
+
+	// Run-2 becomes current; the run-1 credential is superseded.
+	run1Tok := h.agentTok
+	h.mintAgentRun(fenceRun2)
+	refusedAll(run1Tok, "superseded run-1 credential")
+	cur := h.stored()
+	assert.Empty(t, cur.PendingOperatorID)
+	assert.False(t, cur.ControlPaused, "the owner keeps driving")
+
+	// The current run's credential streams and receives a fresh transfer.
+	agentWS, init := h.dialStream(h.agentTok)
+	resp := h.passToAgent(init.ConnectionID)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+	h.agentReady(agentWS, init.ConnectionID)
+	h.acceptedEdit(agentWS, h.stored().ControlGeneration, 'v')
+	assert.Equal(t, init.ConnectionID, h.gate().Status().DrivingConnID)
 }

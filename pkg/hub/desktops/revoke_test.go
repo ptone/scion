@@ -175,9 +175,8 @@ func TestRevoke_ProjectMemberRemoval_OnlyAffectsThatPrincipal(t *testing.T) {
 // A caller whose project access disappears without any removal event is
 // disconnected by the periodic recheck.
 func TestRevoke_PeriodicRecheck_ProjectAccessLoss(t *testing.T) {
-	old := streamRevalidateInterval
-	streamRevalidateInterval = 50 * time.Millisecond
-	t.Cleanup(func() { streamRevalidateInterval = old })
+	old := setStreamRevalidateInterval(50 * time.Millisecond)
+	t.Cleanup(func() { setStreamRevalidateInterval(old) })
 
 	f := newRevokeFixture(t, "sec8-periodic")
 	f.createDesktop(t, "owner-1")
@@ -194,9 +193,8 @@ func TestRevoke_PeriodicRecheck_ProjectAccessLoss(t *testing.T) {
 
 // Turning hub.desktops off closes already-open streams, not just new dials.
 func TestRevoke_FlagOff_ClosesOpenStreams(t *testing.T) {
-	old := streamRevalidateInterval
-	streamRevalidateInterval = 50 * time.Millisecond
-	t.Cleanup(func() { streamRevalidateInterval = old })
+	old := setStreamRevalidateInterval(50 * time.Millisecond)
+	t.Cleanup(func() { setStreamRevalidateInterval(old) })
 
 	f := newRevokeFixture(t, "flag-off-stream")
 	f.createDesktop(t, "owner-1")

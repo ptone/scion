@@ -153,7 +153,7 @@ func TestSimulation_GrayScreenNegativeControl(t *testing.T) {
 
 	// Register active operator and activate control; input MUST still be blocked.
 	gate := mux.Gate()
-	gate.RegisterViewer("v-op", "user-1", "human", "owner")
+	gate.RegisterViewer("v-op", "user-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("desk-gray", 1, "user-1", "human", "v-op"))
 	assert.Error(t, gate.AckViewerObservationCorrelated("desk-gray", "v-op", "user-1", "forged", 1, 1, 1, 64, 48), "must not ack observation on gray screen")
 
@@ -180,7 +180,7 @@ func TestSimulation_BlindInputBlockingAndFocusRenewal(t *testing.T) {
 	gate := NewInputGate(1, 1, src)
 	gate.SetInstanceID("alloc-blind")
 	gate.UpdateFrame(live)
-	gate.RegisterViewer("v-op", "op-1", "agent", "operator")
+	gate.RegisterViewer("v-op", "op-1", "agent", "operator", "")
 	require.NoError(t, gate.ActivateOperator("alloc-blind", 1, "op-1", "agent", "v-op"))
 
 	// Even as active operator with a live frame, blind input is blocked until
@@ -238,7 +238,7 @@ func TestSimulation_D2_CaptureHealth_HealthyUniformGray_And_StalledNonGray(t *te
 	gate.SetInstanceID("alloc-health")
 	gate.SetClock(func() time.Time { return now })
 	gate.SetCaptureStaleTimeout(5 * time.Second)
-	gate.RegisterViewer("v-op", "user-1", "human", "owner")
+	gate.RegisterViewer("v-op", "user-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("alloc-health", 1, "user-1", "human", "v-op"))
 
 	// (a) Healthy uniform-gray content MUST NOT false-fail (pixel color alone
@@ -285,9 +285,9 @@ func TestSimulation_ObserverExclusionAndExclusiveHandoffWithModifierRelease(t *t
 	gate.SetInstanceID("alloc-excl")
 	gate.UpdateFrame(live)
 
-	gate.RegisterViewer("v-op1", "op-1", "agent", "operator")
-	gate.RegisterViewer("v-op2", "op-2", "human", "owner")
-	gate.RegisterViewer("v-view", "viewer-1", "human", "viewer")
+	gate.RegisterViewer("v-op1", "op-1", "agent", "operator", "")
+	gate.RegisterViewer("v-op2", "op-2", "human", "owner", "")
+	gate.RegisterViewer("v-view", "viewer-1", "human", "viewer", "")
 
 	require.NoError(t, gate.ActivateOperator("alloc-excl", 1, "op-1", "agent", "v-op1"))
 	deliverAndAckForUnitTest(t, gate, "alloc-excl", "v-op1", "op-1", live)
@@ -539,7 +539,7 @@ func TestComponent_RFBCaptureSource_RealTCPLoopbackFanOut(t *testing.T) {
 	}, 3*time.Second, 20*time.Millisecond)
 
 	gate := mux.Gate()
-	gate.RegisterViewer("v1", "op-1", "human", "owner")
+	gate.RegisterViewer("v1", "op-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("desk-rfb", 1, "op-1", "human", "v1"))
 	deliverAndAckForUnitTest(t, gate, "desk-rfb", "v1", "op-1", src.LatestFrame())
 
@@ -757,7 +757,7 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 		}, 2*time.Second, 15*time.Millisecond)
 
 		gate := mux.Gate()
-		gate.RegisterViewer("v1", "op-1", "human", "owner")
+		gate.RegisterViewer("v1", "op-1", "human", "owner", "")
 		require.NoError(t, gate.ActivateOperator("desk-idle-live", 1, "op-1", "human", "v1"))
 		deliverAndAckForUnitTest(t, gate, "desk-idle-live", "v1", "op-1", src.LatestFrame())
 
@@ -833,7 +833,7 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 		}, 2*time.Second, 15*time.Millisecond)
 
 		gate := mux.Gate()
-		gate.RegisterViewer("v1", "op-1", "human", "owner")
+		gate.RegisterViewer("v1", "op-1", "human", "owner", "")
 		require.NoError(t, gate.ActivateOperator("desk-stalled", 1, "op-1", "human", "v1"))
 		deliverAndAckForUnitTest(t, gate, "desk-stalled", "v1", "op-1", src.LatestFrame())
 
@@ -861,8 +861,8 @@ func TestSimulation_MultiTabOperatorDisconnect(t *testing.T) {
 	})
 
 	gate.SetInstanceID("alloc-tab")
-	gate.RegisterViewer("tab-1", "op-1", "human", "owner")
-	gate.RegisterViewer("tab-2", "op-1", "human", "owner")
+	gate.RegisterViewer("tab-1", "op-1", "human", "owner", "")
+	gate.RegisterViewer("tab-2", "op-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("alloc-tab", 1, "op-1", "human", "tab-1"))
 
 	// Closing second tab MUST NOT pause active operator while tab-1 remains connected.
@@ -890,7 +890,7 @@ func TestSimulation_DuplicatePauseOnActivatedGenerationNeverUndoesActivation(t *
 	assert.True(t, ack2.Applied)
 	assert.True(t, ack2.Paused)
 
-	gate.RegisterViewer("v-win", "op-winner", "human", "operator")
+	gate.RegisterViewer("v-win", "op-winner", "human", "operator", "")
 	require.NoError(t, gate.ActivateOperator("alloc-dup", 2, "op-winner", "human", "v-win"))
 	deliverAndAckForUnitTest(t, gate, "alloc-dup", "v-win", "op-winner", live)
 
@@ -921,7 +921,7 @@ func TestSimulation_InstanceIdentityFence_WrongAllocationIDRejected(t *testing.T
 	gate := NewInputGate(1, 1, src)
 	gate.SetInstanceID("alloc-A")
 	gate.UpdateFrame(live)
-	gate.RegisterViewer("v-1", "op-1", "agent", "operator")
+	gate.RegisterViewer("v-1", "op-1", "agent", "operator", "")
 
 	// Pause with valid generation (2) but wrong allocation_id MUST fail with zero mutation.
 	_, err := gate.PauseAndAcknowledge("alloc-B", 2)
@@ -971,8 +971,8 @@ func TestSimulation_SameGenerationPrincipalReActivationRejected(t *testing.T) {
 	_, err := gate.PauseAndAcknowledge("alloc-samegen", 2)
 	require.NoError(t, err)
 
-	gate.RegisterViewer("c1", "op-1", "human", "operator")
-	gate.RegisterViewer("c2", "op-2", "human", "operator")
+	gate.RegisterViewer("c1", "op-1", "human", "operator", "")
+	gate.RegisterViewer("c2", "op-2", "human", "operator", "")
 
 	// First activation at G=2 for op-1 succeeds.
 	require.NoError(t, gate.ActivateOperator("alloc-samegen", 2, "op-1", "human", "c1"))
@@ -1227,8 +1227,8 @@ func TestSimulation_ExclusiveDrivingConnectionAcrossTabs(t *testing.T) {
 	gate.SetOnHostPause(func(ack ControlAck) { hostPauses++ })
 
 	// Two tabs (c1, c2) of the SAME active principal.
-	gate.RegisterViewer("c1", "op-1", "human", "owner")
-	gate.RegisterViewer("c2", "op-1", "human", "owner")
+	gate.RegisterViewer("c1", "op-1", "human", "owner", "")
+	gate.RegisterViewer("c2", "op-1", "human", "owner", "")
 
 	// Reject empty drivingConnID (no first-to-ack fallback).
 	assert.Error(t, gate.ActivateOperator("alloc-tabs", 1, "op-1", "human", ""), "empty driving_conn_id must be rejected")
@@ -1275,8 +1275,8 @@ func TestSimulation_HeldPointerButtonsReleasedOnPauseAndDisconnect(t *testing.T)
 	gate.SetInstanceID("alloc-ptr")
 	gate.UpdateFrame(live)
 
-	gate.RegisterViewer("cA", "op-A", "human", "owner")
-	gate.RegisterViewer("cB", "op-B", "human", "operator")
+	gate.RegisterViewer("cA", "op-A", "human", "owner", "")
+	gate.RegisterViewer("cB", "op-B", "human", "operator", "")
 
 	// 1. Driver A presses pointer button (mask=0x01) at (120, 80); pause via
 	// PauseAndAcknowledge MUST inject ButtonMask=0 at (120, 80) before driver B's
@@ -1501,7 +1501,7 @@ func TestSimulation_FailClosedEmptyPrincipalAndRandFailure(t *testing.T) {
 	gate := NewInputGate(1, 1, src)
 	gate.SetInstanceID("alloc-fc")
 	gate.UpdateFrame(live)
-	gate.RegisterViewer("v-1", "op-1", "human", "owner")
+	gate.RegisterViewer("v-1", "op-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("alloc-fc", 1, "op-1", "human", "v-1"))
 
 	// 1. Fail closed on crypto/rand failure: CompleteFrameWrite returns ok=false
@@ -1605,7 +1605,7 @@ func TestComponent_RFBCaptureSource_WedgedUpstreamWriteDeadlineNoDeadlock(t *tes
 	}, 2*time.Second, 15*time.Millisecond)
 
 	gate := mux.Gate()
-	gate.RegisterViewer("v1", "op-1", "human", "owner")
+	gate.RegisterViewer("v1", "op-1", "human", "owner", "")
 	require.NoError(t, gate.ActivateOperator("alloc-wedged", 1, "op-1", "human", "v1"))
 	deliverAndAckForUnitTest(t, gate, "alloc-wedged", "v1", "op-1", src.LatestFrame())
 
@@ -2011,7 +2011,7 @@ func TestSimulation_ActivateOperator_RejectsUnavailableOrMismatchedConnection(t 
 	assert.Empty(t, gate.Status().ActiveOperatorID)
 
 	// 2. Connection belonging to a different principal must fail with ErrTargetConnectionUnavailable.
-	gate.RegisterViewer("conn-op2", "op-2", "human", "operator")
+	gate.RegisterViewer("conn-op2", "op-2", "human", "operator", "")
 	err = gate.CheckLiveViewer("alloc-live-check", "conn-op2", "op-1")
 	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
 	err = gate.ActivateOperator("alloc-live-check", 1, "op-1", "human", "conn-op2")
@@ -2020,7 +2020,7 @@ func TestSimulation_ActivateOperator_RejectsUnavailableOrMismatchedConnection(t 
 	assert.Empty(t, gate.Status().ActiveOperatorID)
 
 	// 3. Disconnected connection must fail with ErrTargetConnectionUnavailable.
-	gate.RegisterViewer("conn-op1", "op-1", "human", "operator")
+	gate.RegisterViewer("conn-op1", "op-1", "human", "operator", "")
 	require.NoError(t, gate.CheckLiveViewer("alloc-live-check", "conn-op1", "op-1"))
 	gate.UnregisterViewer("conn-op1")
 	err = gate.ActivateOperator("alloc-live-check", 1, "op-1", "human", "conn-op1")
