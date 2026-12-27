@@ -167,7 +167,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control",
 		Domain:      "desktop",
-		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. An agent principal never takes control on its own: take is 403 agent_self_take_forbidden for an agent on a free or occupied desktop, before any reservation; an agent receives control only when the active driver passes it and then confirms its target. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/take", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/pass", Method: "POST"},

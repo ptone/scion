@@ -1001,7 +1001,22 @@ func (h *Handlers) rejectIfWatchOnly(w http.ResponseWriter, r *http.Request, d *
 	return true
 }
 
+// ErrCodeAgentSelfTakeForbidden is the error code of a POST /control/take by
+// an agent principal. An agent receives desktop control only by an explicit
+// transfer from the active driver (POST /control/pass followed by the agent's
+// confirm-target); it never takes control on its own, whether the desktop is
+// free or occupied and whatever its participant role.
+const ErrCodeAgentSelfTakeForbidden = "agent_self_take_forbidden"
+
 func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
+	// Refused before any participant lookup, reservation or generation
+	// change, so a refused agent Take leaves no trace in control state.
+	if caller.PrincipalKind == store.DesktopPrincipalAgent {
+		writeErr(w, http.StatusForbidden, ErrCodeAgentSelfTakeForbidden,
+			"agents cannot take desktop control on their own; the active driver must pass control to the agent")
+		return
+	}
+
 	var req ControlRequest
 	if err := decodeBoundedJSON(w, r, &req, true); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
