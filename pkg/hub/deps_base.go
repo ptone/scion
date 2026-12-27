@@ -292,10 +292,15 @@ func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool)
 		}, true
 	}
 	if ag := GetAgentIdentityFromContext(ctx); ag != nil {
+		runID := ""
+		if claims := GetAgentFromContext(ctx); claims != nil {
+			runID = claims.RunID
+		}
 		return desktops.Caller{
 			PrincipalID:   ag.ID(),
 			PrincipalKind: store.DesktopPrincipalAgent,
 			IsAdmin:       false,
+			RunID:         runID,
 		}, true
 	}
 	return desktops.Caller{}, false
@@ -363,4 +368,54 @@ func desktopByIDHandler(s *Server) http.HandlerFunc {
 
 func desktopsArea(s *Server) *desktops.Handlers {
 	return desktops.NewHandlers(desktopDeps{s: s})
+}
+
+// desktopFenceTimeout bounds one desktop lifecycle fence: the host
+// acknowledgments of a co-located broker are in-memory, so only a stuck
+// store hits it.
+const desktopFenceTimeout = 10 * time.Second
+
+// fenceAgentDesktops fences the desktop control and streams held by
+// agentID's run runID after a lifecycle writer moved that run out of the
+// active phases (explicit or idle suspend, stop, a broker-reported stop,
+// error or halt). It runs synchronously, on a context detached from the
+// caller's cancellation and bounded by desktopFenceTimeout, so the fence
+// lands before the writer returns; it never fails the caller. A host that
+// could not confirm the fence is logged, with the Hub row already paused so
+// no new authority is granted without reconciliation. A Hub without a
+// desktop broker adapter has no desktop host to fence.
+func fenceAgentDesktops(ctx context.Context, s *Server, agentID, runID, action string) {
+	if s == nil || s.desktopBrokerAdapter == nil || agentID == "" {
+		return
+	}
+	_ = runBestEffortCleanupStep(ctx, desktopFenceTimeout, nil,
+		"fence_agent_desktops", "Recovered panic fencing desktops after agent "+action,
+		[]any{"agent_id", agentID, "run_id", runID},
+		func(fenceCtx context.Context) error {
+			if err := desktopsArea(s).FenceAgentRun(fenceCtx, agentID, runID); err != nil {
+				slog.Warn("desktop fence after agent "+action+" not fully confirmed",
+					"agent_id", agentID, "run_id", runID, "error", err)
+			}
+			return nil
+		})
+}
+
+// revokeAgentDesktops removes a deleted agent's desktop participant grants
+// in projectID and fences every stream and control it held, as a removed
+// project member's are. Deletion, unlike suspension, ends the agent's
+// eligibility, so the grants go with it.
+func revokeAgentDesktops(ctx context.Context, s *Server, projectID, agentID string) {
+	if s == nil || s.desktopBrokerAdapter == nil || agentID == "" || projectID == "" {
+		return
+	}
+	_ = runBestEffortCleanupStep(ctx, desktopFenceTimeout, nil,
+		"revoke_agent_desktops", "Recovered panic revoking desktops after agent delete",
+		[]any{"agent_id", agentID, "project_id", projectID},
+		func(revokeCtx context.Context) error {
+			if err := desktopsArea(s).RevokeProjectMember(revokeCtx, projectID, agentID); err != nil {
+				slog.Warn("desktop revocation after agent delete not fully confirmed",
+					"agent_id", agentID, "project_id", projectID, "error", err)
+			}
+			return nil
+		})
 }
