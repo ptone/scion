@@ -498,11 +498,18 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
-	// Add agent Operator and human Viewer.
+	// Add agent Operator, human Operator and human Viewer.
 	env.seedAgent(t, proj.ID, "agent-qa")
+	env.seedUser(t, "op-2")
 	env.seedUser(t, "viewer-1")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "agent-qa", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "op-2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
@@ -532,18 +539,29 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "inactive owner cannot pass control")
 	_ = resp.Body.Close()
 
-	// Connect real correlated WS viewers for owner-1 and agent-qa so live-viewer
-	// activation checks succeed with realistic connection IDs.
+	// Connect real correlated WS viewers for owner-1, op-2 and agent-qa so
+	// live-viewer activation checks succeed with realistic connection IDs.
 	ownerStreamWS, _, ownerInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
 	defer func() { _ = ownerStreamWS.Close() }()
+	op2StreamWS, _, op2InitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "op-2", store.DesktopPrincipalHuman)
+	defer func() { _ = op2StreamWS.Close() }()
 	agentStreamWS, _, agentInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-qa", store.DesktopPrincipalAgent)
 	defer func() { _ = agentStreamWS.Close() }()
 
-	// Competing concurrent take requests against gen=1: the human owner wins;
-	// the agent operator is refused outright (an agent never takes control on
-	// its own, it only receives it through pass), so it is neither a winner
-	// nor a 409 loser.
+	// The agent operator's own take is refused outright, with a live stream
+	// and on a free desktop: an agent only receives control through pass.
 	gen1 := int64(1)
+	agentTake := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-qa", store.DesktopPrincipalAgent, ControlRequest{ExpectedGeneration: &gen1, ConnectionID: agentInitMarker.ConnectionID})
+	assert.Equal(t, http.StatusForbidden, agentTake.StatusCode)
+	var agentTakeErr struct {
+		Error apiError `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(agentTake.Body).Decode(&agentTakeErr))
+	_ = agentTake.Body.Close()
+	assert.Equal(t, "agent_self_take_forbidden", agentTakeErr.Error.Code)
+
+	// Competing concurrent human take requests against gen=1: strictly ONE
+	// wins the conditional commit, the other is rejected with 409.
 	var wg sync.WaitGroup
 	type takeOutcome struct {
 		status int
@@ -552,7 +570,7 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	results := make(chan takeOutcome, 2)
 	for _, p := range []struct{ id, kind, conn string }{
 		{"owner-1", store.DesktopPrincipalHuman, ownerInitMarker.ConnectionID},
-		{"agent-qa", store.DesktopPrincipalAgent, agentInitMarker.ConnectionID},
+		{"op-2", store.DesktopPrincipalHuman, op2InitMarker.ConnectionID},
 	} {
 		wg.Add(1)
 		go func(pid, pkind, cid string) {
@@ -572,18 +590,18 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	}
 	wg.Wait()
 	close(results)
-	var okCount, agentRefusedCount int
+	var okCount, conflictCount int
 	for out := range results {
 		switch out.status {
 		case http.StatusOK:
 			okCount++
-		case http.StatusForbidden:
-			agentRefusedCount++
-			assert.Equal(t, "agent_self_take_forbidden", out.code)
+		case http.StatusConflict:
+			conflictCount++
+			assert.Equal(t, "control_occupied", out.code)
 		}
 	}
 	assert.Equal(t, 1, okCount, "exactly one competing take must win")
-	assert.Equal(t, 1, agentRefusedCount, "the agent's own take must be refused with 403 agent_self_take_forbidden")
+	assert.Equal(t, 1, conflictCount, "competing take loser must receive 409 Conflict")
 
 	// Ensure owner-1 is the active driver before testing pass validation & host unreachable.
 	curState, err := env.st.GetDesktop(context.Background(), d.ID)
