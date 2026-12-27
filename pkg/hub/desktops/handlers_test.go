@@ -498,11 +498,18 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
-	// Add agent Operator and human Viewer.
+	// Add agent Operator, human Operator and human Viewer.
 	env.seedAgent(t, proj.ID, "agent-qa")
+	env.seedUser(t, "op-2")
 	env.seedUser(t, "viewer-1")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "agent-qa", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "op-2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
@@ -532,38 +539,65 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "inactive owner cannot pass control")
 	_ = resp.Body.Close()
 
-	// Connect real correlated WS viewers for owner-1 and agent-qa so live-viewer
-	// activation checks succeed with realistic connection IDs.
+	// Connect real correlated WS viewers for owner-1, op-2 and agent-qa so
+	// live-viewer activation checks succeed with realistic connection IDs.
 	ownerStreamWS, _, ownerInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
 	defer func() { _ = ownerStreamWS.Close() }()
+	op2StreamWS, _, op2InitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "op-2", store.DesktopPrincipalHuman)
+	defer func() { _ = op2StreamWS.Close() }()
 	agentStreamWS, _, agentInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-qa", store.DesktopPrincipalAgent)
 	defer func() { _ = agentStreamWS.Close() }()
 
-	// Competing concurrent take requests against gen=1: strictly ONE wins!
+	// The agent operator's own take is refused outright, with a live stream
+	// and on a free desktop: an agent only receives control through pass.
 	gen1 := int64(1)
+	agentTake := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-qa", store.DesktopPrincipalAgent, ControlRequest{ExpectedGeneration: &gen1, ConnectionID: agentInitMarker.ConnectionID})
+	assert.Equal(t, http.StatusForbidden, agentTake.StatusCode)
+	var agentTakeErr struct {
+		Error apiError `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(agentTake.Body).Decode(&agentTakeErr))
+	_ = agentTake.Body.Close()
+	assert.Equal(t, "agent_self_take_forbidden", agentTakeErr.Error.Code)
+
+	// Competing concurrent human take requests against gen=1: strictly ONE
+	// wins the conditional commit, the other is rejected with 409.
 	var wg sync.WaitGroup
-	results := make(chan int, 2)
+	type takeOutcome struct {
+		status int
+		code   string
+	}
+	results := make(chan takeOutcome, 2)
 	for _, p := range []struct{ id, kind, conn string }{
 		{"owner-1", store.DesktopPrincipalHuman, ownerInitMarker.ConnectionID},
-		{"agent-qa", store.DesktopPrincipalAgent, agentInitMarker.ConnectionID},
+		{"op-2", store.DesktopPrincipalHuman, op2InitMarker.ConnectionID},
 	} {
 		wg.Add(1)
 		go func(pid, pkind, cid string) {
 			defer wg.Done()
 			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", pid, pkind, ControlRequest{ExpectedGeneration: &gen1, ConnectionID: cid})
-			results <- r.StatusCode
-			_ = r.Body.Close()
+			defer func() { _ = r.Body.Close() }()
+			out := takeOutcome{status: r.StatusCode}
+			if r.StatusCode != http.StatusOK {
+				var eb struct {
+					Error apiError `json:"error"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&eb)
+				out.code = eb.Error.Code
+			}
+			results <- out
 		}(p.id, p.kind, p.conn)
 	}
 	wg.Wait()
 	close(results)
 	var okCount, conflictCount int
-	for code := range results {
-		switch code {
+	for out := range results {
+		switch out.status {
 		case http.StatusOK:
 			okCount++
 		case http.StatusConflict:
 			conflictCount++
+			assert.Equal(t, "control_occupied", out.code)
 		}
 	}
 	assert.Equal(t, 1, okCount, "exactly one competing take must win")
@@ -794,15 +828,36 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Agent opens stream, takes control with explicit connection_id, observes renewed frame, confirms target via Hub route!
+	// Agent opens stream. Its own take is refused even on a free desktop with a
+	// live stream: an agent receives control only through the active driver's
+	// pass. The owner takes and passes to the agent, which then observes the
+	// renewed frame and confirms its target via the Hub route.
 	agentWS, _, agentInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-1", store.DesktopPrincipalAgent, ControlRequest{
 		ConnectionID: agentInitMarker.ConnectionID,
 	})
-	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	_, agentMarker := readStreamFrameAndMarker(t, agentWS)
+	ownerHandoffWS, _, ownerHandoffMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
+	defer func() { _ = ownerHandoffWS.Close() }()
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{
+		ConnectionID: ownerHandoffMarker.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{
+		TargetPrincipalID: "agent-1", ConnectionID: agentInitMarker.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var passed DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&passed))
+	_ = resp.Body.Close()
+	require.Equal(t, "agent-1", passed.ActiveOperatorID)
+
+	// The owner's take already renewed every viewer's frame; the agent must
+	// observe the renewal of the generation it now drives.
+	agentMarker := readMarkerAtControlGen(t, agentWS, passed.ControlGeneration)
 	// Confirm target BEFORE observation ack -> 409 Conflict.
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
@@ -1809,12 +1864,14 @@ func TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpe
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
-	// Enroll human operator op-1, agent operator agent-1, and viewer viewer-1.
+	// Enroll human operators op-1 and op-2, agent operator agent-1, and viewer viewer-1.
 	env.seedUser(t, "op-1")
+	env.seedUser(t, "op-2")
 	env.seedAgent(t, proj.ID, "agent-1")
 	env.seedUser(t, "viewer-1")
 	for _, p := range []AddParticipantRequest{
 		{PrincipalID: "op-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
+		{PrincipalID: "op-2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
 		{PrincipalID: "agent-1", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator},
 		{PrincipalID: "viewer-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer},
 	} {
@@ -1827,10 +1884,36 @@ func TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpe
 	defer func() { _ = wsOp1A.Close() }()
 	wsOp1B, _, mOp1B := dialCorrelatedStream(t, env.srv.URL, d.ID, "op-1", store.DesktopPrincipalHuman)
 	defer func() { _ = wsOp1B.Close() }()
+	wsOp2, _, mOp2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "op-2", store.DesktopPrincipalHuman)
+	defer func() { _ = wsOp2.Close() }()
 	wsAgent, _, mAgent := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
 	defer func() { _ = wsAgent.Close() }()
 	wsViewer, _, mViewer := dialCorrelatedStream(t, env.srv.URL, d.ID, "viewer-1", store.DesktopPrincipalHuman)
 	defer func() { _ = wsViewer.Close() }()
+
+	// 0. Agent operator take on the FREE desktop, with a live stream connection,
+	// is refused with 403 agent_self_take_forbidden and leaves control state
+	// (paused, generation) untouched: an agent only receives control by pass.
+	assertAgentSelfTakeRefused := func(label string) {
+		t.Helper()
+		before, err := env.st.GetDesktop(context.Background(), d.ID)
+		require.NoError(t, err)
+		ar := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-1", store.DesktopPrincipalAgent, ControlRequest{ConnectionID: mAgent.ConnectionID})
+		assert.Equal(t, http.StatusForbidden, ar.StatusCode, label)
+		var eb struct {
+			Error apiError `json:"error"`
+		}
+		require.NoError(t, json.NewDecoder(ar.Body).Decode(&eb))
+		_ = ar.Body.Close()
+		assert.Equal(t, "agent_self_take_forbidden", eb.Error.Code, label)
+		after, err := env.st.GetDesktop(context.Background(), d.ID)
+		require.NoError(t, err)
+		assert.Equal(t, before.ControlGeneration, after.ControlGeneration, "%s: refused agent take must not change the generation", label)
+		assert.Equal(t, before.ControlPaused, after.ControlPaused, "%s: refused agent take must not change the paused state", label)
+		assert.Equal(t, before.ActiveOperatorID, after.ActiveOperatorID, "%s: refused agent take must not change the active operator", label)
+		assert.Equal(t, before.PendingOperatorID, after.PendingOperatorID, "%s: refused agent take must not reserve a pending operator", label)
+	}
+	assertAgentSelfTakeRefused("free desktop")
 
 	// 1. Viewer ack-observation succeeds without granting control.
 	ackV := ackStreamMarker(t, env, d.ID, "viewer-1", store.DesktopPrincipalHuman, mViewer)
@@ -1851,7 +1934,7 @@ func TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpe
 	resCh := make(chan takeRes, 2)
 	for _, c := range []struct{ pid, kind, cid string }{
 		{"op-1", store.DesktopPrincipalHuman, mOp1A.ConnectionID},
-		{"agent-1", store.DesktopPrincipalAgent, mAgent.ConnectionID},
+		{"op-2", store.DesktopPrincipalHuman, mOp2.ConnectionID},
 	} {
 		wg.Add(1)
 		go func(pid, kind, cid string) {
@@ -1893,10 +1976,13 @@ func TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpe
 	require.Equal(t, http.StatusOK, r.StatusCode)
 	_ = r.Body.Close()
 
-	// 3. Competing Take while active — from another operator AND from a sibling
-	// tab of the same account — MUST return 409 control_occupied.
+	// 3. Competing Take while active — from another human operator AND from a
+	// sibling tab of the same account — MUST return 409 control_occupied. The
+	// agent operator's take on the OCCUPIED desktop is refused with 403
+	// agent_self_take_forbidden (not 409) and changes nothing.
+	assertAgentSelfTakeRefused("occupied desktop")
 	for _, c := range []struct{ label, pid, kind, cid string }{
-		{"other-operator", "agent-1", store.DesktopPrincipalAgent, mAgent.ConnectionID},
+		{"other-operator", "op-2", store.DesktopPrincipalHuman, mOp2.ConnectionID},
 		{"sibling-tab-same-account", "op-1", store.DesktopPrincipalHuman, mOp1B.ConnectionID},
 	} {
 		cr := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", c.pid, c.kind, ControlRequest{ConnectionID: c.cid})
@@ -2224,6 +2310,28 @@ func (e *testEnv) seedCapturingBroker(t *testing.T, projectID string) (*store.Ru
 	})
 	e.adapter.RegisterBroker(b.ID, mgr)
 	return b, src, mgr
+}
+
+// readMarkerAtControlGen reads stream messages until a marker carrying the
+// wanted control generation arrives.
+func readMarkerAtControlGen(t *testing.T, ws *websocket.Conn, want int64) desktop.ObservationMarker {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		mt, data, err := ws.ReadMessage()
+		_ = ws.SetReadDeadline(time.Time{})
+		require.NoError(t, err)
+		if mt != websocket.TextMessage {
+			continue
+		}
+		var m desktop.ObservationMarker
+		if json.Unmarshal(data, &m) == nil && m.Type == desktop.ObservationMarkerMessageType && m.ControlGeneration == want {
+			return m
+		}
+	}
+	t.Fatalf("no marker at control generation %d", want)
+	return desktop.ObservationMarker{}
 }
 
 // readMarkerAtSessionGen reads stream messages until a marker carrying the

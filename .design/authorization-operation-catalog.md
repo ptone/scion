@@ -637,13 +637,13 @@
 - [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.continuity.read](#voicecontinuityread) — Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
-- [desktop.list](#desktoplist) — List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.list](#desktoplist) — List the live desktops of a project with sanitized control state and participants. Needs project read access; an agent principal additionally sees only the desktops it holds a current agent participant grant on (none: an empty list). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.create](#desktopcreate) — Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project update access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
-- [desktop.read](#desktopread) — Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.read](#desktopread) — Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404, and for an agent principal so is a desktop it holds no current agent participant grant on (the same answer as a missing desktop). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.delete](#desktopdelete) — Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded; repeat deletes are idempotent
 - [desktop.participant.add](#desktopparticipantadd) — Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.participant.remove](#desktopparticipantremove) — Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
-- [desktop.control](#desktopcontrol) — Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.control](#desktopcontrol) — Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. An agent principal never takes control on its own: take is 403 agent_self_take_forbidden for an agent on a free or occupied desktop, before any reservation; an agent receives control only when the active driver passes it and then confirms its target. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.stream](#desktopstream) — Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
 ---
@@ -24334,7 +24334,7 @@
 
 **Domain:** desktop
 
-**Description:** List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+**Description:** List the live desktops of a project with sanitized control state and participants. Needs project read access; an agent principal additionally sees only the desktops it holds a current agent participant grant on (none: an empty list). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
 ### Entry Points
 
@@ -24403,7 +24403,7 @@
 
 **Domain:** desktop
 
-**Description:** Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+**Description:** Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404, and for an agent principal so is a desktop it holds no current agent participant grant on (the same answer as a missing desktop). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
 ### Entry Points
 
@@ -24545,7 +24545,7 @@
 
 **Domain:** desktop
 
-**Description:** Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+**Description:** Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. An agent principal never takes control on its own: take is 403 agent_self_take_forbidden for an agent on a free or occupied desktop, before any reservation; an agent receives control only when the active driver passes it and then confirms its target. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
 ### Entry Points
 
@@ -24575,6 +24575,7 @@
 
 - `pkg/hub/desktops:TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpectedGen`
 - `pkg/hub/desktops:TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected`
+- `pkg/hub/desktopse2e:TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl`
 
 ---
 
@@ -24607,6 +24608,7 @@
 ### Tests
 
 - `pkg/hub/desktops:TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource`
+- `pkg/hub/desktopse2e:TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl`
 
 ---
 

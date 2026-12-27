@@ -20,7 +20,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.list",
 		Domain:      "desktop",
-		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access; an agent principal additionally sees only the desktops it holds a current agent participant grant on (none: an empty list). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktops", Method: "GET"},
 		},
@@ -67,7 +67,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.read",
 		Domain:      "desktop",
-		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404, and for an agent principal so is a desktop it holds no current agent participant grant on (the same answer as a missing desktop). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}", Method: "GET"},
 		},
@@ -167,7 +167,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control",
 		Domain:      "desktop",
-		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. An agent principal never takes control on its own: take is 403 agent_self_take_forbidden for an agent on a free or occupied desktop, before any reservation; an agent receives control only when the active driver passes it and then confirms its target. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/take", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/pass", Method: "POST"},
@@ -186,6 +186,7 @@ var desktopOperations = []OperationSpec{
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpectedGen"},
 			{Package: "pkg/hub/desktops", Function: "TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected"},
+			{Package: "pkg/hub/desktopse2e", Function: "TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl"},
 		},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
@@ -206,6 +207,7 @@ var desktopOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource"},
+			{Package: "pkg/hub/desktopse2e", Function: "TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl"},
 		},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
