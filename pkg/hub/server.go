@@ -1975,6 +1975,12 @@ func (s *Server) recordStopStatus(ctx context.Context, agentID, runID, action st
 		(upd.Phase != string(state.PhaseSuspended) || upd.SuspendReason != string(state.SuspendReasonIdle)) {
 		s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonAgentStopped)
 	}
+	// The stopped run's desktop control and streams end with it, even when
+	// its socket is still open; the fence is bound to runID so it never
+	// touches a newer run (ptone/scion#13015).
+	if upd.Phase != "" && !state.Phase(upd.Phase).IsActivePhase() {
+		fenceAgentDesktops(ctx, s, agentID, runID, action)
+	}
 	return true, nil
 }
 

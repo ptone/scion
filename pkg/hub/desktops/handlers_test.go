@@ -189,7 +189,37 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 		adapter:       adapter,
 	}
 	h := NewHandlers(deps)
+	srv := newEnvServer(t, h)
 
+	return &testEnv{
+		st:      pstore,
+		pstore:  pstore,
+		deps:    deps,
+		handler: h,
+		adapter: adapter,
+		srv:     srv,
+	}
+}
+
+// restart simulates a Hub restart for the desktops area: fresh Deps and
+// Handlers (no in-memory state carried over) on the same durable store and
+// the same broker adapter (the hosts keep running). The old server is closed.
+func (e *testEnv) restart(t *testing.T) {
+	t.Helper()
+	e.srv.Close()
+	deps := &testDeps{
+		st:            e.pstore,
+		globalEnabled: e.deps.GlobalDesktopsExperimentEnabled(),
+		adapter:       e.adapter,
+	}
+	e.deps = deps
+	e.handler = NewHandlers(deps)
+	e.srv = newEnvServer(t, e.handler)
+}
+
+// newEnvServer serves h behind the test caller headers.
+func newEnvServer(t *testing.T, h *Handlers) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	withHeaderCaller := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +233,7 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 					PrincipalID:   pid,
 					PrincipalKind: pkind,
 					IsAdmin:       r.Header.Get("X-Test-Is-Admin") == "true",
+					RunID:         r.Header.Get("X-Test-Run-ID"),
 				})
 				r = r.WithContext(ctx)
 			}
@@ -222,15 +253,7 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-
-	return &testEnv{
-		st:      pstore,
-		pstore:  pstore,
-		deps:    deps,
-		handler: h,
-		adapter: adapter,
-		srv:     srv,
-	}
+	return srv
 }
 
 func (e *testEnv) seedProject(t *testing.T, slug string, labels map[string]string) *store.Project {
@@ -278,6 +301,7 @@ func (e *testEnv) seedAgent(t *testing.T, projectID, id string) *store.Agent {
 		Name:      id,
 		ProjectID: projectID,
 		Phase:     "running",
+		RunID:     testAgentRun(id),
 	}
 	if _, err := uuid.Parse(id); err == nil {
 		require.NoError(t, e.st.CreateAgent(context.Background(), ag))
@@ -322,7 +346,26 @@ func (e *testEnv) seedBroker(t *testing.T, projectID, name string, supported, en
 	return b, mgr
 }
 
+// testAgentRun is the run seedAgent records for agent id, and the run the
+// legacy agent-caller helpers authenticate with.
+func testAgentRun(id string) string { return "run-" + id }
+
+// callerRun is the authenticated run the legacy helpers send for a caller:
+// an agent's seeded run, nothing for a human.
+func callerRun(principalID, principalKind string) string {
+	if principalKind == store.DesktopPrincipalAgent {
+		return testAgentRun(principalID)
+	}
+	return ""
+}
+
 func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind string, body any) *http.Response {
+	t.Helper()
+	return e.doJSONRun(t, method, path, principalID, principalKind, callerRun(principalID, principalKind), body)
+}
+
+// doJSONRun is doJSON with the caller's authenticated agent run identity.
+func (e *testEnv) doJSONRun(t *testing.T, method, path, principalID, principalKind, runID string, body any) *http.Response {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -335,6 +378,9 @@ func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind 
 	}
 	if principalKind != "" {
 		req.Header.Set("X-Test-Principal-Kind", principalKind)
+	}
+	if runID != "" {
+		req.Header.Set("X-Test-Run-ID", runID)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
@@ -349,12 +395,28 @@ func dialAuthenticatedStream(t *testing.T, srvURL, desktopID, principalID, princ
 
 func dialCorrelatedStream(t *testing.T, srvURL, desktopID, principalID, principalKind string) (*websocket.Conn, []byte, desktop.ObservationMarker) {
 	t.Helper()
-	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
+	return dialCorrelatedStreamRun(t, srvURL, desktopID, principalID, principalKind, callerRun(principalID, principalKind))
+}
+
+// streamHeaders are the test caller headers for a stream dial, with the
+// caller's authenticated agent run identity when runID is set.
+func streamHeaders(principalID, principalKind, runID string) http.Header {
 	hdr := http.Header{}
 	hdr.Set("X-Test-Principal-ID", principalID)
 	hdr.Set("X-Test-Principal-Kind", principalKind)
+	if runID != "" {
+		hdr.Set("X-Test-Run-ID", runID)
+	}
 	hdr.Set(desktop.ObservationMarkerHeader, "1")
-	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	return hdr
+}
+
+// dialCorrelatedStreamRun is dialCorrelatedStream for a caller with the
+// authenticated agent run identity runID.
+func dialCorrelatedStreamRun(t *testing.T, srvURL, desktopID, principalID, principalKind, runID string) (*websocket.Conn, []byte, desktop.ObservationMarker) {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, streamHeaders(principalID, principalKind, runID))
 	require.NoError(t, err, "ws dial failed (resp=%v)", resp)
 	t.Cleanup(func() { _ = ws.Close() })
 

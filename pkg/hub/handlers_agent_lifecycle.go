@@ -267,6 +267,12 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	if status.Phase != "" && !heldMessageTargetPhaseEligible(status.Phase) {
 		s.expireHeldMessagesForAgent(ctx, id, holdFailReasonAgentStopped)
 	}
+	// A self-reported move out of the active phases ends the run's desktop
+	// control and streams (ptone/scion#13015).
+	if result.WrittenPhase != "" && result.WrittenPhase != result.PriorPhase &&
+		!state.Phase(result.WrittenPhase).IsActivePhase() {
+		fenceAgentDesktops(ctx, s, id, result.RunID, "self-reported "+result.WrittenPhase)
+	}
 
 	// A heartbeat-only report writes only last_seen, which no status event
 	// carries, so it publishes nothing and skips the re-read

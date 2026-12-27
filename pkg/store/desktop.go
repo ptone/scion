@@ -32,6 +32,11 @@ const (
 	DesktopStatusDeleting     = "deleting"
 	DesktopStatusDeleted      = "deleted"
 	DesktopStatusError        = "error"
+	// DesktopStatusFenceUnconfirmed marks a desktop whose host-side fence of
+	// an agent run could not be confirmed: control is paused and no new
+	// authority is granted until the Hub reconciles the host, across
+	// restarts (ptone/scion#13015).
+	DesktopStatusFenceUnconfirmed = "fence_unconfirmed"
 )
 
 // Desktop participant roles.

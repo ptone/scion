@@ -83,6 +83,12 @@ type ViewerIdentity struct {
 	PrincipalID   string
 	PrincipalKind string
 	Role          string // "owner", "operator", "viewer"
+	// RunID is the agent run the connection was authorized for (empty for
+	// humans and for agents without a recorded run). A run-bound fence
+	// (DisconnectPrincipalRun) closes only the connections of the fenced
+	// run, so a delayed cleanup for a suspended run never disconnects the
+	// replacement run's connection.
+	RunID string
 }
 
 // outboundFrame binds an encoded RFB framebuffer update to the exact capture
@@ -324,6 +330,18 @@ func (m *SessionMultiplexer) CheckLiveViewer(allocationID, connectionID, princip
 	return m.gate.CheckLiveViewer(allocationID, connectionID, principalID)
 }
 
+// CheckLiveViewerRun is CheckLiveViewer that also requires the connection to
+// be bound to runID when runID is non-empty.
+func (m *SessionMultiplexer) CheckLiveViewerRun(allocationID, connectionID, principalID, runID string) error {
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("%w: desktop session closed", ErrTargetConnectionUnavailable)
+	}
+	return m.gate.CheckLiveViewerRun(allocationID, connectionID, principalID, runID)
+}
+
 // ActivateOperator activates principalID on the host gate for allocationID,
 // expectedGen, and an active drivingConnID belonging to principalID, and
 // immediately schedules full-frame renewal for connected viewers so idle
@@ -418,14 +436,31 @@ func (m *SessionMultiplexer) LiveViewerCount() int {
 // to principalID (used on participant revocation) and pauses control if they
 // were the active operator.
 func (m *SessionMultiplexer) DisconnectPrincipal(principalID string) {
+	m.DisconnectPrincipalRun(principalID, "")
+}
+
+// DisconnectPrincipalRun immediately closes the live viewer streams of
+// principalID that belong to the run runID. Closing the driving connection
+// pauses control on the gate (UnregisterViewer), discarding queued input and
+// releasing held keys and buttons, exactly as a dropped socket does. An
+// empty runID closes every stream of the principal; a viewer registered
+// without a run is closed too (fail closed). Streams of the same principal
+// bound to a different run (the replacement after suspend and resume) are
+// left connected, so a delayed cleanup for an old run cannot disconnect the
+// replacement or pause its control.
+func (m *SessionMultiplexer) DisconnectPrincipalRun(principalID, runID string) {
 	m.mu.Lock()
 	m.revocationEpoch++
 	var toClose []*viewerConn
 	for id, v := range m.viewers {
-		if v.identity.PrincipalID == principalID {
-			toClose = append(toClose, v)
-			delete(m.viewers, id)
+		if v.identity.PrincipalID != principalID {
+			continue
 		}
+		if runID != "" && v.identity.RunID != "" && v.identity.RunID != runID {
+			continue
+		}
+		toClose = append(toClose, v)
+		delete(m.viewers, id)
 	}
 	m.mu.Unlock()
 	for _, v := range toClose {
@@ -639,7 +674,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			evicted = old
 		}
 		m.viewers[viewerID] = vc
-		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
+		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role, ident.RunID)
 		latest = m.latestFrame
 		registered = true
 		m.mu.Unlock()

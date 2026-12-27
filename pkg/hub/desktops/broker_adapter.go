@@ -203,6 +203,20 @@ func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desk
 	return alloc.Mux.CheckLiveViewer(allocationID, connectionID, principalID)
 }
 
+// CheckLiveViewerRun is CheckLiveViewer that also requires the connection to
+// be bound to runID when runID is non-empty.
+func (a *LocalBrokerAdapter) CheckLiveViewerRun(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, runID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.CheckLiveViewerRun(allocationID, connectionID, principalID, runID)
+}
+
 // ActivateControl enables principalID on the host input gate for allocationID,
 // controlGen, and explicit live drivingConnID, and schedules full-frame
 // renewal for connected viewers.
@@ -289,6 +303,22 @@ func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, 
 		return nil
 	}
 	alloc.Mux.DisconnectPrincipal(principalID)
+	return nil
+}
+
+// DisconnectPrincipalRun immediately closes the live viewer streams of
+// principalID that belong to the agent run runID (all of them when runID is
+// empty), leaving the principal's streams under a different run connected.
+func (a *LocalBrokerAdapter) DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	alloc.Mux.DisconnectPrincipalRun(principalID, runID)
 	return nil
 }
 

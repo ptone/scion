@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -45,6 +47,11 @@ type Handlers struct {
 
 	hookMu           sync.RWMutex
 	beforeCommitHook func()
+	afterRecheckHook func()
+	beforeFenceHook  func()
+	// beforeReconcileCommitHook runs inside reconcileUnconfirmedFence after
+	// the host work and before the conditional clear of the record.
+	beforeReconcileCommitHook func()
 
 	deleteMu    sync.Mutex
 	deleteLocks map[string]*desktopDeleteLock
@@ -93,6 +100,35 @@ func (h *Handlers) SetBeforeControlCommitHook(fn func()) {
 	h.hookMu.Lock()
 	defer h.hookMu.Unlock()
 	h.beforeCommitHook = fn
+}
+
+// SetAfterEligibilityRecheckHook installs an optional synchronization hook
+// invoked inside a pending transfer after the last pre-commit eligibility and
+// target liveness recheck and immediately before the conditional DB commit
+// (for deterministic concurrency testing of that window).
+func (h *Handlers) SetAfterEligibilityRecheckHook(fn func()) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.afterRecheckHook = fn
+}
+
+// SetBeforeFenceReconcileCommitHook installs an optional synchronization
+// hook invoked by reconcileUnconfirmedFence after its host work and before
+// the conditional clear of the unconfirmed-fence record (for deterministic
+// concurrency testing of that window).
+func (h *Handlers) SetBeforeFenceReconcileCommitHook(fn func()) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.beforeReconcileCommitHook = fn
+}
+
+// SetBeforeAgentFenceHook installs an optional synchronization hook invoked
+// by FenceAgentRun after the agent row was read and before any desktop is
+// fenced (for deterministic concurrency testing of delayed cleanups).
+func (h *Handlers) SetBeforeAgentFenceHook(fn func()) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.beforeFenceHook = fn
 }
 
 // CreateDesktopRequest is the JSON payload for POST /api/v1/projects/{projectId}/desktops.
@@ -232,7 +268,7 @@ func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 		}
 		_, err = h.deps.Store().SyncDesktopControlGeneration(ctx, desktopID, cur.ControlGeneration, ack.ControlGeneration, store.DesktopControlUpdate{
 			ControlPaused: true,
-			Status:        store.DesktopStatusPaused,
+			Status:        pausedStatusFor(cur),
 		})
 		if err == nil {
 			return
@@ -712,6 +748,15 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 	})
 }
 
+// pausedStatusFor is the status a pause writes on cur: an unconfirmed fence
+// recorded on the row stays recorded until reconciliation clears it.
+func pausedStatusFor(cur *store.Desktop) string {
+	if cur != nil && cur.Status == store.DesktopStatusFenceUnconfirmed {
+		return store.DesktopStatusFenceUnconfirmed
+	}
+	return store.DesktopStatusPaused
+}
+
 // pauseControlIfPrincipalActive pauses control via a CAS retry loop against
 // the current control_generation whenever principalID is the active or pending
 // operator, and acknowledges the paused generation on the host gate. It
@@ -734,7 +779,7 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 		}
 		paused, err := h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
 			ControlPaused: true,
-			Status:        store.DesktopStatusPaused,
+			Status:        pausedStatusFor(cur),
 		})
 		if err == nil {
 			if adapter := h.deps.BrokerAdapter(); adapter != nil {
@@ -806,6 +851,280 @@ func (h *Handlers) RevokeProjectMember(ctx context.Context, projectID, principal
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// agentRunLive reports whether principalID names a live agent run in
+// projectID: an agent row that exists, is not deleted, belongs to the project
+// and whose phase is active (created through running). A suspended,
+// stopping, stopped, errored or halted agent holds no live run: it can
+// neither drive nor receive or confirm a transfer until a fresh run starts
+// and a fresh explicit transfer is made. A lookup failure counts as not live.
+func (h *Handlers) agentRunLive(ctx context.Context, projectID, principalID string) bool {
+	_, live := h.liveAgentRun(ctx, projectID, principalID)
+	return live
+}
+
+// liveAgentRun is agentRunLive that also returns the agent's current run ID
+// (empty when the row records none).
+func (h *Handlers) liveAgentRun(ctx context.Context, projectID, principalID string) (string, bool) {
+	ag, err := h.deps.Store().GetAgent(ctx, principalID)
+	if err != nil || ag == nil {
+		return "", false
+	}
+	if ag.ProjectID != projectID || !ag.DeletedAt.IsZero() || !state.Phase(ag.Phase).IsActivePhase() {
+		return "", false
+	}
+	return ag.RunID, true
+}
+
+// Refusal codes for an agent caller whose authenticated run may not act.
+const (
+	codeAgentNotLive     = "agent_not_live"
+	codeAgentRunRequired = "agent_run_required"
+	codeStaleRun         = "stale_run"
+)
+
+// agentCallerRefusal reports why caller, when it is an agent, may not act on
+// a desktop of projectID: it has no live run (agent_not_live), its credential
+// carries no authenticated run identity (agent_run_required), or its
+// credential belongs to a run other than the agent's current one (stale_run).
+// The authenticated run is never substituted by the agent row's run: a
+// caller without one fails closed even when the row is current. Empty means
+// the caller's run is current. Human callers are never refused here.
+func (h *Handlers) agentCallerRefusal(ctx context.Context, projectID string, caller Caller) string {
+	if caller.PrincipalKind != store.DesktopPrincipalAgent {
+		return ""
+	}
+	current, live := h.liveAgentRun(ctx, projectID, caller.PrincipalID)
+	if !live {
+		return codeAgentNotLive
+	}
+	if caller.RunID == "" {
+		return codeAgentRunRequired
+	}
+	if current != "" && caller.RunID != current {
+		return codeStaleRun
+	}
+	return ""
+}
+
+// writeAgentRefusal writes the fail-closed 409 for an agentCallerRefusal code.
+func writeAgentRefusal(w http.ResponseWriter, code string) {
+	switch code {
+	case codeAgentRunRequired:
+		writeErr(w, http.StatusConflict, code, "agent credential carries no run identity; desktop control requires a credential bound to the agent's current run")
+	case codeStaleRun:
+		writeErr(w, http.StatusConflict, code, "agent credential belongs to a superseded run; reconnect with the current run's credential and request a fresh transfer")
+	default:
+		writeErr(w, http.StatusConflict, codeAgentNotLive, "agent has no live run; control requires a running agent and a fresh explicit transfer")
+	}
+}
+
+// agentNotLiveRefused writes the fail-closed refusal for a control operation
+// that names a target agent without a live run.
+func agentNotLiveRefused(w http.ResponseWriter) {
+	writeErr(w, http.StatusConflict, codeAgentNotLive, "target agent has no live run; a suspended or stopped agent cannot receive control")
+}
+
+// fenceUnconfirmedGate refuses new authority on d while an unconfirmed agent
+// fence is recorded on it, after one reconciliation attempt. It returns the
+// row to proceed with and false when the refusal was written.
+func (h *Handlers) fenceUnconfirmedGate(w http.ResponseWriter, r *http.Request, d *store.Desktop) (*store.Desktop, bool) {
+	if d.Status != store.DesktopStatusFenceUnconfirmed {
+		return d, true
+	}
+	next, ok := h.reconcileUnconfirmedFence(r.Context(), d)
+	if !ok {
+		writeErr(w, http.StatusConflict, "fence_unconfirmed", "an agent fence on this desktop is not yet confirmed by the host; control is refused until it is reconciled")
+		return d, false
+	}
+	return next, true
+}
+
+// recordUnconfirmedFence durably records on desktopID that the host side of
+// an agent fence is unconfirmed: control is paused with no active or pending
+// operator and the status set to fence_unconfirmed, so new authority is
+// refused until reconcileUnconfirmedFence confirms the host, across Hub
+// restarts. Only the row changes here; the host is not reachable or not
+// trusted at this point. Every new unresolved fence advances the control
+// generation, also when the record is already set, so a reconciliation
+// that started before it cannot clear the record with a stale generation.
+func (h *Handlers) recordUnconfirmedFence(ctx context.Context, desktopID string) {
+	for i := 0; i < 8; i++ {
+		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
+		if err != nil || cur.DeletedAt != nil {
+			return
+		}
+		_, err = h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
+			ControlPaused: true,
+			Status:        store.DesktopStatusFenceUnconfirmed,
+		})
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, store.ErrVersionConflict) {
+			break
+		}
+	}
+	slog.Error("desktop unconfirmed fence could not be recorded; control stays paused in the row", "desktop_id", desktopID)
+}
+
+// reconcileUnconfirmedFence re-attempts the host side of an unconfirmed fence
+// recorded on d and clears the record once the host confirms: every agent
+// participant without a live run is disconnected on the host (all of its
+// runs) and any control the row still attributes to it is paused, then the
+// row advances to a paused generation the host acknowledges. Connections of
+// a superseded run of an agent that is live again are refused by the run
+// checks on stream, Pass and commit. It returns the reconciled row, or false
+// when the host still cannot confirm, in which case new authority stays
+// refused.
+//
+// The record is cleared only at the generation read before the host work.
+// Anything that advanced the row meanwhile (a new unresolved fence, a pause,
+// a deletion) makes the clear fail, and the request stays refused: the next
+// authorized request reconciles afresh against the row as it is then. A
+// deleted row is never written.
+func (h *Handlers) reconcileUnconfirmedFence(ctx context.Context, d *store.Desktop) (*store.Desktop, bool) {
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		return d, false
+	}
+	start, err := h.deps.Store().GetDesktop(ctx, d.ID)
+	if err != nil || start.DeletedAt != nil {
+		return d, false
+	}
+	if start.Status != store.DesktopStatusFenceUnconfirmed {
+		return start, true
+	}
+	expectedGen := start.ControlGeneration
+	parts, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
+	if err != nil {
+		return d, false
+	}
+	for _, p := range parts {
+		if p.PrincipalKind != store.DesktopPrincipalAgent || h.agentRunLive(ctx, d.ProjectID, p.PrincipalID) {
+			continue
+		}
+		if err := adapter.DisconnectPrincipal(ctx, d.BrokerID, d.ID, p.PrincipalID); err != nil {
+			return d, false
+		}
+		if err := h.pauseControlIfPrincipalActive(ctx, d.ID, d.BrokerID, p.PrincipalID); err != nil {
+			return d, false
+		}
+	}
+	h.hookMu.RLock()
+	hook := h.beforeReconcileCommitHook
+	h.hookMu.RUnlock()
+	if hook != nil {
+		hook()
+	}
+	next, err := h.deps.Store().AdvanceDesktopControl(ctx, d.ID, expectedGen, store.DesktopControlUpdate{
+		ControlPaused: true,
+		Status:        store.DesktopStatusPaused,
+	})
+	if err != nil {
+		// Version conflict (the row moved during the host work), deletion
+		// (never undone) or a store failure: stay refused.
+		return d, false
+	}
+	if _, ackErr := adapter.PauseAndAckControl(ctx, next.BrokerID, next.ID, next.AllocationID, next.ControlGeneration); ackErr != nil {
+		h.recordUnconfirmedFence(ctx, d.ID)
+		return d, false
+	}
+	return next, true
+}
+
+// FenceAgentRun fences every desktop stream and any active or pending
+// control held by agentID's run runID across the agent's project after that
+// run was suspended, stopped or replaced. The Hub calls it from its lifecycle
+// writers (explicit and idle suspend, stop, broker-reported stop or halt). It
+// never touches participant rows: the agent keeps its eligible grant and,
+// once a new run is authorized, may Watch and receive a fresh explicit
+// transfer. Control is never restored automatically.
+//
+// The fence is bound to the run. When runID is set and the agent row already
+// holds a different live run, nothing is fenced: a delayed cleanup for an old
+// run must not disturb the replacement. On the host only the viewer
+// connections registered for runID are closed; a connection the host still
+// shows driving afterwards belongs to the replacement and keeps its control.
+// Otherwise any active or pending control of the agent in the Hub row is
+// superseded by a paused generation and acknowledged on the host.
+//
+// The returned error joins every desktop whose host-side fence could not be
+// confirmed. The Hub row is paused regardless, so no new authority can be
+// granted on a possibly unfenced host without reconciliation.
+func (h *Handlers) FenceAgentRun(ctx context.Context, agentID, runID string) error {
+	if agentID == "" {
+		return nil
+	}
+	ag, err := h.deps.Store().GetAgent(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return nil
+		}
+		return fmt.Errorf("load agent: %w", err)
+	}
+	if runID != "" && ag.RunID != "" && ag.RunID != runID && ag.DeletedAt.IsZero() && state.Phase(ag.Phase).IsActivePhase() {
+		// A newer run is live: the fence for runID is stale.
+		return nil
+	}
+	list, err := h.deps.Store().ListDesktopsByProject(ctx, ag.ProjectID)
+	if err != nil {
+		return fmt.Errorf("list project desktops: %w", err)
+	}
+	h.hookMu.RLock()
+	hook := h.beforeFenceHook
+	h.hookMu.RUnlock()
+	if hook != nil {
+		hook()
+	}
+	var errs []error
+	for _, d := range list {
+		if d.DeletedAt != nil {
+			continue
+		}
+		if _, pErr := h.deps.Store().GetDesktopParticipant(ctx, d.ID, agentID); pErr != nil {
+			if errors.Is(pErr, store.ErrNotFound) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, pErr))
+			continue
+		}
+		if fErr := h.fenceAgentOnDesktop(ctx, d, agentID, runID); fErr != nil {
+			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, fErr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// fenceAgentOnDesktop fences agentID's run runID on one desktop: the host
+// closes the run's connections first (pausing control if one of them was
+// driving, which the host-pause callback synchronizes into the Hub row), then
+// any active or pending control the Hub row still attributes to the agent is
+// superseded by a paused generation, unless the host shows a connection of
+// the agent still driving, which survived the run-bound disconnect and so
+// belongs to a newer run.
+func (h *Handlers) fenceAgentOnDesktop(ctx context.Context, d *store.Desktop, agentID, runID string) error {
+	var discErr error
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		discErr = adapter.DisconnectPrincipalRun(ctx, d.BrokerID, d.ID, agentID, runID)
+		// Host survivor check: the run-bound disconnect left a connection of
+		// this agent driving, so it was authenticated for a newer run and the
+		// Hub row's control belongs to that replacement. Nothing is paused.
+		// This is trusted only when the disconnect itself succeeded.
+		if st, ok := adapter.StreamStatus(ctx, d.BrokerID, d.ID); ok && discErr == nil &&
+			!st.ControlPaused && st.ActiveOperatorID == agentID && st.DrivingConnID != "" {
+			return nil
+		}
+	}
+	pauseErr := h.pauseControlIfPrincipalActive(ctx, d.ID, d.BrokerID, agentID)
+	err := errors.Join(discErr, pauseErr)
+	if err != nil {
+		slog.Warn("desktop agent run fence not confirmed on host",
+			"desktop_id", d.ID, "broker_id", d.BrokerID, "agent_id", agentID, "run_id", runID, "error", err)
+		h.recordUnconfirmedFence(ctx, d.ID)
+	}
+	return err
 }
 
 // verifyParticipantEligible enforces SEC-7 grant eligibility without admin
@@ -1017,6 +1336,16 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot hold active control")
 		return
 	}
+	if code := h.agentCallerRefusal(r.Context(), d.ProjectID, caller); code != "" {
+		writeAgentRefusal(w, code)
+		return
+	}
+	// Caller eligibility is settled; only now may an unconfirmed fence be
+	// reconciled on the host.
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
+		return
+	}
 	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
@@ -1030,7 +1359,7 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, part.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+		if err := adapter.CheckLiveViewerRun(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, part.PrincipalID, caller.RunID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
 			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
 			return
 		}
@@ -1057,11 +1386,22 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
+	if code := h.agentCallerRefusal(r.Context(), d.ProjectID, caller); code != "" {
+		writeAgentRefusal(w, code)
+		return
+	}
 	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
 	if d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
 		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the current active operator may pass control")
+		return
+	}
+	// A recorded unconfirmed fence keeps control paused, so an eligible
+	// caller is refused above before any host work; this gate is the
+	// defense in depth should the row ever carry the record while unpaused.
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 		return
 	}
 
@@ -1074,13 +1414,21 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "cannot pass control to a viewer")
 		return
 	}
+	targetRun := ""
+	if targetPart.PrincipalKind == store.DesktopPrincipalAgent {
+		var live bool
+		if targetRun, live = h.liveAgentRun(r.Context(), d.ProjectID, targetPart.PrincipalID); !live {
+			agentNotLiveRefused(w)
+			return
+		}
+	}
 	connID := strings.TrimSpace(req.ConnectionID)
 	if connID == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to pass control")
 		return
 	}
 	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+		if err := adapter.CheckLiveViewerRun(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID, targetRun); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
 			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
 			return
 		}
@@ -1139,6 +1487,17 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 	}
 	if !store.DesktopRoleCanOperate(part.Role) {
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot confirm input targets")
+		return
+	}
+	if code := h.agentCallerRefusal(r.Context(), d.ProjectID, caller); code != "" {
+		writeAgentRefusal(w, code)
+		return
+	}
+	// Caller eligibility is settled; only now may an unconfirmed fence be
+	// reconciled on the host (it leaves control paused, so the active-driver
+	// check below then refuses the confirmation).
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 		return
 	}
 	if caller.PrincipalKind != store.DesktopPrincipalAgent || d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
@@ -1246,7 +1605,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		PendingOperatorID:       targetID,
 		PendingOperatorKind:     targetKind,
 		ControlPaused:           true,
-		Status:                  store.DesktopStatusPaused,
+		Status:                  pausedStatusFor(d),
 		RequireUnoccupied:       opts.requireUnoccupied,
 		RequireActiveOperatorID: opts.requireActiveOperatorID,
 	})
@@ -1319,15 +1678,30 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	targetPart, partErr := h.deps.Store().GetDesktopParticipant(r.Context(), updated.ID, targetID)
-	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) {
+	targetRun, targetLive := "", true
+	if partErr == nil && targetPart.PrincipalKind == store.DesktopPrincipalAgent {
+		targetRun, targetLive = h.liveAgentRun(r.Context(), updated.ProjectID, targetID)
+	}
+	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) || !targetLive {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
 		return
 	}
-	if liveErr := adapter.CheckLiveViewer(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
+	// The driving connection must be the target's and, for an agent, bound
+	// to its current run: a connection of a superseded run never drives.
+	if liveErr := adapter.CheckLiveViewerRun(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID, targetRun); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection disconnected before control activation")
 		return
+	}
+
+	// Optional synchronization hook after the last eligibility recheck and
+	// before the conditional DB commit.
+	h.hookMu.RLock()
+	afterRecheck := h.afterRecheckHook
+	h.hookMu.RUnlock()
+	if afterRecheck != nil {
+		afterRecheck()
 	}
 
 	// Conditional commit: succeeds ONLY if control_generation == updated.ControlGeneration,
@@ -1462,15 +1836,35 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 }
 
 // streamRevalidateInterval is how often an open stream re-verifies its
-// caller's live access. Project-member removal and participant revocation
-// close streams immediately through their own hooks; this tick is the
-// backstop for access loss with no hook (group membership, hub.desktops being
-// turned off, project eligibility changes).
-var streamRevalidateInterval = 15 * time.Second
+// caller's live access. Project-member removal, participant revocation and
+// agent lifecycle fences close streams immediately through their own hooks;
+// this tick is the backstop for access loss with no hook (group membership,
+// hub.desktops being turned off, project eligibility changes, a missed
+// fence, a superseded agent run). Tests shorten it through
+// setStreamRevalidateInterval; zero means the default.
+var streamRevalidateInterval atomic.Int64
+
+const defaultStreamRevalidateInterval = 15 * time.Second
+
+func currentStreamRevalidateInterval() time.Duration {
+	if d := streamRevalidateInterval.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return defaultStreamRevalidateInterval
+}
+
+// setStreamRevalidateInterval overrides the recheck interval for streams
+// opened afterwards and returns the previous override (zero for none).
+func setStreamRevalidateInterval(d time.Duration) time.Duration {
+	return time.Duration(streamRevalidateInterval.Swap(int64(d)))
+}
 
 // streamAccessStillValid reports whether caller may keep an open stream on d:
 // hub.desktops still enabled, project still eligible, live project read
-// access, and the desktop participant row present on a live desktop.
+// access, the desktop participant row present on a live desktop and, for an
+// agent, a live run that its authenticated credential belongs to (the
+// periodic backstop for a lifecycle fence that was missed, and the closure of
+// a superseded run's connection once a newer run is current).
 func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop, caller Caller) bool {
 	if !h.deps.GlobalDesktopsExperimentEnabled() {
 		return false
@@ -1486,13 +1880,16 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 	if _, err := h.deps.Store().GetDesktopParticipant(ctx, d.ID, caller.PrincipalID); err != nil {
 		return false
 	}
+	if h.agentCallerRefusal(ctx, d.ProjectID, caller) != "" {
+		return false
+	}
 	return h.deps.ProjectAccessAllowed(ctx, curProject)
 }
 
 // watchStreamAccess re-verifies access on every tick until done is closed and
 // revokes the caller's streams and control as soon as access is lost.
 func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, d *store.Desktop, caller Caller) {
-	ticker := time.NewTicker(streamRevalidateInterval)
+	ticker := time.NewTicker(currentStreamRevalidateInterval())
 	defer ticker.Stop()
 	for {
 		select {
@@ -1511,6 +1908,10 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "only authorized desktop participants may open the stream")
+		return
+	}
+	if code := h.agentCallerRefusal(r.Context(), d.ProjectID, caller); code != "" {
+		writeAgentRefusal(w, code)
 		return
 	}
 	adapter := h.deps.BrokerAdapter()
@@ -1532,6 +1933,15 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		}
 		return latestPart.Role, true
 	}
+	// An agent connection is bound to the run its credential authenticated
+	// (verified current above), so a lifecycle fence for that run closes
+	// exactly this run's connections, a delayed fence for an older run leaves
+	// a replacement run's connection alone, and the connection is never a
+	// transfer target for another run.
+	runID := ""
+	if part.PrincipalKind == store.DesktopPrincipalAgent {
+		runID = caller.RunID
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go h.watchStreamAccess(streamCtx, done, d, caller)
@@ -1539,6 +1949,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		PrincipalID:   part.PrincipalID,
 		PrincipalKind: part.PrincipalKind,
 		Role:          part.Role,
+		RunID:         runID,
 	}, h.deps.CheckOrigin, recheck)
 }
 

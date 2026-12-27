@@ -2375,6 +2375,13 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 				// runtime (ptone/scion#7928).
 				s.stopRunOnLimitsExceeded(ctx, agent, statusUpdate)
 				if updated, err := s.store.GetAgent(ctx, agent.ID); err == nil && updated.DeletedAt.IsZero() {
+					// A broker-reported move out of the active phases (native
+					// suspend, stop, exit, halt) ends the run's desktop control
+					// and streams (ptone/scion#13015).
+					if statusResult.WrittenPhase != "" && statusResult.WrittenPhase != statusResult.PriorPhase &&
+						!state.Phase(statusResult.WrittenPhase).IsActivePhase() {
+						fenceAgentDesktops(ctx, s, updated.ID, statusResult.RunID, "broker-reported "+statusResult.WrittenPhase)
+					}
 					if !agentSuspended && updated.Phase == string(state.PhaseSuspended) &&
 						updated.SuspendReason == "" && !updated.IdleSuspendClaimActive &&
 						updated.RunID == agent.RunID && updated.StartClaimID == "" {

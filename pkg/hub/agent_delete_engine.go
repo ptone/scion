@@ -1812,6 +1812,7 @@ func (e *deletionEngine) finish() (deletionOutcome, bool) {
 		}
 		e.finished = true
 		e.tailStep("publish deleted", func() { s.events.PublishAgentDeleted(e.base, agent.ID, agent.ProjectID) })
+		e.tailStep("revoke desktops", func() { revokeAgentDesktops(e.base, s, agent.ProjectID, agent.ID) })
 		return deletionOutcome{}, true
 	}
 
@@ -1829,6 +1830,7 @@ func (e *deletionEngine) finish() (deletionOutcome, bool) {
 		if err == nil {
 			if n == 1 || e.rowGone() {
 				e.finished = true
+				e.tailStep("revoke desktops", func() { revokeAgentDesktops(e.base, s, agent.ProjectID, agent.ID) })
 				return deletionOutcome{}, true
 			}
 			return e.lost(), false

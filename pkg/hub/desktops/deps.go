@@ -37,6 +37,10 @@ type Caller struct {
 	PrincipalID   string
 	PrincipalKind string // store.DesktopPrincipalHuman or store.DesktopPrincipalAgent
 	IsAdmin       bool
+	// RunID is the agent run the caller's credential was issued for (agents
+	// only; empty when the credential carries no run). The stream binds an
+	// agent connection to the agent's current run and falls back to this.
+	RunID string
 }
 
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
@@ -47,12 +51,21 @@ type BrokerAdapter interface {
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
 	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error
+	// CheckLiveViewerRun is CheckLiveViewer that also requires, when runID is
+	// non-empty, that the connection was authenticated for runID.
+	CheckLiveViewerRun(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, runID string) error
 	ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error
 	AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
 	ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error
 	RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error
 	UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error
 	DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error
+	// DisconnectPrincipalRun closes the live viewer streams of principalID
+	// that were authorized for the agent run runID (every stream of the
+	// principal when runID is empty); streams of the same principal under
+	// a different run stay connected. Closing the driving connection pauses
+	// control on the host, as a dropped socket does.
+	DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error
 	StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool)
 	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
 	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))
