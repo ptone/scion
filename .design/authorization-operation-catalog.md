@@ -24575,6 +24575,7 @@
 
 - `pkg/hub/desktops:TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpectedGen`
 - `pkg/hub/desktops:TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected`
+- `pkg/hub/desktopse2e:TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl`
 
 ---
 
@@ -24607,6 +24608,7 @@
 ### Tests
 
 - `pkg/hub/desktops:TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource`
+- `pkg/hub/desktopse2e:TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl`
 
 ---
 

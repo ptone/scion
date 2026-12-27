@@ -186,6 +186,7 @@ var desktopOperations = []OperationSpec{
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpectedGen"},
 			{Package: "pkg/hub/desktops", Function: "TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected"},
+			{Package: "pkg/hub/desktopse2e", Function: "TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl"},
 		},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
@@ -206,6 +207,7 @@ var desktopOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource"},
+			{Package: "pkg/hub/desktopse2e", Function: "TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl"},
 		},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
