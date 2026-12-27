@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !no_sqlite
+
 package desktops
 
 import (
@@ -98,11 +100,6 @@ func (f *fenceFixture) gate() *desktop.InputGate {
 		panic("desktop allocation missing")
 	}
 	return alloc.Mux.Gate()
-}
-
-func (f *fenceFixture) mux() *desktop.SessionMultiplexer {
-	alloc, _ := f.mgr.GetByDesktopID(f.desk.ID)
-	return alloc.Mux
 }
 
 func (f *fenceFixture) stored(t *testing.T) *store.Desktop {
