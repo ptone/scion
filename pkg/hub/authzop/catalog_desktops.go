@@ -20,7 +20,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.list",
 		Domain:      "desktop",
-		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access; an agent principal additionally sees only the desktops it holds a current agent participant grant on (none: an empty list). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktops", Method: "GET"},
 		},
@@ -67,7 +67,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.read",
 		Domain:      "desktop",
-		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404, and for an agent principal so is a desktop it holds no current agent participant grant on (the same answer as a missing desktop). 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}", Method: "GET"},
 		},

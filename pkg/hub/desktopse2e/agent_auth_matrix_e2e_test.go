@@ -380,6 +380,15 @@ func readMarkerAtControlGeneration(t *testing.T, ws *websocket.Conn, want int64)
 	return desktop.ObservationMarker{}
 }
 
+func mapKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func ackRequest(m desktop.ObservationMarker) desktops.AckObservationRequest {
 	return desktops.AckObservationRequest{
 		ConnectionID: m.ConnectionID, CorrelationToken: m.CorrelationToken, ObservationSeq: m.ObservationSeq,
@@ -517,36 +526,113 @@ func TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl(t *testing.T
 		assert.Len(t, listed.Desktops, 2)
 	})
 
-	// --- 2b. Read routes -----------------------------------------------------
-	t.Run("read routes", func(t *testing.T) {
-		type readCase struct {
-			p    *agentPrincipal
-			want int
-			why  string
+	// --- 2b. Read routes: project read AND a current typed agent grant ------
+	// listFor returns the desktop IDs the agent's list call shows.
+	listFor := func(t *testing.T, p *agentPrincipal, transport string) (int, []string) {
+		t.Helper()
+		res := f.do(http.MethodGet, "/api/v1/projects/"+f.projA.ID+"/desktops", nil, f.asAgent(p, transport))
+		if res.status != http.StatusOK {
+			return res.status, nil
 		}
-		for _, c := range []readCase{
-			{operator, http.StatusOK, "enrolled operator in project"},
-			{viewer, http.StatusOK, "enrolled viewer in project"},
-			{shell, http.StatusForbidden, "shell token has no project:read"},
-			{cross, http.StatusForbidden, "cross-project agent"},
-		} {
-			for _, transport := range []string{transportBearer, transportHeader} {
-				res := f.do(http.MethodGet, "/api/v1/projects/"+f.projA.ID+"/desktops", nil, f.asAgent(c.p, transport))
-				assert.Equal(t, c.want, res.status, "%s/%s list (%s): %s", c.p.label, transport, c.why, string(res.body))
-				res = f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID, nil, f.asAgent(c.p, transport))
-				assert.Equal(t, c.want, res.status, "%s/%s get D1 (%s): %s", c.p.label, transport, c.why, string(res.body))
+		var listed struct {
+			Desktops []desktops.DesktopResponse `json:"desktops"`
+		}
+		require.NoError(t, json.Unmarshal(res.body, &listed))
+		ids := make([]string, 0, len(listed.Desktops))
+		for _, d := range listed.Desktops {
+			ids = append(ids, d.ID)
+		}
+		return res.status, ids
+	}
+	// missingBody is the answer for a desktop that does not exist; an agent
+	// without a grant must receive exactly the same bytes.
+	missingBody := f.do(http.MethodGet, "/api/v1/desktops/"+uuid.NewString(), nil, f.asAgent(operator, transportBearer))
+	require.Equal(t, http.StatusNotFound, missingBody.status)
+	assertHidden := func(t *testing.T, label string, p *agentPrincipal, transport, desktopID string) {
+		t.Helper()
+		res := f.do(http.MethodGet, "/api/v1/desktops/"+desktopID, nil, f.asAgent(p, transport))
+		assert.Equal(t, http.StatusNotFound, res.status, "%s: %s", label, string(res.body))
+		assert.Equal(t, string(missingBody.body), string(res.body), "%s: inaccessible must be indistinguishable from missing", label)
+	}
+	t.Run("read routes", func(t *testing.T) {
+		for _, transport := range []string{transportBearer, transportHeader} {
+			// (a) Two desktops, grant on D1 only: list is exactly [D1]; D2 is 404.
+			for _, p := range []*agentPrincipal{operator, viewer} {
+				status, ids := listFor(t, p, transport)
+				assert.Equal(t, http.StatusOK, status, "%s/%s list", p.label, transport)
+				assert.Equal(t, []string{d1.ID}, ids, "%s/%s list shows only the granted desktop", p.label, transport)
+				res := f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID, nil, f.asAgent(p, transport))
+				assert.Equal(t, http.StatusOK, res.status, "%s/%s get D1: %s", p.label, transport, string(res.body))
+				assertHidden(t, p.label+"/"+transport+" get non-enrolled D2", p, transport, d2.ID)
+			}
+			// Project read without any desktop grant: empty list, 404 on both.
+			status, ids := listFor(t, readonly, transport)
+			assert.Equal(t, http.StatusOK, status, "readonly/%s list is authorized", transport)
+			assert.Empty(t, ids, "readonly/%s list shows no desktop", transport)
+			assertHidden(t, "readonly/"+transport+" get D1", readonly, transport, d1.ID)
+			assertHidden(t, "readonly/"+transport+" get D2", readonly, transport, d2.ID)
+			// (c) Wrong project and (e) stock shell: the project check fails first (403).
+			for _, c := range []struct {
+				p   *agentPrincipal
+				why string
+			}{{shell, "shell token has no project:read"}, {cross, "cross-project agent"}} {
+				status, _ := listFor(t, c.p, transport)
+				assert.Equal(t, http.StatusForbidden, status, "%s/%s list (%s)", c.p.label, transport, c.why)
+				res := f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID, nil, f.asAgent(c.p, transport))
+				assert.Equal(t, http.StatusForbidden, res.status, "%s/%s get D1 (%s): %s", c.p.label, transport, c.why, string(res.body))
 			}
 		}
-		// Observed baseline, recorded rather than asserted as intended policy:
-		// the sanitized list and metadata reads are gated on project read
-		// only, so an in-project agent that holds no desktop grant can read
-		// them (it still gets no stream and no control, below).
-		res := f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID, nil, f.asAgent(readonly, transportBearer))
-		t.Logf("observed baseline: non-participant project-read agent GET /desktops/{id} -> %d %s", res.status, res.code)
-		res = f.do(http.MethodGet, "/api/v1/desktops/"+d2.ID, nil, f.asAgent(operator, transportBearer))
-		t.Logf("observed baseline: operator agent GET non-enrolled D2 -> %d %s", res.status, res.code)
-		res = f.do(http.MethodGet, "/api/v1/projects/"+f.projA.ID+"/desktops", nil, f.asAgent(readonly, transportBearer))
-		t.Logf("observed baseline: non-participant project-read agent list -> %d %s", res.status, res.code)
+		// Human reads are unchanged: the owner and the enrolled observer see
+		// both desktops, and the observer (a project member enrolled on D1
+		// only) still reads D2 on project read alone.
+		res := f.do(http.MethodGet, "/api/v1/projects/"+f.projA.ID+"/desktops", nil, f.asUser(observerTok))
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		var humanList struct {
+			Desktops []desktops.DesktopResponse `json:"desktops"`
+		}
+		require.NoError(t, json.Unmarshal(res.body, &humanList))
+		assert.Len(t, humanList.Desktops, 2)
+		res = f.do(http.MethodGet, "/api/v1/desktops/"+d2.ID, nil, f.asUser(observerTok))
+		assert.Equal(t, http.StatusOK, res.status, string(res.body))
+	})
+
+	// (b) Lost access, then regranted.
+	t.Run("grant removed and regranted", func(t *testing.T) {
+		res := f.do(http.MethodDelete, "/api/v1/desktops/"+d1.ID+"/participants/"+operator.agent.ID, nil, f.asUser(ownerTok))
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		status, ids := listFor(t, operator, transportBearer)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Empty(t, ids, "list after the grant is removed")
+		assertHidden(t, "operator get D1 after the grant is removed", operator, transportHeader, d1.ID)
+		_, _, wsStatus := f.dialStream(d1.ID, f.agentStreamHeader(operator, transportBearer))
+		assert.Equal(t, http.StatusForbidden, wsStatus, "stream after the grant is removed")
+
+		res = f.do(http.MethodPost, "/api/v1/desktops/"+d1.ID+"/participants", desktops.AddParticipantRequest{
+			PrincipalID: operator.agent.ID, PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
+		}, f.asUser(ownerTok))
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		status, ids = listFor(t, operator, transportHeader)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, []string{d1.ID}, ids, "list after the grant is restored")
+		res = f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID, nil, f.asAgent(operator, transportBearer))
+		assert.Equal(t, http.StatusOK, res.status, "get D1 after the grant is restored: %s", string(res.body))
+	})
+
+	// (d) Principal-ID aliasing: a participant row recorded under the agent's
+	// ID but for the human principal kind is not the agent's grant.
+	t.Run("principal kind mismatch is no grant", func(t *testing.T) {
+		require.NoError(t, f.st.UpsertDesktopParticipant(f.ctx, &store.DesktopParticipant{
+			DesktopID: d2.ID, PrincipalID: readonly.agent.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOwner,
+		}))
+		t.Cleanup(func() { _ = f.st.DeleteDesktopParticipant(f.ctx, d2.ID, readonly.agent.ID) })
+		for _, transport := range []string{transportBearer, transportHeader} {
+			status, ids := listFor(t, readonly, transport)
+			assert.Equal(t, http.StatusOK, status)
+			assert.Empty(t, ids, "aliased row must not list D2 (%s)", transport)
+			assertHidden(t, "aliased row get D2 ("+transport+")", readonly, transport, d2.ID)
+			_, _, wsStatus := f.dialStream(d2.ID, f.agentStreamHeader(readonly, transport))
+			assert.Equal(t, http.StatusForbidden, wsStatus, "aliased row must not open the stream (%s)", transport)
+		}
 	})
 
 	// --- 2c. Stream: participants only, both transports ---------------------
@@ -583,6 +669,17 @@ func TestComponent_RealHubServer_AgentJWTAuthMatrix_PassOnlyControl(t *testing.T
 		} {
 			_, _, status := f.dialStream(c.desktopID, f.agentStreamHeader(c.p, c.transport))
 			assert.Equal(t, http.StatusForbidden, status, "%s/%s stream (%s)", c.p.label, c.transport, c.why)
+		}
+		// (f) The stream refusal of an ungranted agent is a bare error: no
+		// participant roster, operator, broker or allocation detail leaks
+		// through it (there is no other desktop event or notification route).
+		res = f.do(http.MethodGet, "/api/v1/desktops/"+d1.ID+"/stream", nil, f.asAgent(readonly, transportBearer))
+		assert.Equal(t, http.StatusForbidden, res.status)
+		var bare map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(res.body, &bare))
+		assert.Equal(t, []string{"error"}, mapKeys(bare), "stream refusal body")
+		for _, leak := range []string{d1.BrokerID, d1.AllocationID, f.owner.ID, operator.agent.ID, `"participants"`, `"active_operator_id"`, `"control_state"`} {
+			assert.NotContains(t, string(res.body), leak)
 		}
 	})
 	require.NotNil(t, operatorWS)

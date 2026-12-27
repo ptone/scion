@@ -379,6 +379,12 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 				return
 			}
+			if caller.PrincipalKind == store.DesktopPrincipalAgent && !h.agentDesktopGrant(r.Context(), d, caller) {
+				// Same answer as a desktop that does not exist: an agent
+				// without a grant learns nothing about the desktop.
+				writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
+				return
+			}
 			resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
@@ -481,6 +487,9 @@ func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, p
 	}
 	out := make([]DesktopResponse, 0, len(items))
 	for _, d := range items {
+		if caller.PrincipalKind == store.DesktopPrincipalAgent && !h.agentDesktopGrant(r.Context(), d, caller) {
+			continue
+		}
 		resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "store_error", "failed to load desktop participants")
@@ -839,6 +848,35 @@ func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, pri
 	default:
 		return false, nil
 	}
+}
+
+// typedParticipant returns the caller's participant row on desktopID when
+// the row was granted to the caller's own principal kind. A row recorded
+// under the same ID for another kind is not the caller's grant.
+func (h *Handlers) typedParticipant(ctx context.Context, desktopID string, caller Caller) (*store.DesktopParticipant, error) {
+	part, err := h.deps.Store().GetDesktopParticipant(ctx, desktopID, caller.PrincipalID)
+	if err != nil {
+		return nil, err
+	}
+	if part.PrincipalKind != caller.PrincipalKind || part.PrincipalID != caller.PrincipalID {
+		return nil, store.ErrNotFound
+	}
+	return part, nil
+}
+
+// agentDesktopGrant reports whether the agent caller holds a current, typed,
+// eligible grant on d: a participant row recorded for an agent principal
+// under the caller's own ID, for a live agent bound to the desktop's project.
+// Project read access alone never lets an agent see a desktop.
+func (h *Handlers) agentDesktopGrant(ctx context.Context, d *store.Desktop, caller Caller) bool {
+	if caller.PrincipalKind != store.DesktopPrincipalAgent {
+		return false
+	}
+	if _, err := h.typedParticipant(ctx, d.ID, caller); err != nil {
+		return false
+	}
+	eligible, err := h.verifyParticipantEligible(ctx, d.ProjectID, caller.PrincipalID, store.DesktopPrincipalAgent)
+	return err == nil && eligible
 }
 
 func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -1498,7 +1536,7 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 	if err != nil || cur.DeletedAt != nil {
 		return false
 	}
-	if _, err := h.deps.Store().GetDesktopParticipant(ctx, d.ID, caller.PrincipalID); err != nil {
+	if _, err := h.typedParticipant(ctx, d.ID, caller); err != nil {
 		return false
 	}
 	return h.deps.ProjectAccessAllowed(ctx, curProject)
@@ -1523,7 +1561,7 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 }
 
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
-	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	part, err := h.typedParticipant(r.Context(), d.ID, caller)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "only authorized desktop participants may open the stream")
 		return
@@ -1541,7 +1579,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		if !h.streamAccessStillValid(streamCtx, d, caller) {
 			return "", false
 		}
-		latestPart, pErr := h.deps.Store().GetDesktopParticipant(streamCtx, d.ID, caller.PrincipalID)
+		latestPart, pErr := h.typedParticipant(streamCtx, d.ID, caller)
 		if pErr != nil {
 			return "", false
 		}
