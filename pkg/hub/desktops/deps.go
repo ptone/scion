@@ -37,6 +37,10 @@ type Caller struct {
 	PrincipalID   string
 	PrincipalKind string // store.DesktopPrincipalHuman or store.DesktopPrincipalAgent
 	IsAdmin       bool
+	// RunID is the agent run the caller's credential was issued for (agents
+	// only; empty when the credential carries no run). The stream binds an
+	// agent connection to the agent's current run and falls back to this.
+	RunID string
 }
 
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
@@ -53,6 +57,12 @@ type BrokerAdapter interface {
 	RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error
 	UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error
 	DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error
+	// DisconnectPrincipalRun closes the live viewer streams of principalID
+	// that were authorized for the agent run runID (every stream of the
+	// principal when runID is empty); streams of the same principal under
+	// a different run stay connected. Closing the driving connection pauses
+	// control on the host, as a dropped socket does.
+	DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error
 	StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool)
 	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
 	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))

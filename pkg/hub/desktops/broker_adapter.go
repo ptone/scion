@@ -292,6 +292,22 @@ func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, 
 	return nil
 }
 
+// DisconnectPrincipalRun immediately closes the live viewer streams of
+// principalID that belong to the agent run runID (all of them when runID is
+// empty), leaving the principal's streams under a different run connected.
+func (a *LocalBrokerAdapter) DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	alloc.Mux.DisconnectPrincipalRun(principalID, runID)
+	return nil
+}
+
 // StreamStatus returns the live gate & capture readiness snapshot.
 func (a *LocalBrokerAdapter) StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool) {
 	mgr, err := a.lookup(brokerID)
