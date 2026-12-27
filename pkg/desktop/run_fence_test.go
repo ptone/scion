@@ -201,3 +201,49 @@ func TestComponent_CheckLiveViewerRun_IsRunBound(t *testing.T) {
 	require.ErrorIs(t, err, ErrTargetConnectionUnavailable, "a human connection carries no run")
 	require.NoError(t, gate.CheckLiveViewerRun("alloc-run-check", "conn-human", "user-1", ""))
 }
+
+// TestUnit_SessionMultiplexer_DisconnectPrincipalRun_FiltersByRun pins the
+// run filter of DisconnectPrincipalRun on the multiplexer itself: for the
+// named principal it closes the connections of the named run and those with
+// no run, keeps connections of other runs, and never touches another
+// principal; an empty run closes every connection of the principal.
+func TestUnit_SessionMultiplexer_DisconnectPrincipalRun_FiltersByRun(t *testing.T) {
+	src := NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x11))
+	m := NewSessionMultiplexer("alloc-run-filter", "Run Filter", 1, 1, src)
+	t.Cleanup(func() { _ = m.Close() })
+	add := func(id, principal, kind, runID string) *viewerConn {
+		v := &viewerConn{id: id, identity: ViewerIdentity{PrincipalID: principal, PrincipalKind: kind, Role: "operator", RunID: runID}, closedCh: make(chan struct{})}
+		m.mu.Lock()
+		m.viewers[id] = v
+		m.mu.Unlock()
+		m.gate.RegisterViewer(id, principal, kind, "operator", runID)
+		return v
+	}
+	closed := func(v *viewerConn) bool {
+		select {
+		case <-v.closedCh:
+			return true
+		default:
+			return false
+		}
+	}
+	run1 := add("c-run1", "agent-1", "agent", "run-1")
+	run2 := add("c-run2", "agent-1", "agent", "run-2")
+	noRun := add("c-norun", "agent-1", "agent", "")
+	other := add("c-other", "agent-2", "agent", "run-1")
+	human := add("c-human", "user-1", "human", "")
+
+	m.DisconnectPrincipalRun("agent-1", "run-1")
+	assert.True(t, closed(run1), "the named run's connection is closed")
+	assert.True(t, closed(noRun), "a connection without a run is closed with any run of its principal")
+	assert.False(t, closed(run2), "another run of the same principal survives")
+	assert.False(t, closed(other), "another principal on the same run survives")
+	assert.False(t, closed(human))
+	assert.NoError(t, m.CheckLiveViewer("alloc-run-filter", "c-run2", "agent-1"), "the surviving run stays registered on the gate")
+	assert.ErrorIs(t, m.CheckLiveViewer("alloc-run-filter", "c-run1", "agent-1"), ErrTargetConnectionUnavailable)
+
+	m.DisconnectPrincipalRun("agent-1", "")
+	assert.True(t, closed(run2), "an empty run closes every connection of the principal")
+	assert.False(t, closed(other))
+	assert.False(t, closed(human))
+}

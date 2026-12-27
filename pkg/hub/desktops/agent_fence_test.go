@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -785,8 +786,15 @@ func TestComponent_AgentFence_UnconfirmedFenceSurvivesRestart(t *testing.T) {
 		assert.Equal(t, "fence_unconfirmed", f.errCode(t, resp), what)
 	}
 	refused("take", f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: oi.ConnectionID}))
-	refused("pass", f.passToAgent(t, agentConn))
-	refused("confirm-target", f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}))
+	// The record keeps control paused, so a Pass is refused by the
+	// active-driver rule and a suspended agent by its liveness, both before
+	// any host work; a live run-2 agent reaches the gate and is refused by it.
+	pass := f.passToAgent(t, agentConn)
+	assert.Equal(t, http.StatusForbidden, pass.StatusCode)
+	assert.Equal(t, "not_authorized_to_pass", f.errCode(t, pass))
+	confirm := f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"})
+	assert.Equal(t, http.StatusConflict, confirm.StatusCode)
+	assert.Equal(t, "agent_not_live", f.errCode(t, confirm))
 	f.resumeAgentRow(fenceRun2)
 	refused("confirm-target after resume", f.agentDo(t, "control/confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}))
 	f.suspendAgentRow()
@@ -818,7 +826,7 @@ func TestComponent_AgentFence_UnconfirmedFenceSurvivesRestart(t *testing.T) {
 	// Fresh explicit transfer to the resumed agent under run-2.
 	f.resumeAgentRow(fenceRun2)
 	agentWS2, init2 := f.dialAgent(t)
-	pass := f.passToAgent(t, init2.ConnectionID)
+	pass = f.passToAgent(t, init2.ConnectionID)
 	require.Equal(t, http.StatusOK, pass.StatusCode)
 	_ = pass.Body.Close()
 	f.agentReady(t, agentWS2, init2.ConnectionID)
@@ -903,4 +911,194 @@ func TestComponent_AgentFence_PendingPassFencedAfterEligibilityRecheck(t *testin
 		time.Sleep(50 * time.Millisecond)
 		assert.Empty(t, f.src.InjectedEvents(), "the agent never drove")
 	})
+}
+
+// countingAdapter wraps the local adapter and counts the host calls a fence
+// reconciliation makes.
+type countingAdapter struct {
+	BrokerAdapter
+	disconnects, runDisconnects, pauseAcks atomic.Int32
+}
+
+func (a *countingAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
+	a.disconnects.Add(1)
+	return a.BrokerAdapter.DisconnectPrincipal(ctx, brokerID, desktopID, principalID)
+}
+
+func (a *countingAdapter) DisconnectPrincipalRun(ctx context.Context, brokerID, desktopID, principalID, runID string) error {
+	a.runDisconnects.Add(1)
+	return a.BrokerAdapter.DisconnectPrincipalRun(ctx, brokerID, desktopID, principalID, runID)
+}
+
+func (a *countingAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
+	a.pauseAcks.Add(1)
+	return a.BrokerAdapter.PauseAndAckControl(ctx, brokerID, desktopID, allocationID, newControlGen)
+}
+
+func (a *countingAdapter) hostCalls() int32 {
+	return a.disconnects.Load() + a.runDisconnects.Load() + a.pauseAcks.Load()
+}
+
+// markUnconfirmed drives the fixture into a recorded unconfirmed fence: the
+// agent drives, is suspended, and its fence fails against an unreachable
+// host; the host is reachable again afterwards. It returns the agent's
+// retained stream and a fresh owner connection ID.
+func (f *fenceFixture) markUnconfirmed(t *testing.T) (*websocket.Conn, string) {
+	t.Helper()
+	ownerWS, agentWS, _, _ := f.handoffToAgent(t)
+	t.Cleanup(func() { _ = ownerWS.Close() })
+	f.env.adapter.SetBrokerUnreachable(f.broker.ID, true)
+	f.suspendAgentRow()
+	require.Error(t, f.env.handler.FenceAgentRun(context.Background(), fenceAgent, fenceRun1))
+	require.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status)
+	f.env.adapter.SetBrokerUnreachable(f.broker.ID, false)
+	_, _, init := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceOwner, store.DesktopPrincipalHuman)
+	return agentWS, init.ConnectionID
+}
+
+// TestComponent_AgentFence_ReconcileClearsOnlyAtSnapshotGeneration: a
+// reconciliation (A) clears the unconfirmed-fence record only at the
+// generation it read before its host work. Whatever advances the row in that
+// window - a new unresolved fence recorded by B, a pause B applies to an
+// operator written concurrently, or a deletion - makes A's clear fail and
+// the request stays refused with the record intact (or the row deleted); the
+// next authorized request reconciles afresh and succeeds, also after a Hub
+// restart.
+func TestComponent_AgentFence_ReconcileClearsOnlyAtSnapshotGeneration(t *testing.T) {
+	type tc struct {
+		name   string
+		during func(t *testing.T, f *fenceFixture)
+	}
+	cases := []tc{
+		{"new_unresolved_fence_recorded", func(t *testing.T, f *fenceFixture) {
+			f.env.handler.recordUnconfirmedFence(context.Background(), f.desk.ID)
+		}},
+		{"pause_of_concurrent_pending_operator", func(t *testing.T, f *fenceFixture) {
+			// A pending operator written concurrently (as a transition that
+			// slipped in would) is paused by B; the pause keeps the record.
+			cur := f.stored(t)
+			_, err := f.env.st.AdvanceDesktopControl(context.Background(), f.desk.ID, cur.ControlGeneration, store.DesktopControlUpdate{
+				PendingOperatorID: fenceAgent, PendingOperatorKind: store.DesktopPrincipalAgent,
+				ControlPaused: true, Status: store.DesktopStatusFenceUnconfirmed,
+			})
+			require.NoError(t, err)
+			require.NoError(t, f.env.handler.pauseControlIfPrincipalActive(context.Background(), f.desk.ID, f.broker.ID, fenceAgent))
+			assert.Empty(t, f.stored(t).PendingOperatorID)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFenceFixture(t, "fence-snap-"+c.name)
+			agentWS, ownerConn := f.markUnconfirmed(t)
+			genMarked := f.stored(t).ControlGeneration
+
+			var once sync.Once
+			var genDuring int64
+			f.env.handler.SetBeforeFenceReconcileCommitHook(func() {
+				once.Do(func() {
+					c.during(t, f)
+					genDuring = f.stored(t).ControlGeneration
+				})
+			})
+			take := f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: ownerConn})
+			f.env.handler.SetBeforeFenceReconcileCommitHook(nil)
+			assert.Equal(t, http.StatusConflict, take.StatusCode)
+			assert.Equal(t, "fence_unconfirmed", f.errCode(t, take))
+			assert.Greater(t, genDuring, genMarked, "B advanced the generation during A's window")
+			cur := f.stored(t)
+			assert.Equal(t, store.DesktopStatusFenceUnconfirmed, cur.Status, "B's record stays intact")
+			assert.Equal(t, genDuring, cur.ControlGeneration, "A did not write at a newer generation")
+			assert.True(t, cur.ControlPaused)
+			assert.Empty(t, cur.ActiveOperatorID)
+			expectStreamClosed(t, agentWS, "retained agent stream (A's host work ran)")
+
+			// After a restart the record still holds; the next authorized
+			// request reconciles afresh and succeeds.
+			f.env.restart(t)
+			require.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status)
+			_, _, init := dialCorrelatedStream(t, f.env.srv.URL, f.desk.ID, fenceOwner, store.DesktopPrincipalHuman)
+			take = f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+			require.Equal(t, http.StatusOK, take.StatusCode)
+			_ = take.Body.Close()
+			cur = f.stored(t)
+			assert.Equal(t, store.DesktopStatusRunning, cur.Status)
+			assert.Equal(t, fenceOwner, cur.ActiveOperatorID)
+			assert.Equal(t, cur.ControlGeneration, f.gate().Status().ControlGeneration)
+		})
+	}
+
+	t.Run("concurrent_deletion_is_never_undone", func(t *testing.T) {
+		f := newFenceFixture(t, "fence-snap-delete")
+		_, ownerConn := f.markUnconfirmed(t)
+		var once sync.Once
+		f.env.handler.SetBeforeFenceReconcileCommitHook(func() {
+			once.Do(func() {
+				_, err := f.env.st.MarkDesktopDeleting(context.Background(), f.desk.ID, time.Now().UTC())
+				require.NoError(t, err)
+			})
+		})
+		take := f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: ownerConn})
+		f.env.handler.SetBeforeFenceReconcileCommitHook(nil)
+		assert.Equal(t, http.StatusConflict, take.StatusCode)
+		assert.Equal(t, "fence_unconfirmed", f.errCode(t, take))
+		cur := f.stored(t)
+		require.NotNil(t, cur.DeletedAt, "the deletion stands")
+		assert.Equal(t, store.DesktopStatusDeleting, cur.Status, "the reconciliation did not rewrite the deleted row")
+		assert.True(t, cur.ControlPaused)
+	})
+}
+
+// TestComponent_AgentFence_UnconfirmedFenceDeniesIneligibleCallersWithoutHostCalls:
+// on a desktop with a recorded unconfirmed fence, a caller that is not
+// eligible to hold or pass control - unauthorized for the project, not a
+// participant, a viewer, or an agent without a live run - is denied before
+// any reconciliation, with zero host calls; an eligible caller's request
+// then reconciles (host calls happen) and succeeds.
+func TestComponent_AgentFence_UnconfirmedFenceDeniesIneligibleCallersWithoutHostCalls(t *testing.T) {
+	f := newFenceFixture(t, "fence-zero-calls")
+	f.env.seedUser(t, fenceWatcher)
+	add := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", fenceOwner, store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: fenceWatcher, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	})
+	require.Equal(t, http.StatusOK, add.StatusCode)
+	_ = add.Body.Close()
+	f.env.seedUser(t, "denied-1")
+	_, ownerConn := f.markUnconfirmed(t)
+
+	counting := &countingAdapter{BrokerAdapter: f.env.adapter}
+	f.env.deps.setAdapter(counting)
+	f.env.deps.denyProjectAccess("denied-1")
+
+	type attempt struct {
+		what, principal, kind, action string
+		body                          any
+		wantStatus                    int
+		wantCode                      string
+	}
+	attempts := []attempt{
+		{"unauthorized take", "denied-1", store.DesktopPrincipalHuman, "take", ControlRequest{ConnectionID: "any"}, http.StatusForbidden, "forbidden"},
+		{"non-participant take", "stranger-1", store.DesktopPrincipalHuman, "take", ControlRequest{ConnectionID: "any"}, http.StatusForbidden, "not_a_participant"},
+		{"non-participant pass", "stranger-1", store.DesktopPrincipalHuman, "pass", ControlRequest{TargetPrincipalID: fenceOwner, ConnectionID: "any"}, http.StatusForbidden, "not_a_participant"},
+		{"non-participant confirm", "stranger-1", store.DesktopPrincipalHuman, "confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}, http.StatusForbidden, "not_a_participant"},
+		{"viewer take", fenceWatcher, store.DesktopPrincipalHuman, "take", ControlRequest{ConnectionID: "any"}, http.StatusForbidden, "viewer_cannot_operate"},
+		{"viewer pass", fenceWatcher, store.DesktopPrincipalHuman, "pass", ControlRequest{TargetPrincipalID: fenceOwner, ConnectionID: "any"}, http.StatusForbidden, "not_authorized_to_pass"},
+		{"viewer confirm", fenceWatcher, store.DesktopPrincipalHuman, "confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}, http.StatusForbidden, "viewer_cannot_operate"},
+		{"suspended agent take", fenceAgent, store.DesktopPrincipalAgent, "take", ControlRequest{ConnectionID: "any"}, http.StatusConflict, "agent_not_live"},
+		{"suspended agent confirm", fenceAgent, store.DesktopPrincipalAgent, "confirm-target", ConfirmTargetRequest{TargetID: "editor-main"}, http.StatusConflict, "agent_not_live"},
+	}
+	for _, a := range attempts {
+		resp := f.env.doJSONRun(t, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/"+a.action, a.principal, a.kind, f.runFor(a.principal, a.kind), a.body)
+		assert.Equal(t, a.wantStatus, resp.StatusCode, a.what)
+		assert.Equal(t, a.wantCode, f.errCode(t, resp), a.what)
+		assert.Equal(t, int32(0), counting.hostCalls(), "%s: no host call before eligibility", a.what)
+	}
+	assert.Equal(t, store.DesktopStatusFenceUnconfirmed, f.stored(t).Status, "the record is untouched")
+
+	// The eligible owner reconciles (host calls happen) and takes control.
+	take := f.control(t, "take", fenceOwner, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: ownerConn})
+	require.Equal(t, http.StatusOK, take.StatusCode)
+	_ = take.Body.Close()
+	assert.Greater(t, counting.disconnects.Load(), int32(0), "the suspended agent was disconnected on the host")
+	assert.Greater(t, counting.pauseAcks.Load(), int32(0), "the host acknowledged the reconciled generation")
+	assert.Equal(t, store.DesktopStatusRunning, f.stored(t).Status)
 }

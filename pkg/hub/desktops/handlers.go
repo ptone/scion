@@ -49,6 +49,9 @@ type Handlers struct {
 	beforeCommitHook func()
 	afterRecheckHook func()
 	beforeFenceHook  func()
+	// beforeReconcileCommitHook runs inside reconcileUnconfirmedFence after
+	// the host work and before the conditional clear of the record.
+	beforeReconcileCommitHook func()
 
 	deleteMu    sync.Mutex
 	deleteLocks map[string]*desktopDeleteLock
@@ -107,6 +110,16 @@ func (h *Handlers) SetAfterEligibilityRecheckHook(fn func()) {
 	h.hookMu.Lock()
 	defer h.hookMu.Unlock()
 	h.afterRecheckHook = fn
+}
+
+// SetBeforeFenceReconcileCommitHook installs an optional synchronization
+// hook invoked by reconcileUnconfirmedFence after its host work and before
+// the conditional clear of the unconfirmed-fence record (for deterministic
+// concurrency testing of that window).
+func (h *Handlers) SetBeforeFenceReconcileCommitHook(fn func()) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.beforeReconcileCommitHook = fn
 }
 
 // SetBeforeAgentFenceHook installs an optional synchronization hook invoked
@@ -452,16 +465,10 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
-				if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
-					return
-				}
 				h.handleControlTake(w, r, project, d, caller)
 				return
 			case "pass":
 				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
-					return
-				}
-				if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 					return
 				}
 				h.handleControlPass(w, r, project, d, caller)
@@ -474,9 +481,6 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 				return
 			case "confirm-target":
 				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
-					return
-				}
-				if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 					return
 				}
 				h.handleControlConfirmTarget(w, r, d, caller)
@@ -942,11 +946,13 @@ func (h *Handlers) fenceUnconfirmedGate(w http.ResponseWriter, r *http.Request, 
 // operator and the status set to fence_unconfirmed, so new authority is
 // refused until reconcileUnconfirmedFence confirms the host, across Hub
 // restarts. Only the row changes here; the host is not reachable or not
-// trusted at this point.
+// trusted at this point. Every new unresolved fence advances the control
+// generation, also when the record is already set, so a reconciliation
+// that started before it cannot clear the record with a stale generation.
 func (h *Handlers) recordUnconfirmedFence(ctx context.Context, desktopID string) {
 	for i := 0; i < 8; i++ {
 		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
-		if err != nil || cur.DeletedAt != nil || cur.Status == store.DesktopStatusFenceUnconfirmed {
+		if err != nil || cur.DeletedAt != nil {
 			return
 		}
 		_, err = h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
@@ -972,11 +978,25 @@ func (h *Handlers) recordUnconfirmedFence(ctx context.Context, desktopID string)
 // checks on stream, Pass and commit. It returns the reconciled row, or false
 // when the host still cannot confirm, in which case new authority stays
 // refused.
+//
+// The record is cleared only at the generation read before the host work.
+// Anything that advanced the row meanwhile (a new unresolved fence, a pause,
+// a deletion) makes the clear fail, and the request stays refused: the next
+// authorized request reconciles afresh against the row as it is then. A
+// deleted row is never written.
 func (h *Handlers) reconcileUnconfirmedFence(ctx context.Context, d *store.Desktop) (*store.Desktop, bool) {
 	adapter := h.deps.BrokerAdapter()
 	if adapter == nil {
 		return d, false
 	}
+	start, err := h.deps.Store().GetDesktop(ctx, d.ID)
+	if err != nil || start.DeletedAt != nil {
+		return d, false
+	}
+	if start.Status != store.DesktopStatusFenceUnconfirmed {
+		return start, true
+	}
+	expectedGen := start.ControlGeneration
 	parts, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
 		return d, false
@@ -992,31 +1012,26 @@ func (h *Handlers) reconcileUnconfirmedFence(ctx context.Context, d *store.Deskt
 			return d, false
 		}
 	}
-	for i := 0; i < 8; i++ {
-		cur, err := h.deps.Store().GetDesktop(ctx, d.ID)
-		if err != nil || cur.DeletedAt != nil {
-			return d, false
-		}
-		if cur.Status != store.DesktopStatusFenceUnconfirmed {
-			return cur, true
-		}
-		next, err := h.deps.Store().AdvanceDesktopControl(ctx, d.ID, cur.ControlGeneration, store.DesktopControlUpdate{
-			ControlPaused: true,
-			Status:        store.DesktopStatusPaused,
-		})
-		if err != nil {
-			if errors.Is(err, store.ErrVersionConflict) {
-				continue
-			}
-			return d, false
-		}
-		if _, ackErr := adapter.PauseAndAckControl(ctx, next.BrokerID, next.ID, next.AllocationID, next.ControlGeneration); ackErr != nil {
-			h.recordUnconfirmedFence(ctx, d.ID)
-			return d, false
-		}
-		return next, true
+	h.hookMu.RLock()
+	hook := h.beforeReconcileCommitHook
+	h.hookMu.RUnlock()
+	if hook != nil {
+		hook()
 	}
-	return d, false
+	next, err := h.deps.Store().AdvanceDesktopControl(ctx, d.ID, expectedGen, store.DesktopControlUpdate{
+		ControlPaused: true,
+		Status:        store.DesktopStatusPaused,
+	})
+	if err != nil {
+		// Version conflict (the row moved during the host work), deletion
+		// (never undone) or a store failure: stay refused.
+		return d, false
+	}
+	if _, ackErr := adapter.PauseAndAckControl(ctx, next.BrokerID, next.ID, next.AllocationID, next.ControlGeneration); ackErr != nil {
+		h.recordUnconfirmedFence(ctx, d.ID)
+		return d, false
+	}
+	return next, true
 }
 
 // FenceAgentRun fences every desktop stream and any active or pending
@@ -1325,6 +1340,12 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		writeAgentRefusal(w, code)
 		return
 	}
+	// Caller eligibility is settled; only now may an unconfirmed fence be
+	// reconciled on the host.
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
+		return
+	}
 	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
@@ -1374,6 +1395,13 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 	}
 	if d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
 		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the current active operator may pass control")
+		return
+	}
+	// A recorded unconfirmed fence keeps control paused, so an eligible
+	// caller is refused above before any host work; this gate is the
+	// defense in depth should the row ever carry the record while unpaused.
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 		return
 	}
 
@@ -1463,6 +1491,13 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 	}
 	if code := h.agentCallerRefusal(r.Context(), d.ProjectID, caller); code != "" {
 		writeAgentRefusal(w, code)
+		return
+	}
+	// Caller eligibility is settled; only now may an unconfirmed fence be
+	// reconciled on the host (it leaves control paused, so the active-driver
+	// check below then refuses the confirmation).
+	var ok bool
+	if d, ok = h.fenceUnconfirmedGate(w, r, d); !ok {
 		return
 	}
 	if caller.PrincipalKind != store.DesktopPrincipalAgent || d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
