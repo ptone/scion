@@ -492,11 +492,11 @@ func TestTokenBudgetEvaluator_ConsumedOnlyCASFiresNoHook(t *testing.T) {
 
 type countingBudgetStore struct {
 	store.Store
-	listDefs       int
-	getDefByName   int
-	getDefByID     int
-	listForSubject int
-	getUserGroups  int
+	listDefs           int
+	getDefByName       int
+	getDefByID         int
+	listForSubject     int
+	getEffectiveGroups int
 }
 
 func (c *countingBudgetStore) ListLimitDefinitions(ctx context.Context) ([]*store.LimitDefinition, error) {
@@ -519,9 +519,9 @@ func (c *countingBudgetStore) ListEntitlementBindingsForSubject(ctx context.Cont
 	return c.Store.ListEntitlementBindingsForSubject(ctx, subjectType, subjectID)
 }
 
-func (c *countingBudgetStore) GetUserGroups(ctx context.Context, userID string) ([]store.GroupMember, error) {
-	c.getUserGroups++
-	return c.Store.GetUserGroups(ctx, userID)
+func (c *countingBudgetStore) GetEffectiveGroups(ctx context.Context, userID string) ([]string, error) {
+	c.getEffectiveGroups++
+	return c.Store.GetEffectiveGroups(ctx, userID)
 }
 
 func TestTokenBudgetEvaluator_QueryCountBatchLoaded(t *testing.T) {
@@ -550,23 +550,23 @@ func TestTokenBudgetEvaluator_QueryCountBatchLoaded(t *testing.T) {
 	eval.nowFn = func() time.Time { return now }
 
 	// All caps = 0, billing user in G=2 groups:
-	// 1 ListLimitDefinitions + 1 system_default + 1 user + 1 GetUserGroups + 2 group = 6 queries (was 26 + 4*2 = 34).
+	// 1 ListLimitDefinitions + 1 system_default + 1 user + 1 GetEffectiveGroups + 2 group = 6 queries (was 26 + 4*2 = 34).
 	eval.EvaluateIngestedEvents(ctx, []*store.UsageEvent{evWithUser})
 	assert.Equal(t, 1, cs.listDefs)
 	assert.Equal(t, 0, cs.getDefByName)
 	assert.Equal(t, 0, cs.getDefByID)
 	assert.Equal(t, 4, cs.listForSubject, "1 system_default + 1 user + 2 groups")
-	assert.Equal(t, 1, cs.getUserGroups)
+	assert.Equal(t, 1, cs.getEffectiveGroups)
 
 	// All caps = 0, NULL billing user:
 	// 1 ListLimitDefinitions + 1 system_default = 2 queries.
-	cs.listDefs, cs.getDefByName, cs.getDefByID, cs.listForSubject, cs.getUserGroups = 0, 0, 0, 0, 0
+	cs.listDefs, cs.getDefByName, cs.getDefByID, cs.listForSubject, cs.getEffectiveGroups = 0, 0, 0, 0, 0
 	eval.EvaluateIngestedEvents(ctx, []*store.UsageEvent{evAnon})
 	assert.Equal(t, 1, cs.listDefs)
 	assert.Equal(t, 0, cs.getDefByName)
 	assert.Equal(t, 0, cs.getDefByID)
 	assert.Equal(t, 1, cs.listForSubject, "only system_default")
-	assert.Equal(t, 0, cs.getUserGroups)
+	assert.Equal(t, 0, cs.getEffectiveGroups)
 }
 
 func TestTokenBudgetEvaluator_IsScopeExhaustedForAction(t *testing.T) {
