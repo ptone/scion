@@ -1089,8 +1089,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 		cur := srv.experimentRegistry()
 		var active []experiments.Experiment
 		for _, e := range cur.All() {
-			if e.Name == experiments.AgentDelegation ||
-				e.Name == experiments.JiraIntegration ||
+			if e.Name == experiments.JiraIntegration ||
 				e.Name == experiments.Triggers ||
 				e.Name == experiments.FederationProjectVisitors ||
 				e.Name == experiments.CommandRequests ||

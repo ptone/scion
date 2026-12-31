@@ -57,11 +57,8 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.chat_retention',
   'hub.code_span_mentions',
   'hub.decision_retention',
-  'hub.effective_permissions',
   'hub.exec_schedules',
   'hub.system_one',
-  'hub.user_delete_force_cascade',
-  'hub.view_as_member',
   'lifecycle.idle_suspend',
   'lifecycle.never_suspend',
   'web.agent_edit',
@@ -520,15 +517,6 @@ export const DECISION_RETENTION_FLAG = 'hub.decision_retention';
 export const DESKTOPS_FLAG = 'hub.desktops';
 
 /**
- * Effective permissions viewer (hub.effective_permissions, ptone/scion#8439):
- * shows the two-tab Roles dialog (Effective roles + Effective permissions) on
- * the admin Users page. Presentation only: the hub gates GET/HEAD
- * /api/v1/admin/effective-permissions with requireExperiment (404 while off).
- * Default OFF.
- */
-export const EFFECTIVE_PERMISSIONS_FLAG = 'hub.effective_permissions';
-
-/**
  * Execution containers (hub.exec_containers, ptone/scion#8812 / #8819):
  * shows the Execution container card in Profile Settings, the Execution
  * container (shell) harness option in New Agent, and the Execution container
@@ -980,14 +968,6 @@ export function triggersEnabled(): boolean {
 }
 
 /**
- * Force user delete (ptone/scion#2143): the admin users page offers to
- * force-delete a user who has agents and shows a deletion in
- * progress. Presentation only: the hub checks the experiment on the force
- * request and on the deletion resource. Default ON.
- */
-export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
-
-/**
  * Scion-wide user presence (hub.user_presence, ptone/scion#12774): gates the
  * Profile Settings presence visibility card and app-wide presence reporting.
  * Presentation only: the hub enforces `hub.user_presence` on
@@ -1000,14 +980,6 @@ export const USER_PRESENCE_FLAG = 'hub.user_presence';
 export function userPresenceEnabled(): boolean {
   return isFeatureEnabled(USER_PRESENCE_FLAG);
 }
-
-/**
- * View as member session toggle (hub.view_as_member, ptone/scion#8648):
- * shows the "View as member" switch in the profile sidebar for hub admins.
- * Presentation only: the hub enforces the experiment on enter; exit and the
- * active-mode banner are always available regardless of this flag. Default OFF.
- */
-export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
 
 /**
  * Voice debug transcript log (hub.voice_debug_transcript, ptone/scion#12597):

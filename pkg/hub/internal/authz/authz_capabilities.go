@@ -28,8 +28,7 @@ type Capabilities struct {
 	Actions []string `json:"actions"`
 
 	// CanLeave and LeaveBlockedReason are set only on a project's
-	// _capabilities, only while hub.project_self_leave is on
-	// (ptone/scion#7494); see MembershipCapabilities.
+	// _capabilities (ptone/scion#7494); see MembershipCapabilities.
 	CanLeave           *bool  `json:"canLeave,omitempty"`
 	LeaveBlockedReason string `json:"leaveBlockedReason,omitempty"`
 }

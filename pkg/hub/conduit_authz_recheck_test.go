@@ -513,7 +513,7 @@ func TestWebLogin_RoleChangePublishesConduitRecheck(t *testing.T) {
 }
 
 // leaveProjectAs leaves the recheck fixture's project as user over a web
-// session, with hub.conduit and hub.project_self_leave on.
+// session, with hub.conduit on.
 func (f *recheckFixture) leaveProjectAs(t *testing.T, user *AuthenticatedUser) {
 	t.Helper()
 	u, err := f.store.GetUser(context.Background(), user.ID())
@@ -530,7 +530,7 @@ func (f *recheckFixture) leaveProjectAs(t *testing.T, user *AuthenticatedUser) {
 // publish of the leave route.
 func TestProjectLeave_ClosesLeaverConduitStreams(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
-	setExperimentOverrides(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ProjectSelfLeave: true})
+	setExperimentOverrides(t, f.srv, map[string]bool{conduitExperiment: true})
 	events := f.open(t, f.u1, grant.StreamKindEvents, 1)
 	pty := f.open(t, f.u1, grant.StreamKindPTY, 3)
 	port := f.open(t, f.u1, grant.StreamKindTCP, 5)
@@ -554,7 +554,7 @@ func TestProjectLeave_ClosesLeaverConduitStreams(t *testing.T) {
 // that test passes only through the publish.
 func TestProjectLeave_ClosesLeaverConduitStreams_MutantNoPublish(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
-	setExperimentOverrides(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ProjectSelfLeave: true})
+	setExperimentOverrides(t, f.srv, map[string]bool{conduitExperiment: true})
 	orig := projectLeavePublish
 	projectLeavePublish = func(*Server, conduitAuthzMatch) {}
 	t.Cleanup(func() { projectLeavePublish = orig })

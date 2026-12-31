@@ -75,7 +75,6 @@ func newReconcileFixture(
 	expPayload, err := json.Marshal(map[string]any{
 		"overrides": map[string]bool{
 			experiments.Desktops:         true,
-			experiments.ProjectSelfLeave: true,
 			experiments.SCIMProvisioning: true,
 		},
 	})

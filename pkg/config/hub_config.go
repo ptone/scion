@@ -1567,8 +1567,8 @@ type GlobalConfig struct {
 	// version-1 JSON keyring (pkg/keyring) read once at startup by the server
 	// process, never by the relay role. Only the path lives in settings; the
 	// file holds key material and is mounted through the operator's secret
-	// delivery. Requires the server.secret_rotation experiment. Never
-	// returned or accepted by the server-config API (ptone/scion#1530).
+	// delivery. Never returned or accepted by the server-config API
+	// (ptone/scion#1530).
 	KeyringFile string `json:"keyringFile,omitempty" yaml:"keyringFile,omitempty" koanf:"keyringFile"`
 
 	// KeyringFileAllowWorldReadable admits a keyring file whose world-read

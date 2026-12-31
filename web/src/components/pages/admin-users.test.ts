@@ -1305,15 +1305,7 @@ describe('scion-page-admin-users — delete dialog blockers', () => {
 });
 
 describe('scion-page-admin-users — forced delete and deletion panel', () => {
-  const FLAG = 'hub.user_delete_force_cascade';
   let element: PageEl | null = null;
-
-  function setForceFlag(value: boolean | undefined): void {
-    const bag = { ...(window.__SCION_FEATURES__ ?? {}) };
-    if (value === undefined) delete bag[FLAG];
-    else bag[FLAG] = value;
-    window.__SCION_FEATURES__ = bag;
-  }
 
   beforeAll(async () => {
     vi.stubGlobal('fetch', vi.fn(createFetchHandler([])));
@@ -1323,7 +1315,6 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
   afterEach(() => {
     element?.remove();
     element = null;
-    setForceFlag(undefined);
     vi.restoreAllMocks();
   });
 
@@ -1441,18 +1432,7 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
     expect(mod.parseUserDeletion(null)).toBeNull();
   });
 
-  it('offers no force delete while the experiment is off', async () => {
-    setForceFlag(false);
-    element = (await createComponent([makeUser()])) as PageEl;
-    vi.stubGlobal('fetch', vi.fn(handler([makeUser()], () => new Response(null, { status: 204 }))));
-    const dialog = await openDeleteDialog(element);
-    expect(dialog.querySelector('.delete-blockers-agents')).not.toBeNull();
-    expect(dialog.querySelector('.force-delete-button')).toBeNull();
-    expect(dialog.querySelector('.force-delete-help')).toBeNull();
-  });
-
   it('force-deletes a blocked user and shows the deletion panel', async () => {
-    setForceFlag(true);
     element = (await createComponent([makeUser()])) as PageEl;
     vi.stubGlobal(
       'fetch',
@@ -1482,7 +1462,6 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
   });
 
   it('shows the agents the caller may not delete on a 403', async () => {
-    setForceFlag(true);
     element = (await createComponent([makeUser()])) as PageEl;
     vi.stubGlobal(
       'fetch',
@@ -1530,7 +1509,6 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
   });
 
   it('force-deletes at once on a 204: success, no panel, list reloaded', async () => {
-    setForceFlag(true);
     element = (await createComponent([makeUser()])) as PageEl;
     vi.stubGlobal('fetch', vi.fn(handler([makeUser()], () => new Response(null, { status: 204 }))));
     const dialog = await openDeleteDialog(element);
@@ -1543,7 +1521,6 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
   });
 
   it('shows the hub message when the blockers changed', async () => {
-    setForceFlag(true);
     element = (await createComponent([makeUser()])) as PageEl;
     vi.stubGlobal(
       'fetch',
@@ -1712,7 +1689,6 @@ describe('scion-page-admin-users — forced delete and deletion panel', () => {
   });
 
   it('shows a deleting user with its deletion status and retries', async () => {
-    setForceFlag(true);
     const deleting = makeUser({ status: 'deleting' });
     element = (await createComponent([deleting])) as PageEl;
     vi.stubGlobal('fetch', vi.fn(handler([deleting], () => jsonResponse(DELETION, 202))));

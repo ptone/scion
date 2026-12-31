@@ -755,9 +755,9 @@ func TestProjectSystemOneInstances_ViewAsMemberRefusesNonProjectOwnerHubAdmin(t 
 	ctx := context.Background()
 	srv, s, _ := tsaServer(t)
 
-	// Enable both hub.system_one and hub.view_as_member.
+	// Enable hub.system_one.
 	fakeSettings := newFakeHubSettingStore()
-	fakeSettings.seed("experiments", json.RawMessage(`{"overrides":{"hub.system_one":true,"hub.view_as_member":true}}`))
+	fakeSettings.seed("experiments", json.RawMessage(`{"overrides":{"hub.system_one":true}}`))
 	ops := NewOperationalSettings(fakeSettings, emptyKoanf(), emptyKoanf())
 	_, err := ops.Refresh(ctx)
 	require.NoError(t, err)
@@ -939,7 +939,7 @@ func TestProjectSystemOneInstances_ViewAsMemberOwnerRuleIndependentOfKernel(t *t
 	srv, s, _ := tsaServer(t)
 
 	fakeSettings := newFakeHubSettingStore()
-	fakeSettings.seed("experiments", json.RawMessage(`{"overrides":{"hub.system_one":true,"hub.view_as_member":true}}`))
+	fakeSettings.seed("experiments", json.RawMessage(`{"overrides":{"hub.system_one":true}}`))
 	ops := NewOperationalSettings(fakeSettings, emptyKoanf(), emptyKoanf())
 	_, err := ops.Refresh(ctx)
 	require.NoError(t, err)

@@ -32,7 +32,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -944,19 +943,6 @@ func TestProjectGitHubTriggerSettings_AgentJWT(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, "agent PUT on missing project must return uniform 403: %s", rec.Body.String())
 
 	// T-4(4): Delegated-agent credential (scion_adt_...) GET and PUT through full HTTP mux -> 403.
-	curReg := srv.experimentRegistry()
-	var expList []experiments.Experiment
-	for _, e := range curReg.All() {
-		if e.Name == experiments.AgentDelegation {
-			e.Default = true
-		}
-		expList = append(expList, e)
-	}
-	nextReg, err := experiments.NewRegistry(expList, curReg.Retired())
-	require.NoError(t, err)
-	srv.setExperimentRegistry(nextReg)
-	require.True(t, srv.experimentEnabled(experiments.AgentDelegation))
-
 	tokAClaims, err := srv.agentTokenService.ValidateAgentToken(tokA)
 	require.NoError(t, err)
 	tokACred, err := s.GetAgentCredentialByJTIHash(ctx, hashJTI(tokAClaims.ID))

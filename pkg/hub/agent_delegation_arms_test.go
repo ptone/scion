@@ -128,11 +128,11 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 	d = a.Decide(ctx, req)
 	assert.Equal(t, agentDelegationCodeStateMissing, d.AgentDelegation.AgentDelegationCode)
 
-	// Admitted route, but no server hooks (the experiment cannot be read).
+	// Admitted route, but no server hooks wired.
 	ctx = ContextWithDelegatedState(context.Background(), NewDelegatedRequestState(id, nil, nil, nil, nil, nil, PrincipalContext{}, nil))
 	ctx = ContextWithDelegatedAdmission(ctx, agentDelegationAdmittedRoutes[0])
 	d = a.Decide(ctx, req)
-	assert.Equal(t, agentDelegationCodeExperimentDisabled, d.AgentDelegation.AgentDelegationCode)
+	assert.Equal(t, authz.AgentDelegationCodeEvaluationError, d.AgentDelegation.AgentDelegationCode)
 }
 
 // TestAgentDelegation_SupplyingTheDelegatedKindToAnotherIdentityDenies: a
@@ -397,7 +397,6 @@ func adtChainState(standing func(context.Context, string) error) (*AuthzService,
 	now := time.Now()
 	id := adtTestIdentity("agent-x", "project-x")
 	a := newAuthzServiceWithSeams(nil, nil, hubSeams(), authzWiring{AgentDelegation: AgentDelegationHooks{
-		Enabled:          func() bool { return true },
 		Audience:         func() string { return "scion-hub:test" },
 		ReservedIdentity: func(email string) bool { return email == "reserved@example.com" },
 		Standing:         standing,

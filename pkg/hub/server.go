@@ -5209,8 +5209,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		KindForPrincipal:     srv.kindForPrincipal,
 		TestAdminTierEnabled: func(kind string) bool { return srv.testAdminTierEnabled(testAdminKind(kind)) },
 
-		// Agent delegated credentials (scion_adt_ bearers); refused while
-		// hub.agent_delegation is off.
+		// Agent delegated credentials (scion_adt_ bearers).
 		DelegatedAgentAuth: srv.authenticateDelegatedAgentCredential,
 
 		// Federated visitors: a verified user token linked to an active
@@ -8855,9 +8854,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.scheduler.RegisterRecurringSingleton("audit-record-cleanup", 60, store.LockAuditRecordCleanup, s.auditRecordCleanupHandler())
 	// Hourly: an expired or revoked delegated credential is already
 	// refused at use; this deletes its row once the retention period after
-	// its expiry has passed (.design/agent-delegation.md §18.1). Not gated
-	// by hub.agent_delegation, so rows issued before the experiment was
-	// turned off are still cleaned up.
+	// its expiry has passed (.design/agent-delegation.md §18.1).
 	s.scheduler.RegisterRecurringSingleton("agent-delegated-credential-purge", 60, store.LockAgentDelegatedCredentialPurge, s.agentDelegatedCredentialPurgeHandler(time.Now))
 	// Hourly: an expired agent credential is already refused at use; this
 	// deletes rows past the post-expiry retention grace window in bounded
@@ -8983,9 +8980,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.scheduler.RegisterRecurringSingleton("nfs-orphan-scan", nfsOrphanScanIntervalMinutes, store.LockNFSOrphanScan, s.nfsOrphanScanHandler())
 	// Forced user deletions (ptone/scion#2143): every minute, on every
 	// replica (the engine's per-agent lease and the completion's
-	// compare-and-set make concurrent runs safe). It runs whether or not
-	// hub.user_delete_force_cascade is on, so deletions accepted while it
-	// was on complete (see userDeletionReconcileHandler).
+	// compare-and-set make concurrent runs safe).
 	s.scheduler.RegisterRecurring("user-deletion-reconcile", 1, s.userDeletionReconcileHandler())
 	// Workspace migration reconciler (ptone/scion#10857): every minute, on
 	// every replica (atomic CAS lease takeover makes concurrent runs safe).
@@ -9995,7 +9990,7 @@ func (s *Server) registerRoutes() {
 	}))
 
 	// Agent delegation grants the caller issued (.design/agent-delegation.md
-	// §7); session only, and available while hub.agent_delegation is off.
+	// §7); session only.
 	s.mux.HandleFunc("/api/v1/users/me/delegations", s.guarded("/api/v1/users/me/delegations", s.handleUserMeDelegations))
 	s.mux.HandleFunc("/api/v1/users/me/delegations/revoke-all", s.guarded("/api/v1/users/me/delegations/revoke-all", s.handleUserMeDelegationsRevokeAll))
 
@@ -10128,7 +10123,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/decision-retention", s.guarded("/api/v1/admin/decision-retention", s.handleAdminDecisionRetention))
 	s.mux.HandleFunc("/api/v1/admin/conduit/grant-keys/rotate", s.guarded("/api/v1/admin/conduit/grant-keys/rotate", s.handleAdminConduitGrantKeyRotate))
 	s.mux.HandleFunc("/api/v1/admin/conduit/grant-keys/revoke", s.guarded("/api/v1/admin/conduit/grant-keys/revoke", s.handleAdminConduitGrantKeyRevoke))
-	s.mux.HandleFunc("/api/v1/admin/keys/status", s.guarded("/api/v1/admin/keys/status", s.adminKeyStatusHandler()))
+	s.mux.HandleFunc("/api/v1/admin/keys/status", s.guarded("/api/v1/admin/keys/status", s.handleAdminKeyStatus))
 	s.mux.HandleFunc("/api/v1/admin/agents/reset-auth-all", s.guarded("/api/v1/admin/agents/reset-auth-all", s.handleAdminResetAuthAll))
 	s.mux.HandleFunc("/api/v1/admin/delegation-adoption", s.guarded("/api/v1/admin/delegation-adoption", s.handleDelegationAdoption))
 	s.mux.HandleFunc("/api/v1/admin/delegation-adoption/previews", s.guarded("/api/v1/admin/delegation-adoption/previews", s.handleDelegationAdoptionPreviews))
@@ -10209,7 +10204,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/access-constraint-previews", s.guarded("/api/v1/admin/access-constraint-previews", s.requireExperiment(experiments.AccessConstraints, s.handleAdminAccessConstraintPreviews)))
 	s.mux.HandleFunc("/api/v1/admin/access-constraint-previews/", s.guarded("/api/v1/admin/access-constraint-previews/", s.requireExperiment(experiments.AccessConstraints, s.handleAdminAccessConstraintPreviews)))
 	s.mux.HandleFunc("/api/v1/admin/effective-access", s.guarded("/api/v1/admin/effective-access", s.handleAdminEffectiveAccess))
-	s.mux.HandleFunc("/api/v1/admin/effective-permissions", s.guarded("/api/v1/admin/effective-permissions", s.requireExperiment(experiments.EffectivePermissions, s.handleAdminEffectivePermissions)))
+	s.mux.HandleFunc("/api/v1/admin/effective-permissions", s.guarded("/api/v1/admin/effective-permissions", s.handleAdminEffectivePermissions))
 
 	// Notification endpoints (user-facing)
 	s.mux.HandleFunc("/api/v1/notifications", s.guarded("/api/v1/notifications", s.handleNotifications))

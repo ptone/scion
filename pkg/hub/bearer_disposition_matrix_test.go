@@ -248,14 +248,6 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-admin authz",
 		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
 	},
-	{OperationID: "role.binding.effectivepermissions", Method: "GET", Pattern: "/api/v1/admin/effective-permissions"}: {
-		Reason: "the route answers 404 while the hub.effective_permissions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and HEAD with hub- and project-boundary tokens carrying and lacking role_binding:read",
-		Pin:    "TestAdminEffectivePermissions_ScopedTokens",
-	},
-	{OperationID: "role.binding.effectivepermissions", Method: "HEAD", Pattern: "/api/v1/admin/effective-permissions"}: {
-		Reason: "the route answers 404 while the hub.effective_permissions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and HEAD with hub- and project-boundary tokens carrying and lacking role_binding:read",
-		Pin:    "TestAdminEffectivePermissions_ScopedTokens",
-	},
 	{OperationID: "agent.secret.read", Method: "GET", Pattern: "/api/v1/secrets"}: {
 		Reason: "the route defaults to scope=user (session-only) without scope=agent&scopeId=<agentID> and rejects scope=agent while hub.agent_secrets is off in this fixture. The dedicated test enables hub.agent_secrets and drives /api/v1/secrets?scope=agent&scopeId=... with agent:read, agent:update, unrelated-selector, and cross-project user access tokens",
 		Pin:    "TestAgentSecrets_ScopedTokens",

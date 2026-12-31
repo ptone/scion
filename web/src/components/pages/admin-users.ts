@@ -58,13 +58,7 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { stateManager } from '../../client/state.js';
 import { hasAnyPermission } from '../../lib/admin-permissions.js';
-import {
-  EFFECTIVE_PERMISSIONS_FLAG,
-  FEATURE_FLAGS_CHANGED_EVENT,
-  isFeatureEnabled,
-  multiIdentityEnabled,
-  USER_DELETE_FORCE_CASCADE_FLAG,
-} from '../../utils/feature-flags.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, multiIdentityEnabled } from '../../utils/feature-flags.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 
 type SortField = 'name' | 'created';
@@ -1499,16 +1493,6 @@ export class ScionPageAdminUsers extends LitElement {
     void this.loadDeleteBlockers(confirm);
   }
 
-  /** Whether the hub offers the forced delete (presentation only). */
-  private forceDeleteEnabled(): boolean {
-    return isFeatureEnabled(USER_DELETE_FORCE_CASCADE_FLAG);
-  }
-
-  /** Whether the hub offers the Effective permissions tab (presentation only). */
-  private effectivePermissionsEnabled(): boolean {
-    return isFeatureEnabled(EFFECTIVE_PERMISSIONS_FLAG);
-  }
-
   /**
    * Sends DELETE /api/v1/users/{id}?force=true. Returns the deletion in
    * progress (202), or null when the user was deleted at once (204).
@@ -2752,7 +2736,7 @@ export class ScionPageAdminUsers extends LitElement {
           }}
           >Cancel</sl-button
         >
-        ${hasDeleteBlockers(action.blockers) && this.forceDeleteEnabled()
+        ${hasDeleteBlockers(action.blockers)
           ? html`<sl-button
               slot="footer"
               class="force-delete-button"
@@ -2880,13 +2864,11 @@ export class ScionPageAdminUsers extends LitElement {
           This user cannot be deleted while these exist. Delete these agents first, including agents
           started by them; the user's delegations end with them.
         </p>
-        ${this.forceDeleteEnabled()
-          ? html`<p class="force-delete-help">
-              Force delete ends this user's access at once (sign-in, roles, tokens, delegations),
-              stops these agents, and removes the user once every agent has stopped. It needs
-              permission to delete each of these agents.
-            </p>`
-          : nothing}
+        <p class="force-delete-help">
+          Force delete ends this user's access at once (sign-in, roles, tokens, delegations), stops
+          these agents, and removes the user once every agent has stopped. It needs permission to
+          delete each of these agents.
+        </p>
         ${blockers.agents.length > 0
           ? html`
               <div class="delete-blockers-heading">Agents</div>
@@ -3210,7 +3192,6 @@ export class ScionPageAdminUsers extends LitElement {
   private renderViewRolesDialog() {
     if (!this.viewRolesUser) return nothing;
     const user = this.viewRolesUser;
-    const showEffectivePermissions = this.effectivePermissionsEnabled();
     return html`
       <sl-dialog
         class="roles-dialog"
@@ -3223,80 +3204,61 @@ export class ScionPageAdminUsers extends LitElement {
           this.viewRolesActiveTab = 'roles';
         }}
       >
-        ${showEffectivePermissions
-          ? html`
-              <sl-tab-group
-                @sl-tab-show=${(e: CustomEvent<{ name: string }>) => {
-                  const name = e.detail?.name;
-                  if (name === 'roles' || name === 'permissions') {
-                    this.viewRolesActiveTab = name;
-                  }
-                }}
-              >
-                <sl-tab
-                  slot="nav"
-                  panel="roles"
-                  ?active=${this.viewRolesActiveTab === 'roles'}
-                  @click=${() => {
-                    this.viewRolesActiveTab = 'roles';
-                  }}
-                >
-                  Effective roles
-                </sl-tab>
-                <sl-tab
-                  slot="nav"
-                  panel="permissions"
-                  ?active=${this.viewRolesActiveTab === 'permissions'}
-                  @click=${() => {
-                    this.viewRolesActiveTab = 'permissions';
-                  }}
-                >
-                  Effective permissions
-                </sl-tab>
+        <sl-tab-group
+          @sl-tab-show=${(e: CustomEvent<{ name: string }>) => {
+            const name = e.detail?.name;
+            if (name === 'roles' || name === 'permissions') {
+              this.viewRolesActiveTab = name;
+            }
+          }}
+        >
+          <sl-tab
+            slot="nav"
+            panel="roles"
+            ?active=${this.viewRolesActiveTab === 'roles'}
+            @click=${() => {
+              this.viewRolesActiveTab = 'roles';
+            }}
+          >
+            Effective roles
+          </sl-tab>
+          <sl-tab
+            slot="nav"
+            panel="permissions"
+            ?active=${this.viewRolesActiveTab === 'permissions'}
+            @click=${() => {
+              this.viewRolesActiveTab = 'permissions';
+            }}
+          >
+            Effective permissions
+          </sl-tab>
 
-                <sl-tab-panel name="roles" ?active=${this.viewRolesActiveTab === 'roles'}>
-                  <scion-effective-role-provenance
-                    principalType="user"
-                    principalId=${user.id}
-                    sectionTitle="Effective Roles"
-                    @role-bindings-changed=${(e: Event) => {
-                      if (e.target !== e.currentTarget) return;
-                      this.shadowRoot
-                        ?.querySelector<ScionEffectivePermissionsView>(
-                          'scion-effective-permissions-view'
-                        )
-                        ?.invalidate();
-                    }}
-                  ></scion-effective-role-provenance>
-                  <scion-effective-access-boundary-notice
-                    contextType="user"
-                    contextId=${user.id}
-                  ></scion-effective-access-boundary-notice>
-                </sl-tab-panel>
+          <sl-tab-panel name="roles" ?active=${this.viewRolesActiveTab === 'roles'}>
+            <scion-effective-role-provenance
+              principalType="user"
+              principalId=${user.id}
+              sectionTitle="Effective Roles"
+              @role-bindings-changed=${(e: Event) => {
+                if (e.target !== e.currentTarget) return;
+                this.shadowRoot
+                  ?.querySelector<ScionEffectivePermissionsView>('scion-effective-permissions-view')
+                  ?.invalidate();
+              }}
+            ></scion-effective-role-provenance>
+            <scion-effective-access-boundary-notice
+              contextType="user"
+              contextId=${user.id}
+            ></scion-effective-access-boundary-notice>
+          </sl-tab-panel>
 
-                <sl-tab-panel
-                  name="permissions"
-                  ?active=${this.viewRolesActiveTab === 'permissions'}
-                >
-                  <scion-effective-permissions-view
-                    principalType="user"
-                    principalId=${user.id}
-                    ?active=${this.viewRolesActiveTab === 'permissions'}
-                  ></scion-effective-permissions-view>
-                </sl-tab-panel>
-              </sl-tab-group>
-            `
-          : html`
-              <scion-effective-role-provenance
-                principalType="user"
-                principalId=${user.id}
-                sectionTitle="Effective Roles"
-              ></scion-effective-role-provenance>
-              <scion-effective-access-boundary-notice
-                contextType="user"
-                contextId=${user.id}
-              ></scion-effective-access-boundary-notice>
-            `}
+          <sl-tab-panel name="permissions" ?active=${this.viewRolesActiveTab === 'permissions'}>
+            <scion-effective-permissions-view
+              principalType="user"
+              principalId=${user.id}
+              ?active=${this.viewRolesActiveTab === 'permissions'}
+            ></scion-effective-permissions-view>
+          </sl-tab-panel>
+        </sl-tab-group>
         <sl-button
           slot="footer"
           variant="default"

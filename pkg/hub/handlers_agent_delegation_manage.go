@@ -29,9 +29,7 @@ import (
 )
 
 // Agent delegation grant management (.design/agent-delegation.md §7): grant
-// revoke, delegated credential revoke, revoke-all, list and read. These routes are not
-// behind hub.agent_delegation, so an operator can review and end grants
-// while the experiment is off (§10).
+// revoke, delegated credential revoke, revoke-all, list and read.
 
 const (
 	// The permissions of the management operations.

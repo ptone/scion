@@ -509,18 +509,6 @@ func TestArtifactsExperiments_Retired(t *testing.T) {
 	}
 }
 
-// TestAgentDelegation_RegisteredDefaultOn pins hub.agent_delegation as a
-// server-layer experiment that ships on by default.
-func TestAgentDelegation_RegisteredDefaultOn(t *testing.T) {
-	entry, ok := Default().Lookup(AgentDelegation)
-	if !ok {
-		t.Fatalf("compiled registry entry %q absent", AgentDelegation)
-	}
-	if entry.Name != "hub.agent_delegation" || !entry.Default || len(entry.Layers) != 1 || entry.Layers[0] != LayerServer || entry.Stage != StageAlpha {
-		t.Errorf("agent delegation experiment metadata mismatch: %+v", entry)
-	}
-}
-
 // TestFederationProjectVisitors_RegisteredDefaultOn pins
 // federation.project_visitors as an experiment that ships on by default. It
 // gates the web Visitors tab and admin switch and the hub routes, so it needs
@@ -677,28 +665,6 @@ func TestAgentEditHeld_RegisteredDefaultOn(t *testing.T) {
 	}
 	if !strings.Contains(entry.Description, "secrets") || !strings.Contains(entry.Description, "all but secrets") {
 		t.Errorf("description must state that secrets edits stay pending even when the Runtime Broker re-renders at start (changedFields): %q", entry.Description)
-	}
-}
-
-// TestSecretRotationExperimentRegistered pins server.secret_rotation
-// (ptone/scion#1530): it gates hub startup with a keyring file only, so it
-// is server-layer only, and it ships on.
-func TestSecretRotationExperimentRegistered(t *testing.T) {
-	e, ok := Default().Lookup(SecretRotation)
-	if !ok {
-		t.Fatalf("%s is not registered", SecretRotation)
-	}
-	if SecretRotation != "server.secret_rotation" {
-		t.Fatalf("frozen name changed: %q", SecretRotation)
-	}
-	if !e.Default {
-		t.Fatal("secret rotation must default to on")
-	}
-	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
-		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
-	}
-	if e.Issue != "ptone/scion#1530" || e.Stage != StageAlpha {
-		t.Fatalf("unexpected registration: %+v", e)
 	}
 }
 
@@ -1116,27 +1082,6 @@ func TestMessagePoliciesExperimentRegistered(t *testing.T) {
 		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
 	}
 	if e.Issue != "ptone/scion#8047" || e.Stage != StageAlpha || e.Owner != "system-one" {
-		t.Fatalf("unexpected registration: %+v", e)
-	}
-}
-
-// TestEffectivePermissionsExperimentRegistered pins hub.effective_permissions
-// (ptone/scion#8439, D6): server+web layers, alpha, default on, owned by authz.
-func TestEffectivePermissionsExperimentRegistered(t *testing.T) {
-	e, ok := Default().Lookup(EffectivePermissions)
-	if !ok {
-		t.Fatalf("%s is not registered", EffectivePermissions)
-	}
-	if EffectivePermissions != "hub.effective_permissions" {
-		t.Fatalf("frozen name changed: %q", EffectivePermissions)
-	}
-	if !e.Default {
-		t.Fatal("hub.effective_permissions must default to on")
-	}
-	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
-		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
-	}
-	if e.Issue != "ptone/scion#8439" || e.Stage != StageAlpha || e.Owner != "authz" {
 		t.Fatalf("unexpected registration: %+v", e)
 	}
 }

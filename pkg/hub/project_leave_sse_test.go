@@ -148,7 +148,6 @@ type leaveSSEFixture struct {
 func newLeaveSSEFixture(t *testing.T) *leaveSSEFixture {
 	t.Helper()
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
 	f.srv.SetEventPublisher(pub)

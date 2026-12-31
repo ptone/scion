@@ -15,13 +15,11 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -109,9 +107,8 @@ func legacySessionSecretConfigured() bool {
 // a legacy session secret input as well is an error (no precedence rule);
 // so is an unreadable or invalid file (never a fallback to legacy), a
 // keyring outside this release's session pilot limits, and a server that
-// runs neither the hub nor the web server (the server.secret_rotation gate,
-// checked by verifyKeyringExperiment once settings are loaded, needs the
-// hub). Errors and notices carry no key material.
+// runs the web server without the hub. Errors and notices carry no key
+// material.
 func loadServerKeyring(cfg *config.GlobalConfig) error {
 	serverKeyring = nil
 	path := cfg.KeyringFile
@@ -133,8 +130,8 @@ func loadServerKeyring(cfg *config.GlobalConfig) error {
 		return nil
 	}
 	if !enableHub {
-		return fmt.Errorf("%s is set but this server does not run the hub; a keyring file needs the hub (its %s experiment gate is read from hub settings)",
-			config.KeyringFileKey, experiments.SecretRotation)
+		return fmt.Errorf("%s is set but this server does not run the hub; a keyring file requires the hub",
+			config.KeyringFileKey)
 	}
 	if legacySessionSecretConfigured() {
 		return fmt.Errorf("%s cannot be combined with a legacy session secret (--session-secret, %s or %s); remove the legacy secret: the keyring's %q entry replaces it",
@@ -149,23 +146,5 @@ func loadServerKeyring(cfg *config.GlobalConfig) error {
 	}
 	serverKeyring = k
 	slog.Info(keyring.StartupNotice(k))
-	return nil
-}
-
-// errKeyringExperimentOff is returned when a keyring file is configured
-// while the server.secret_rotation experiment is off.
-var errKeyringExperimentOff = errors.New("experiment is off")
-
-// verifyKeyringExperiment refuses a keyring file while the
-// server.secret_rotation experiment is off. It runs once operational
-// settings are loaded and before any listener opens; the experiment is not
-// re-checked later (restart-based loading).
-func verifyKeyringExperiment(hubSrv *hub.Server) error {
-	if serverKeyringFromFile() == nil {
-		return nil
-	}
-	if !hubSrv.ExperimentEnabled(experiments.SecretRotation) {
-		return fmt.Errorf("%s requires the %s experiment: %w", config.KeyringFileKey, experiments.SecretRotation, errKeyringExperimentOff)
-	}
 	return nil
 }

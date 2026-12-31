@@ -30,7 +30,6 @@ import (
 func TestAgentDelegationHooks_CompleteRequiresAdmissionFor(t *testing.T) {
 	full := func() AgentDelegationHooks {
 		return AgentDelegationHooks{
-			Enabled:          func() bool { return true },
 			Audience:         func() string { return "hub" },
 			ReservedIdentity: func(string) bool { return false },
 			Standing:         func(context.Context, string) error { return nil },
@@ -51,7 +50,6 @@ func TestAgentDelegationHooks_CompleteRequiresAdmissionFor(t *testing.T) {
 		clear func(*AgentDelegationHooks)
 	}{
 		{"nil_AdmissionFor", func(h *AgentDelegationHooks) { h.AdmissionFor = nil }},
-		{"nil_Enabled", func(h *AgentDelegationHooks) { h.Enabled = nil }},
 		{"nil_Audience", func(h *AgentDelegationHooks) { h.Audience = nil }},
 		{"nil_ReservedIdentity", func(h *AgentDelegationHooks) { h.ReservedIdentity = nil }},
 		{"nil_Standing", func(h *AgentDelegationHooks) { h.Standing = nil }},

@@ -4353,11 +4353,6 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	if err := hubSrv.EndOfflineAdminDelegationsWhenOff(ctx); err != nil {
 		return nil, err
 	}
-	// A keyring file needs the server.secret_rotation experiment, read
-	// from the operational settings just loaded; nothing listens yet.
-	if err := verifyKeyringExperiment(hubSrv); err != nil {
-		return nil, err
-	}
 
 	if hostedMode {
 		// Hosted mode: bootstrap bundled resources directly into the Hub from

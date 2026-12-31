@@ -36,7 +36,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -46,31 +45,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func enableViewAsMemberExperiment(t *testing.T, srv *Server, enabled bool) {
-	t.Helper()
-	fakeStore := newFakeHubSettingStore()
-	if enabled {
-		fakeStore.seed("experiments", json.RawMessage(`{"overrides":{"hub.view_as_member":true}}`))
-	} else {
-		fakeStore.seed("experiments", json.RawMessage(`{"overrides":{"hub.view_as_member":false}}`))
-	}
-	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
-	_, err := ops.Refresh(context.Background())
-	require.NoError(t, err)
-	srv.SetOperationalSettings(ops)
-}
-
-func TestViewAsMember_ExperimentRegistered(t *testing.T) {
-	exp, ok := experiments.Default().Lookup(experiments.ViewAsMember)
-	require.True(t, ok, "hub.view_as_member must be registered")
-	assert.Equal(t, "hub.view_as_member", exp.Name)
-	assert.True(t, exp.Default, "hub.view_as_member must default to on")
-	assert.Equal(t, experiments.StageAlpha, exp.Stage)
-	assert.True(t, exp.HasLayer(experiments.LayerServer))
-	assert.True(t, exp.HasLayer(experiments.LayerWeb))
-	assert.Equal(t, testAdminPolicyDeny, testAdminExperimentPolicy[experiments.ViewAsMember])
-}
 
 // TestViewAsMember_ContextSetterCensus enforces design §4.2.1 and D4:
 //   - only UnifiedAuthMiddleware (auth.go) and webSessionContextFromCookie
@@ -588,7 +562,7 @@ func TestViewAsMember_EndToEnd_WebToHub(t *testing.T) {
 	adminSecondSession := newBrowserClient(adminUser)
 	memberClient := newBrowserClient(memberUser)
 
-	// 1. Guard checks: unauthenticated -> 401, cross-site -> 403, experiment off -> 404.
+	// 1. Guard checks: unauthenticated -> 401, cross-site -> 403.
 	resp := postToggle(&http.Client{}, `{"enabled":true}`, nil)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	resp.Body.Close()
@@ -596,15 +570,6 @@ func TestViewAsMember_EndToEnd_WebToHub(t *testing.T) {
 	resp = postToggle(adminClient, `{"enabled":true}`, map[string]string{"Sec-Fetch-Site": "cross-site"})
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	resp.Body.Close()
-
-	// Experiment disabled: enter -> 404.
-	enableViewAsMemberExperiment(t, srv, false)
-	resp = postToggle(adminClient, `{"enabled":true}`, nil)
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-	resp.Body.Close()
-
-	// Enable experiment.
-	enableViewAsMemberExperiment(t, srv, true)
 
 	// Member cannot enter -> 403.
 	resp = postToggle(memberClient, `{"enabled":true}`, nil)
@@ -734,13 +699,9 @@ func TestViewAsMember_EndToEnd_WebToHub(t *testing.T) {
 	assert.False(t, secondStatus.ViewAsMember)
 	assert.Equal(t, http.StatusOK, getJSON(adminSecondSession, "/api/v1/admin/maintenance", "", nil))
 
-	// 6. Turning the experiment OFF while in the mode: session stays clamped, and EXIT still works (200)!
-	enableViewAsMemberExperiment(t, srv, false)
-	assert.Equal(t, http.StatusForbidden, getJSON(adminClient, "/api/v1/admin/maintenance", "", nil),
-		"turning experiment off must not silently restore admin authority")
-
+	// 6. Exiting view-as-member returns 200 and writes exit audit.
 	resp = postToggle(adminClient, `{"enabled":false}`, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, "exit must return 200 even with experiment off")
+	require.Equal(t, http.StatusOK, resp.StatusCode, "exit must return 200")
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&toggleResp))
 	resp.Body.Close()
 	assert.False(t, toggleResp.ViewAsMember)
@@ -762,7 +723,6 @@ func TestViewAsMember_EndToEnd_WebToHub(t *testing.T) {
 	assert.False(t, statusAfter.ViewAsMember)
 
 	// 8. Sign-out while in view-as-member writes exit audit with reason=sign_out.
-	enableViewAsMemberExperiment(t, srv, true)
 	resp = postToggle(adminClient, `{"enabled":true}`, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp.Body.Close()
@@ -1025,7 +985,6 @@ func TestViewAsMember_AllRouteHubAdminReturn403(t *testing.T) {
 func TestViewAsMember_MaintenanceModeAdmitsAndAllowsExit(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	enableViewAsMemberExperiment(t, srv, true)
 
 	// Share a single MaintenanceState between Hub Server and WebServer.
 	maint := srv.GetMaintenanceState()
@@ -1508,7 +1467,6 @@ func TestViewAsMember_TerminationAndW6(t *testing.T) {
 	t.Run("ExitAfterAdminDemotion", func(t *testing.T) {
 		srv, s := testServer(t)
 		ctx := context.Background()
-		enableViewAsMemberExperiment(t, srv, true)
 
 		ws := NewWebServer(WebServerConfig{
 			Host:          "127.0.0.1",
@@ -1757,7 +1715,6 @@ func TestViewAsMember_GroupBoundAdminClamped(t *testing.T) {
 func TestViewAsMember_SSE_ConnectExpansionAndToggleReconnect(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	enableViewAsMemberExperiment(t, srv, true)
 
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
@@ -2018,7 +1975,6 @@ func (b *vamLockedBuffer) Write(p []byte) (int, error) {
 func TestViewAsMember_AuditSessionModeMarking(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	enableViewAsMemberExperiment(t, srv, true)
 
 	// --- Unit: auditActorFromContext & ApplyActor principal-match rule ---
 	adminID := api.NewUUID()
@@ -2253,7 +2209,6 @@ func strconvQuote(s string) string {
 func TestViewAsMember_DevAuthTransitionAuditSessionMode(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	enableViewAsMemberExperiment(t, srv, true)
 
 	ws := NewWebServer(WebServerConfig{
 		Host:          "127.0.0.1",
@@ -2600,7 +2555,6 @@ func TestViewAsMember_LogoutPublishAfterResponseFlush(t *testing.T) {
 func TestViewAsMember_AuthorizeChange_UserAccountStatus(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	setExperimentOverrides(t, srv, map[string]bool{experiments.ViewAsMember: true})
 
 	admin := &store.User{
 		ID:          api.NewUUID(),

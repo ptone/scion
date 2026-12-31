@@ -241,12 +241,6 @@ const AgentPolicyLimitCeilings = "agent_policy.limit_ceilings"
 // survive broker restarts and flag toggles.
 const AgentPolicyDurationBackstop = "agent_policy.duration_backstop"
 
-// ViewAsMember gates the "View as member" session toggle for hub admins
-// (ptone/scion#8648). The hub checks it when a session enters the mode;
-// existing sessions in the mode remain honoured and exit stays available
-// even while it is off.
-const ViewAsMember = "hub.view_as_member"
-
 // AgentPolicyTelemetryEnforcement gates Hub-level operator telemetry
 // enforcement (telemetry.enforced in opsettings; ptone/scion#9370). While off,
 // setting telemetry.enforced=true is refused and telemetry dispatch and
@@ -413,13 +407,6 @@ const AgentEdit = "web.agent_edit"
 // only mirrors the hub's check.
 const AgentEditHeld = "hub.agent_edit_held"
 
-// AgentDelegation gates agent delegation (.design/agent-delegation.md §10):
-// the grant issuance and credential exchange routes, the delegated
-// credential middleware arm, and the delegated decision procedure. While it
-// is off, issuance and exchange answer 404 and every delegated credential is
-// refused. Turning it off suspends stored grants; it does not revoke them.
-const AgentDelegation = "hub.agent_delegation"
-
 // FederationProjectVisitors gates project access for users of trusted
 // external issuers (ptone/scion#4603). It has both layers: the web layer
 // shows the project Visitors tab and the per-issuer visitor access switch,
@@ -454,18 +441,6 @@ const ProfileDisplayName = "web.profile_display_name"
 // touch-primary devices (ptone/scion#9338). It is web-only and
 // presentation-only: the hub is unaffected whether or not it is on.
 const TerminalKeyBar = "web.terminal_key_bar"
-
-// SecretRotation gates opt-in Hub server keyring configuration
-// (server.keyring_file, ptone/scion#1530): a hub configured with a keyring
-// file refuses to start while it is off. For the keyring it is checked once
-// at startup (the keyring is loaded once, before any listener opens);
-// turning it off later changes nothing there until the next restart. The
-// admin key status endpoint (GET /api/v1/admin/keys/status) checks it on
-// every request (requireExperiment), so the endpoint answers 404 as soon as
-// it is off. Readers of persisted
-// keyring-format data must never depend on it. The design names it
-// "server.secret-rotation"; NamePattern allows no hyphen.
-const SecretRotation = "server.secret_rotation"
 
 // ContentHashV2 gates the content hash the hub records for template and
 // harness-config commits (ptone/scion#5658): while it is on (the default),
@@ -631,15 +606,6 @@ const APIRateLimits = "hub.api_rate_limits"
 // is off, the /changes route answers 404 and the web Live toggle is hidden.
 const ArtifactsLiveRefresh = "hub.artifacts_live_refresh"
 
-// UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
-// DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
-// records a deletion tombstone and stops the user's agents, the GET
-// /api/v1/users/{id}/deletion resource, and the hub's reconciler that
-// completes such deletions. The hub checks it (the force parameter with
-// experimentEnabled, the sub-route with requireExperiment); the web layer
-// only mirrors it to show the force option.
-const UserDeleteForceCascade = "hub.user_delete_force_cascade"
-
 // ImageTagSetting gates the image_tag setting (ptone/scion#6625), which
 // selects the tag of the bundled scion-* agent images ("version" for the
 // hub binary's release version, latest for any non-release build, or a
@@ -778,13 +744,6 @@ const ImageTagVersionDefault = "hub.image_tag_version_default"
 // deleted. While it is off the hub classifies and writes nothing, and the
 // route answers 404.
 const RuntimeOrphanReconcile = "hub.runtime_orphan_reconcile"
-
-// ProjectSelfLeave gates project self-leave (ptone/scion#7494): POST
-// /api/v1/projects/{id}/leave, with which a user removes their own direct
-// project bindings, and the canLeave and leaveBlockedReason capabilities.
-// The hub checks it on the route; while it is off the route answers 404
-// and the capabilities are left out.
-const ProjectSelfLeave = "hub.project_self_leave"
 
 // WelcomeProject gates the welcome project (ptone/scion#7534): a one-time
 // onboarding step that installs the latest agent-team templates, pinned to
@@ -936,12 +895,6 @@ const TriggerNoMatchTrace = "hub.trigger_no_match_trace"
 // nothing, and stored policies and decision records are kept. Web layer:
 // exposes the flag for UI presentation.
 const MessagePolicies = "hub.message_policies"
-
-// EffectivePermissions gates the admin effective-permissions viewer
-// (ptone/scion#8439): GET|HEAD /api/v1/admin/effective-permissions (404 while
-// off) and the Effective permissions tab in the admin Users Roles dialog
-// (while off, the dialog shows only the roles content without tabs).
-const EffectivePermissions = "hub.effective_permissions"
 
 // CustomDefaultUserRole gates setting server.auth.default_user_role to an
 // eligible custom system-scope role definition (ptone/scion#8288). Server
@@ -1310,28 +1263,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-05-21",
 	},
 	{
-		Name:        EffectivePermissions,
-		Title:       "Effective permissions viewer",
-		Description: "Adds an Effective permissions tab to the admin Users Roles dialog backed by GET /api/v1/admin/effective-permissions, showing resolved hub and per-project permissions, all contributing role bindings, and permissions removed by access constraints. Server layer: the endpoint answers 404 while it is off. Web layer: shows the two-tab Roles dialog; while off, the dialog shows roles content without tabs.",
-		Default:     true,
-		Layers:      []Layer{LayerWeb, LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#8439",
-		Owner:       "authz",
-		ReviewBy:    "2027-05-20",
-	},
-	{
-		Name:        ProjectSelfLeave,
-		Title:       "Leave a project",
-		Description: "Lets a user leave a project they were added to directly: POST /api/v1/projects/{id}/leave removes the caller's own direct project roles in one step, and revokes their access tokens limited to that project when they keep no other access. The last usable direct owner and a member only through a group are refused. The user's agents in the project are held by the existing membership check. While off, the route answers 404 and the leave capabilities are not reported.",
-		Default:     true,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#7494",
-		Owner:       "authz",
-		ReviewBy:    "2027-02-05",
-	},
-	{
 		Name:        WelcomeProject,
 		Title:       "Welcome project",
 		Description: "Adds a Welcome project step to the workstation setup wizard. It downloads the latest agent-team templates and the skills they use, pinned to commit shas and shown before install, installs them into a new \"welcome\" project and starts a coordinator agent that greets the owner once in chat. It runs at most once per hub: Skip, a failure or deleting the project never re-creates it. Server layer: the welcome preview, install and skip routes answer 404 while it is off. Web layer: shows the wizard step.",
@@ -1385,17 +1316,6 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#4603",
 		Owner:       "federation",
 		ReviewBy:    "2027-01-12",
-	},
-	{
-		Name:        AgentDelegation,
-		Title:       "Agent delegation",
-		Description: "Lets a user issue an agent delegation grant and lets the bound agent exchange it for a short-lived delegated credential. While off, issuance and exchange answer 404 and delegated credentials are refused; stored grants are kept.",
-		Default:     true,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#2131",
-		Owner:       "authz",
-		ReviewBy:    "2027-01-31",
 	},
 	{
 		Name:        K8sNFSHome,
@@ -1717,17 +1637,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-06-30",
 	},
 	{
-		Name:        UserDeleteForceCascade,
-		Title:       "Force user delete",
-		Description: "Lets an admin delete a user who has agents: DELETE /api/v1/users/{id}?force=true revokes the user's authority at once (status deleting, role bindings, access tokens, delegations), stops the user's agents through the agent delete, and removes the user once every agent is stopped or removed by an operator. Needs agent.delete on every one of those agents. While off, force is ignored (a user with agents is refused as before) and the deletion resource answers 404; a deletion accepted while it was on runs to completion.",
-		Default:     true,
-		Layers:      []Layer{LayerServer, LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#2143",
-		Owner:       "authz",
-		ReviewBy:    "2027-01-31",
-	},
-	{
 		Name:        AgentPlugins,
 		Title:       "Agent Plugins (native install)",
 		Description: "Installs Agent Plugins 1.0.0 bundles declared in a template's agent_plugins into harnesses that support them natively (codex, copilot, muse-code, claude). While off, agent_plugins is ignored with a start warning and previously installed plugins are removed at the next start.",
@@ -1737,17 +1646,6 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#4933",
 		Owner:       "harness",
 		ReviewBy:    "2027-01-13",
-	},
-	{
-		Name:        SecretRotation,
-		Title:       "Server keyring (session cookie pilot)",
-		Description: "Lets a hub start with a versioned keyring file (server.keyring_file). In this release only web session cookies use it: several signing generations can be read at once, with deadlines, while every other purpose keeps the legacy server secret. The keyring file is checked at startup: a hub with a keyring file refuses to start while it is off. It also gates the admin key status endpoint (GET /api/v1/admin/keys/status), checked on every request, so turning it off hides that endpoint at once. Full server-secret rotation is not available yet.",
-		Default:     true,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#1530",
-		Owner:       "secret-rotation",
-		ReviewBy:    "2027-01-31",
 	},
 	{
 		Name:        ContentHashV2,
@@ -2093,17 +1991,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-05-31",
 	},
 	{
-		Name:        ViewAsMember,
-		Title:       "View as member",
-		Description: "Hub admins can switch their browser session to view the hub as a member: hub-level admin grants are dropped for that session (API and UI), project memberships are kept. Exiting is always possible.",
-		Default:     true,
-		Layers:      []Layer{LayerServer, LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#8648",
-		Owner:       "@ptone",
-		ReviewBy:    "2027-05-31",
-	},
-	{
 		Name:        AccessConstraints,
 		Title:       "Access constraints",
 		Description: "Enables the access constraints management API (/api/v1/admin/access-constraints* and /api/v1/admin/access-constraint-previews*) and Web UI. Server layer: while off, management and preview routes answer 404, while any stored access constraints remain unconditionally enforced in authorization and group-mutation guards (never widening access). Web layer: hides Access Constraints navigation, pages, and cross-links while off.",
@@ -2440,6 +2327,13 @@ var compiledRetired = []string{
 	"hub.voice_recall",
 	"hub.voice_reply_renderer",
 	"hub.voice_memory",
+	// Graduated: security/authz-sensitive experiments are always on (ptone/scion#13369).
+	"hub.agent_delegation",
+	"hub.user_delete_force_cascade",
+	"hub.effective_permissions",
+	"hub.view_as_member",
+	"server.secret_rotation",
+	"hub.project_self_leave",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

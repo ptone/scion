@@ -583,7 +583,7 @@ pkg/hub/keyring.go | 3
 pkg/hub/keyring_testsupport.go | 0
 pkg/hub/keys_broker_client.go | 0
 pkg/hub/keys_rate_limit.go | 0
-pkg/hub/keystatus.go | 3
+pkg/hub/keystatus.go | 2
 pkg/hub/keystatus_migration_guard.go | 0
 pkg/hub/landed_run_compensation.go | 0
 pkg/hub/launch_commit_quota_gate.go | 4
@@ -901,7 +901,7 @@ pkg/hub/usage_retention.go | 3
 pkg/hub/user_account_status.go | 0
 pkg/hub/user_activity.go | 0
 pkg/hub/user_delete_data.go | 9
-pkg/hub/user_delete_force.go | 5
+pkg/hub/user_delete_force.go | 4
 pkg/hub/user_deletion_reconciler.go | 12
 pkg/hub/user_messages_stream.go | 6
 pkg/hub/user_secret_attribution_repair.go | 0

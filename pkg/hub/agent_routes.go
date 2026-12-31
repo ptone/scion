@@ -367,10 +367,9 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRoutePendingConfig, form: agentFormByID, segs: []string{"pending-config"}, ops: map[string]authzop.OperationID{http.MethodDelete: opAgentPendingDiscard}},
 	// Server-side label merge (ptone/scion#9521).
 	{id: AgentRouteLabels, form: agentFormByID, segs: []string{"labels"}, ops: map[string]authzop.OperationID{http.MethodPatch: opAgentLabelsUpdate}},
-	// Agent delegation (.design/agent-delegation.md §18.4): grant issuance
-	// and credential exchange, behind hub.agent_delegation; grant list,
-	// read, revoke and revoke-all, and delegated credential revoke, which
-	// answer while the experiment is off (§10).
+	// Agent delegation (.design/agent-delegation.md §18.4): grant issuance,
+	// credential exchange, grant list, read, revoke and revoke-all, and
+	// delegated credential revoke.
 	{id: AgentRouteDelegations, form: agentFormByID, segs: []string{"delegations"}, ops: map[string]authzop.OperationID{
 		http.MethodPost: opAgentDelegationCreate,
 		http.MethodGet:  opAgentDelegationList,

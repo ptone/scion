@@ -19,8 +19,7 @@
  *
  * Modelled on `test-hub-banner.ts`: a non-closable `<sl-alert variant="primary" open>`
  * rendered in all four authenticated shells directly below the test-hub banner
- * and above `<scion-header>` whenever `user?.viewAsMember` is true — regardless
- * of whether the `hub.view_as_member` experiment flag is currently enabled.
+ * and above `<scion-header>` whenever `user?.viewAsMember` is true.
  * Never rendered on standalone auth pages (`/login`, `/invite`, `/onboarding`).
  */
 

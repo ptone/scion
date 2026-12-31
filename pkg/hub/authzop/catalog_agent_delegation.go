@@ -16,10 +16,9 @@ package authzop
 
 // agentDelegationOperations are the agent delegation operations
 // (.design/agent-delegation.md §18.3): grant issuance by an interactive
-// user and the bound agent's exchange of a grant for a delegated
-// credential, both behind the hub.agent_delegation experiment; and grant
-// list, read, revoke and revoke-all and delegated credential revoke (§7),
-// which answer while the experiment is off.
+// user, the bound agent's exchange of a grant for a delegated credential,
+// and grant list, read, revoke, revoke-all and delegated credential revoke
+// (§7).
 var agentDelegationOperations = []OperationSpec{
 	{
 		ID:          "agent.delegation.create",

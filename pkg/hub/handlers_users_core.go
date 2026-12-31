@@ -212,9 +212,7 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			MethodNotAllowed(w, http.MethodGet)
 			return
 		}
-		s.requireExperiment(experiments.UserDeleteForceCascade, func(w http.ResponseWriter, r *http.Request) {
-			s.getUserDeletion(w, r, id)
-		})(w, r)
+		s.getUserDeletion(w, r, id)
 		return
 	case "usage":
 		s.handleUserUsage(w, r, id)
@@ -2083,10 +2081,10 @@ func (s *Server) checkLastSuperAdminTx(
 // 409 user_delete_blocked (ptone/scion#2769, ptone/scion#2143); GET
 // /api/v1/users/{id}/delete-blockers lists the same blockers. The user's
 // user-scope secrets and env vars are removed after commit, best effort.
-// With force=true and hub.user_delete_force_cascade on, a blocked user is
-// deleted through the forced cascade instead (forceDeleteUser, 202 with
-// the deletion resource); while a forced deletion is in progress a plain
-// delete answers 409 user_deletion_in_progress.
+// With force=true, a blocked user is deleted through the forced cascade
+// instead (forceDeleteUser, 202 with the deletion resource); while a forced
+// deletion is in progress a plain delete answers 409
+// user_deletion_in_progress.
 // ---------------------------------------------------------------------------
 
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
@@ -2098,7 +2096,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	// force is parsed before any side effect (ptone/scion#2143).
-	force := s.forceUserDeletionEnabled(r)
+	force := r.URL.Query().Get("force") == "true"
 
 	// Self-deletion guard.
 	if actor.ID() == id {

@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/credentialmeta"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/gorilla/sessions"
 )
@@ -106,7 +105,6 @@ func viewAsMemberSessionModeFor(ctx context.Context, principalID string) string 
 }
 
 var (
-	errViewAsMemberDisabled  = errors.New("view as member experiment is disabled")
 	errViewAsMemberForbidden = errors.New("view as member is restricted to hub admins")
 )
 
@@ -124,15 +122,13 @@ const (
 
 // viewAsMemberHub is the narrow interface WebServer uses to delegate
 // "View as member" policy, audit, and session-mode notifications to the Hub
-// server so that experiment and authorization checks always live in the hub.
+// server so that authorization checks always live in the hub.
 type viewAsMemberHub interface {
 	// AuthorizeViewAsMemberChange returns nil if the change is allowed.
-	//   enter=true:  experiment hub.view_as_member must be on (else
-	//                errViewAsMemberDisabled -> 404); caller must be an active,
-	//                human, non-test, non-federated real hub admin (else
-	//                errViewAsMemberForbidden -> 403).
-	//   enter=false: always allowed (even with the experiment off or after
-	//                admin demotion), since exit only restores real authority.
+	//   enter=true:  caller must be an active, human, non-test, non-federated
+	//                real hub admin (else errViewAsMemberForbidden -> 403).
+	//   enter=false: always allowed (even after admin demotion), since exit
+	//                only restores real authority.
 	AuthorizeViewAsMemberChange(ctx context.Context, userID string, enter bool) error
 	// RecordViewAsMemberTransition persists a synchronous mutation audit record
 	// and emits a structured slog event for an enter or exit transition.
@@ -146,11 +142,8 @@ type viewAsMemberHub interface {
 func (s *Server) AuthorizeViewAsMemberChange(ctx context.Context, userID string, enter bool) error {
 	if !enter {
 		// Exiting only restores the user's real authority and is always allowed,
-		// even if the experiment was turned off or the user was demoted.
+		// even after admin demotion.
 		return nil
-	}
-	if !s.experimentEnabled(experiments.ViewAsMember) {
-		return errViewAsMemberDisabled
 	}
 	if s.store == nil || userID == "" {
 		return errViewAsMemberForbidden
@@ -408,8 +401,6 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 	} else {
 		if err := ws.viewAsMemberHub.AuthorizeViewAsMemberChange(r.Context(), uid, enter); err != nil {
 			switch {
-			case errors.Is(err, errViewAsMemberDisabled):
-				writeError(w, http.StatusNotFound, ErrCodeNotFound, "view as member is not enabled", nil)
 			case errors.Is(err, errViewAsMemberForbidden):
 				writeError(w, http.StatusForbidden, ErrCodeForbidden, "view as member is restricted to hub admins", nil)
 			default:

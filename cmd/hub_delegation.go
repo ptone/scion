@@ -57,10 +57,7 @@ var hubDelegationCmd = &cobra.Command{
 The agent exchanges a grant for short-lived credentials through sciontool; the scion CLI never
 handles those credentials. Every use is checked against your live access at that moment: if you
 lose access, or the grant is revoked or expires, the agent's delegated access stops. Grant
-management needs your interactive login; an access token is refused.
-
-The Hub must have the hub.agent_delegation experiment enabled for issuance and exchange. Lists,
-reads, revoke and revoke-all always work, so grants can be reviewed and ended at any time.`,
+management needs your interactive login; an access token is refused.`,
 }
 
 var hubDelegationCreateCmd = &cobra.Command{

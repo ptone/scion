@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -39,30 +38,8 @@ import (
 // DELETE /api/v1/users/{id}?force=true, the deletion resource, the stop
 // work and the completion.
 
-// enableUserDeleteForce turns hub.user_delete_force_cascade on for srv.
-func enableUserDeleteForce(t *testing.T, srv *Server) {
-	t.Helper()
-	setUserDeleteForce(t, srv, true)
-}
-
-// setUserDeleteForce turns hub.user_delete_force_cascade on or off for srv.
-func setUserDeleteForce(t *testing.T, srv *Server, on bool) {
-	t.Helper()
-	var active []experiments.Experiment
-	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == experiments.UserDeleteForceCascade {
-			e.Default = on
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
-	require.Equal(t, on, srv.experimentEnabled(experiments.UserDeleteForceCascade))
-}
-
-// forceDelFixture is a hub with a broker-backed project, the force
-// experiment on and a stub dispatcher, and a target user, dave.
+// forceDelFixture is a hub with a broker-backed project, a stub dispatcher,
+// and a target user, dave.
 type forceDelFixture struct {
 	srv     *Server
 	s       store.Store
@@ -76,7 +53,6 @@ func newForceDelFixture(t *testing.T, retention time.Duration) *forceDelFixture 
 	t.Helper()
 	srv, s, _, disp := engineTestServer(t)
 	srv.config.SoftDeleteRetention = retention
-	enableUserDeleteForce(t, srv)
 	ctx := context.Background()
 	project := &store.Project{ID: tid("proj-force-del"), Name: "Force Delete", Slug: "force-delete"}
 	require.NoError(t, s.CreateProject(ctx, project))
@@ -400,7 +376,6 @@ func TestForceDeleteUser_StoppingRefusals(t *testing.T) {
 // written.
 func TestForceDeleteUser_ForbiddenWritesNothing(t *testing.T) {
 	srv, s := testServerNoDevAuth(t)
-	enableUserDeleteForce(t, srv)
 	ctx := context.Background()
 	target := newActiveMember(t, s, "user-target", "target@test.com")
 	projectID := pvSeedProject(t, s, "force-forbidden-project")
@@ -426,18 +401,6 @@ func TestForceDeleteUser_ForbiddenWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, e.Active)
 	assert.Empty(t, auditsOf(t, s, "user_delete_requested", target.ID))
-}
-
-// While the experiment is off, force is ignored: the plain refusal.
-func TestForceDeleteUser_ExperimentOffIgnoresForce(t *testing.T) {
-	srv, s, _, _, project := setupDemoPolicyTest(t)
-	setUserDeleteForce(t, srv, false)
-	dave := newActiveMember(t, s, "user-dave", "dave@test.com")
-	a := createOwnedAgent(t, s, "dave-agent", project.ID, dave.ID)
-	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/users/"+dave.ID+"?force=true", nil)
-	requireOwnsAgentsDenial(t, rec, a)
-	rec = doRequest(t, srv, http.MethodGet, "/api/v1/users/"+dave.ID+"/deletion", nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
 // The blockers changed between the authorization and the transaction:
@@ -493,7 +456,6 @@ func TestForceDeleteUser_BlockersChangedRoute409(t *testing.T) {
 // The last-owner guard refuses under force too, before any write.
 func TestForceDeleteUser_LastOwnerStillRefused(t *testing.T) {
 	srv, s, _, _ := engineTestServer(t)
-	enableUserDeleteForce(t, srv)
 	ctx := context.Background()
 	daveID := tid("user-lastowner-dave")
 	projectID := tid("proj-lastowner")
@@ -607,7 +569,6 @@ func TestForceDeleteUser_ResumesAfterRestart(t *testing.T) {
 	srv2, _ := testServerOnMigratedStore(t, f.s)
 	srv2.SetDispatcher(&engineStubDispatcher{})
 	srv2.config.SoftDeleteRetention = time.Hour
-	enableUserDeleteForce(t, srv2)
 	srv2.userDeletionReconcileHandler()(context.Background())
 	f.srv = srv2
 	done := f.waitCompleted(t)
@@ -688,7 +649,6 @@ func TestForceDeleteUser_SingleCompletion(t *testing.T) {
 // deletion; it answers after the user row is gone.
 func TestUserDeletion_RequiresUserDelete(t *testing.T) {
 	srv, s := testServerNoDevAuth(t)
-	enableUserDeleteForce(t, srv)
 	target := newActiveMember(t, s, "user-target", "target@test.com")
 	reader := bulkInviteOnlyCaller(t, s, "reader", "user.read")
 	deleter := bulkInviteOnlyCaller(t, s, "deleter", "user.delete")
@@ -736,7 +696,6 @@ func TestUserDeletionRetryDue(t *testing.T) {
 // written.
 func TestForceDeleteUser_OneForbiddenAgentRefusesAll(t *testing.T) {
 	srv, s := testServerNoDevAuth(t)
-	enableUserDeleteForce(t, srv)
 	ctx := context.Background()
 	target := newActiveMember(t, s, "user-target", "target@test.com")
 	allowedProject := pvSeedProject(t, s, "force-allowed-project")
@@ -1047,13 +1006,11 @@ func TestForceDeleteUser_LastSuperAdminRefused(t *testing.T) {
 	assert.True(t, mustGetAgent(t, f.s, a.ID).DeletedAt.IsZero())
 }
 
-// With the experiment off, a deletion accepted while it was on runs to
-// completion on the recurring reconcile.
-func TestForceDeleteUser_InFlightCompletesWithExperimentOff(t *testing.T) {
+// A stopped deletion runs to completion on the recurring reconcile.
+func TestForceDeleteUser_InFlightCompletesOnReconcile(t *testing.T) {
 	f := newForceDelFixture(t, time.Hour)
 	ctx := context.Background()
 	d := stoppedDeletionReadyToComplete(t, f)
-	setUserDeleteForce(t, f.srv, false)
 
 	f.srv.userDeletionReconcileHandler()(ctx)
 	got, err := f.s.GetUserDeletion(ctx, d.ID)

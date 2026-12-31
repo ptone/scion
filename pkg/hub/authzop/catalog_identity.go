@@ -762,9 +762,8 @@ var identityOperations = []OperationSpec{
 		// that exist.
 		// conflict: last super-admin, self-delete, or the user's role
 		// bindings changed concurrently during the delete.
-		// With force=true (hub.user_delete_force_cascade): the caller
-		// also needs agent.delete on every blocking agent
-		// (user_delete_force_forbidden otherwise); the agents may not
+		// With force=true: the caller also needs agent.delete on every blocking
+		// agent (user_delete_force_forbidden otherwise); the agents may not
 		// change before the transaction (user_delete_blockers_changed).
 		// user_deletion_in_progress: a forced deletion of the user is in
 		// progress (a plain delete is refused; a forced one joins it).
@@ -825,8 +824,7 @@ var identityOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectReadOne},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
-		// not_found: the user has no deletion, or
-		// hub.user_delete_force_cascade is off.
+		// not_found: the user has no deletion.
 		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},

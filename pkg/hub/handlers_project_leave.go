@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -50,8 +49,7 @@ var projectLeavePublish = (*Server).publishConduitAuthzChanged
 var projectLeavePublishMembership = (*Server).publishMembershipChanged
 
 // handleProjectLeave serves POST /api/v1/projects/{id}/leave. The method
-// is checked first, then the hub.project_self_leave experiment (404 while
-// it is off), then the credential: an interactive session only, every
+// is checked first, then the credential: an interactive session only, every
 // access token is refused with the catalog's session-only reason. A caller
 // who cannot read the project, or has no direct binding in it, gets the
 // same 404 as for a project that does not exist.
@@ -60,12 +58,10 @@ func (s *Server) handleProjectLeave(w http.ResponseWriter, r *http.Request, proj
 		MethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	s.requireExperiment(experiments.ProjectSelfLeave, func(w http.ResponseWriter, r *http.Request) {
-		s.leaveProject(w, r, projectID)
-	})(w, r)
+	s.leaveProject(w, r, projectID)
 }
 
-// leaveProject runs a leave once the method and the experiment are checked.
+// leaveProject runs a leave once the method is checked.
 const maxLeaveProjectBodyBytes int64 = 4 << 10
 
 func (s *Server) leaveProject(w http.ResponseWriter, r *http.Request, projectID string) {
@@ -142,14 +138,13 @@ func (s *Server) leaveProject(w http.ResponseWriter, r *http.Request, projectID 
 }
 
 // projectLeaveCapabilities returns the caller's leave capabilities on the
-// project while hub.project_self_leave is on: canLeave, and the reason a
-// leave is blocked when there is one. With the experiment off, or without
-// a membership service, it returns nil and "", and the fields are left
-// out of the response. A leave needs an interactive session, so a caller
-// on any other credential (an access token, for example) gets
+// project: canLeave, and the reason a leave is blocked when there is one.
+// Without a membership service, it returns nil and "", and the fields are
+// left out of the response. A leave needs an interactive session, so a
+// caller on any other credential (an access token, for example) gets
 // canLeave=false with no reason, whatever their bindings.
 func (s *Server) projectLeaveCapabilities(ctx context.Context, userID, projectID string) (*bool, string) {
-	if s.membershipService == nil || !s.experimentEnabled(experiments.ProjectSelfLeave) {
+	if s.membershipService == nil {
 		return nil, ""
 	}
 	if !sessionCredentialAllowed(ctx) {

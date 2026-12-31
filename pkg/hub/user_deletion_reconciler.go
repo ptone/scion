@@ -133,15 +133,6 @@ func (s *Server) stopUserDeletionWork(ctx context.Context) {
 
 // userDeletionReconcileHandler is the recurring handler that reconciles
 // every stopping deletion.
-//
-// It runs whether or not hub.user_delete_force_cascade is on. The
-// experiment governs new force requests (and the deletion resource); a
-// deletion accepted while it was on runs to completion after it is turned
-// off. By then the request has revoked the user's authority and the user
-// is deleting; what is left is stopping the agents the requester was
-// authorized to delete and removing the user. Pausing that work would
-// leave the user deleting with no way to see or retry the deletion (the
-// resource answers 404 and force is ignored while the experiment is off).
 func (s *Server) userDeletionReconcileHandler() func(ctx context.Context) {
 	return s.reconcileUserDeletions
 }
