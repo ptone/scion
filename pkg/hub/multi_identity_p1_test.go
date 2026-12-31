@@ -600,7 +600,6 @@ func TestMultiIdentityP1_V2_1_ViewAsMemberPreservesLoginIdentity(t *testing.T) {
 		IsPrimary:     true,
 	}))
 
-	setServerExperimentDefault(t, srv, experiments.ViewAsMember, true)
 	ws := NewWebServer(WebServerConfig{
 		SessionSecret: "test-secret-key-32-bytes-minimum!",
 	})

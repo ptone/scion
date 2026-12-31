@@ -2237,7 +2237,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 		!strings.HasPrefix(row.Sender, "agent:") || row.Broadcasted {
 		return false, nil
 	}
-	if s.authzService == nil || !s.experimentEnabled(experiments.AgentDelegation) {
+	if s.authzService == nil {
 		return false, nil
 	}
 	now := time.Now()

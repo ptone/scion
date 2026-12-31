@@ -178,9 +178,9 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 	srv, _ := serverWithExperimentsDoc(t, `{"overrides":{"hub.test_gate":false}}`)
 
 	got := srv.resolvedExperiments()
-	// testRegistry also holds the production federation.project_visitors,
-	// hub.welcome_project, hub.github_triggers, and hub.effective_permissions
-	// (both layers), so they are in the web-facing map with their defaults.
+	// testRegistry also holds the production web-layer experiments from
+	// routeRegistrationExperiments, so they are in the web-facing map with
+	// their defaults.
 	want := map[string]bool{
 		"hub.test_gate":                       false,
 		"web.only_thing":                      true,
@@ -189,7 +189,6 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 		experiments.GitHubTriggers:            false,
 		experiments.JiraIntegration:           false,
 		experiments.SCIMProvisioning:          false,
-		experiments.EffectivePermissions:      true,
 		experiments.AccessConstraints:         false,
 		experiments.ProjectApplications:       false,
 		experiments.ProjectTemplateBundles:    false,

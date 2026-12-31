@@ -915,7 +915,6 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   });
 
   async function mountSwitchTest(opts: {
-    flagOn: boolean;
     isAdmin: boolean;
     viewAsMember: boolean;
     role?: 'admin' | 'member' | 'viewer';
@@ -932,10 +931,6 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
     vi.stubGlobal('EventSource', StubEventSource);
     const { clearAdminStatus } = await import('../../client/admin-status.js');
     clearAdminStatus();
-    const flags = await import('../../utils/feature-flags.js');
-    delete window.__SCION_FEATURES__;
-    flags.resetServerFlagStateForTests();
-    flags.setFeatureFlag(flags.VIEW_AS_MEMBER_FLAG, opts.flagOn);
 
     vi.stubGlobal(
       'fetch',
@@ -981,49 +976,25 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
 
   it.each([
     {
-      label: 'flag off, member, vam off -> hidden',
-      flagOn: false,
+      label: 'member, vam off -> hidden',
       isAdmin: false,
       viewAsMember: false,
       expected: false,
     },
     {
-      label: 'flag off, admin, vam off -> hidden',
-      flagOn: false,
-      isAdmin: true,
-      viewAsMember: false,
-      expected: false,
-    },
-    {
-      label: 'flag on, member, vam off -> hidden',
-      flagOn: true,
-      isAdmin: false,
-      viewAsMember: false,
-      expected: false,
-    },
-    {
-      label: 'flag on, admin, vam off -> visible (unchecked)',
-      flagOn: true,
+      label: 'admin, vam off -> visible (unchecked)',
       isAdmin: true,
       viewAsMember: false,
       expected: true,
     },
     {
-      label: 'flag off, member/clamped, vam on -> visible (checked)',
-      flagOn: false,
+      label: 'member/clamped, vam on -> visible (checked)',
       isAdmin: false,
       viewAsMember: true,
       expected: true,
     },
-    {
-      label: 'flag on, member/clamped, vam on -> visible (checked)',
-      flagOn: true,
-      isAdmin: false,
-      viewAsMember: true,
-      expected: true,
-    },
-  ])('$label', async ({ flagOn, isAdmin, viewAsMember, expected }) => {
-    element = await mountSwitchTest({ flagOn, isAdmin, viewAsMember });
+  ])('$label', async ({ isAdmin, viewAsMember, expected }) => {
+    element = await mountSwitchTest({ isAdmin, viewAsMember });
     const sw = vamSwitch(element);
     if (!expected) {
       expect(sw).toBeNull();
@@ -1037,7 +1008,7 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   });
 
   it('shows "Hub Member (viewing as member)" badge when viewAsMember is true', async () => {
-    element = await mountSwitchTest({ flagOn: true, isAdmin: false, viewAsMember: true });
+    element = await mountSwitchTest({ isAdmin: false, viewAsMember: true });
     const b = badge(element);
     expect(b?.textContent?.trim()).toBe('Hub Member (viewing as member)');
     expect(b?.classList.contains('member')).toBe(true);
@@ -1045,7 +1016,6 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
 
   it('hides the switch while the sidebar is collapsed', async () => {
     element = await mountSwitchTest({
-      flagOn: true,
       isAdmin: true,
       viewAsMember: false,
       collapsed: true,
@@ -1054,7 +1024,7 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   });
 
   it('toggling the switch ON posts {enabled:true} to /auth/view-as-member', async () => {
-    element = await mountSwitchTest({ flagOn: true, isAdmin: true, viewAsMember: false });
+    element = await mountSwitchTest({ isAdmin: true, viewAsMember: false });
     const postCalls: Array<{ method: string | undefined; body: unknown }> = [];
     vi.stubGlobal(
       'fetch',
@@ -1081,7 +1051,7 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   });
 
   it('reverts checked state and shows a danger toast when the toggle POST fails', async () => {
-    element = await mountSwitchTest({ flagOn: true, isAdmin: true, viewAsMember: false });
+    element = await mountSwitchTest({ isAdmin: true, viewAsMember: false });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal(
       'fetch',
@@ -1106,7 +1076,7 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   });
 
   it('blocks a double submit while a toggle POST is in flight', async () => {
-    element = await mountSwitchTest({ flagOn: true, isAdmin: true, viewAsMember: false });
+    element = await mountSwitchTest({ isAdmin: true, viewAsMember: false });
     let resolvePost!: (res: Response) => void;
     let postCount = 0;
     vi.stubGlobal(

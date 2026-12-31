@@ -27,30 +27,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// adtSetExperiment turns hub.agent_delegation on or off on srv by replacing
-// its registry via setExperimentRegistry while preserving any other
-// experiment overrides already set on srv.
-func adtSetExperiment(t *testing.T, srv *Server, on bool) {
-	t.Helper()
-	cur := srv.experimentRegistry()
-	var active []experiments.Experiment
-	for _, e := range cur.All() {
-		if e.Name == experiments.AgentDelegation {
-			e.Default = on
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, cur.Retired())
-	require.NoError(t, err)
-	srv.setExperimentRegistry(reg)
-	require.Equal(t, on, srv.experimentEnabled(experiments.AgentDelegation))
-}
 
 // adtFixture is the agent delegation world: Alice, a member of P1
 // and P2, owns agent A in P1 (created through the handler, so it has a
@@ -77,7 +57,6 @@ func newADTFixture(t *testing.T, name string) *adtFixture {
 		sw.Arm() // adtFaultStore gates on its own per-test enable
 		return newADTFaultStore(inner)
 	})
-	adtSetExperiment(t, f.srv, true)
 	f.alice = f.creator
 	f.aliceP2Binding = adtGrantRole(t, f.store, f.alice.ID, f.other.ID, store.ProjectRoleMember)
 
@@ -415,11 +394,6 @@ func TestAgentDelegationIssuance_Refusals(t *testing.T) {
 		})
 		adtAssertAPIError(t, f.issue(t, alice, f.agentA.ID, hubRead()), http.StatusConflict, errCodeAgentNotEligible)
 	})
-	t.Run("experiment off", func(t *testing.T) {
-		adtSetExperiment(t, f.srv, false)
-		t.Cleanup(func() { adtSetExperiment(t, f.srv, true) })
-		adtAssertAPIError(t, f.issue(t, alice, f.agentA.ID, hubRead()), http.StatusNotFound, ErrCodeNotFound)
-	})
 
 	assert.Empty(t, adtAudits(t, f.store, mutationAgentDelegationGrantCreate), "no refused request wrote a grant")
 }
@@ -592,12 +566,6 @@ func TestAgentDelegationExchange_Refusals(t *testing.T) {
 		// (standing) refuses before the issuer-state check.
 		adtAssertAPIError(t, rec, http.StatusForbidden, errCodeGrantAgentChanged)
 	})
-	t.Run("experiment off", func(t *testing.T) {
-		adtSetExperiment(t, f.srv, false)
-		t.Cleanup(func() { adtSetExperiment(t, f.srv, true) })
-		rec := f.exchange(t, tokenA, f.agentA.ID, grant.ID, map[string]interface{}{"audience": aud})
-		adtAssertAPIError(t, rec, http.StatusNotFound, ErrCodeNotFound)
-	})
 
 	assert.Empty(t, adtAudits(t, f.store, mutationAgentDelegationCredentialIssue), "no refused exchange issued a credential")
 }
@@ -762,18 +730,11 @@ func TestAgentDelegation_RouteGateDeniesEverythingElse(t *testing.T) {
 	assert.Nil(t, g.RevokedAt, "no denied request revoked the grant")
 }
 
-func TestAgentDelegation_RevocationChainAndExperimentGate(t *testing.T) {
+func TestAgentDelegation_RevocationChain(t *testing.T) {
 	f := newADTFixture(t, "adt-chain")
 	ctx := context.Background()
 	decisions := f.captureDecisions(t)
 
-	t.Run("experiment off refuses, back on works again", func(t *testing.T) {
-		cred := f.delegated(t, f.hubGrant(t).ID)
-		adtSetExperiment(t, f.srv, false)
-		assert.Equal(t, http.StatusUnauthorized, f.getAgent(t, cred.Token, f.agentB.ID).Code)
-		adtSetExperiment(t, f.srv, true)
-		assert.Equal(t, http.StatusOK, f.getAgent(t, cred.Token, f.agentB.ID).Code)
-	})
 	t.Run("revoked grant", func(t *testing.T) {
 		grant := f.hubGrant(t)
 		cred := f.delegated(t, grant.ID)

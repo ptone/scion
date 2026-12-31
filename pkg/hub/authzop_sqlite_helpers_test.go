@@ -936,23 +936,20 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	f.artifact = seedLiveInventoryArtifact(t, ctx, artStore, artBlobs, f.project)
 	seedLiveInventoryCatalogFiles(t, ctx, s, artBlobs, &f)
 
-	// hub.conduit, hub.agent_delegation, federation.project_visitors,
-	// hub.agent_edit_held, hub.user_delete_force_cascade,
-	// hub.artifacts_open_review_check,
-	// hub.project_self_leave and hub.runtime_orphan_reconcile on too, so
-	// their experiment-gated
+	// hub.conduit, federation.project_visitors,
+	// hub.agent_edit_held, hub.artifacts_open_review_check,
+	// and hub.runtime_orphan_reconcile on too, so their experiment-gated
 	// routes are live: the registry above with them also defaulting on (no
 	// operational settings, which the other entries rely on, are replaced).
 	var active []experiments.Experiment
 	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == conduitExperiment || e.Name == experiments.AgentDelegation || e.Name == experiments.FederationProjectVisitors ||
+		if e.Name == conduitExperiment || e.Name == experiments.FederationProjectVisitors ||
 			e.Name == experiments.AgentEditHeld ||
-			e.Name == experiments.UserDeleteForceCascade ||
 			e.Name == experiments.AttachmentArtifacts ||
 			e.Name == experiments.ArtifactsOpenReviewCheck || e.Name == experiments.ArtifactsReviewDrafts ||
 			e.Name == experiments.ArtifactsTransfer || e.Name == experiments.ArtifactsReviewRequests ||
 			e.Name == experiments.ArtifactsReviewMentions ||
-			e.Name == experiments.ProjectSelfLeave || e.Name == experiments.RuntimeOrphanReconcile ||
+			e.Name == experiments.RuntimeOrphanReconcile ||
 			e.Name == experiments.Triggers || e.Name == experiments.ChatTriggers || e.Name == experiments.TokenomicsUsageLedger ||
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
@@ -971,17 +968,14 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.NoError(t, err)
 	srv.experiments = reg
 	require.True(t, srv.experimentEnabled(conduitExperiment))
-	require.True(t, srv.experimentEnabled(experiments.AgentDelegation))
 	require.True(t, srv.experimentEnabled(experiments.FederationProjectVisitors))
 	require.True(t, srv.experimentEnabled(experiments.AgentEditHeld))
-	require.True(t, srv.experimentEnabled(experiments.UserDeleteForceCascade))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactArchive))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsOpenReviewCheck))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsTransfer))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsReviewRequests))
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsReviewMentions))
-	require.True(t, srv.experimentEnabled(experiments.ProjectSelfLeave))
 	require.True(t, srv.experimentEnabled(experiments.RuntimeOrphanReconcile))
 	require.True(t, srv.experimentEnabled(experiments.Triggers))
 	require.True(t, srv.experimentEnabled(experiments.ChatTriggers))

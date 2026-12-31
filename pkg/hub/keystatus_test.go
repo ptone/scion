@@ -37,7 +37,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -130,26 +129,8 @@ func ksKeyringB(t *testing.T) *keyring.Keyring {
 	return k
 }
 
-// ksSetExperiment turns server.secret_rotation on or off for srv.
-func ksSetExperiment(t *testing.T, srv *Server, on bool) {
-	t.Helper()
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.SecretRotation {
-			e.Default = on
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.mu.Lock()
-	srv.experiments = reg
-	srv.mu.Unlock()
-	require.Equal(t, on, srv.experimentEnabled(experiments.SecretRotation))
-}
-
 // ksServer builds a real hub over st with keyring k (nil: legacy mode over
-// krLegacySecret), the clock clk and server.secret_rotation on.
+// krLegacySecret) and the clock clk.
 func ksServer(t *testing.T, st store.Store, k *keyring.Keyring, clk *krClock) *Server {
 	t.Helper()
 	cfg := testServerConfig()
@@ -164,7 +145,6 @@ func ksServer(t *testing.T, st store.Store, k *keyring.Keyring, clk *krClock) *S
 	require.NoError(t, err)
 	srv.SetHubID(encTestHubID)
 	waitUserScopedDataSweep(t, srv)
-	ksSetExperiment(t, srv, true)
 	return srv
 }
 
@@ -513,15 +493,9 @@ func TestKeyStatus_Authorization(t *testing.T) {
 		PrincipalID: hubAdmin.ID, ScopeType: store.RoleScopeSystem, CreatedBy: "system"})
 	require.NoError(t, err)
 
-	for _, on := range []bool{true, false} {
-		ksSetExperiment(t, srv, on)
-		assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodGet, keyStatusPath, nil).Code, "experiment %v", on)
-		assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, member, http.MethodGet, keyStatusPath, nil).Code, "experiment %v", on)
-		assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, hubAdmin, http.MethodGet, keyStatusPath, nil).Code, "experiment %v", on)
-	}
-	ksSetExperiment(t, srv, false)
-	assert.Equal(t, http.StatusNotFound, doRequest(t, srv, http.MethodGet, keyStatusPath, nil).Code)
-	ksSetExperiment(t, srv, true)
+	assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodGet, keyStatusPath, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, member, http.MethodGet, keyStatusPath, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, hubAdmin, http.MethodGet, keyStatusPath, nil).Code)
 	assert.Equal(t, http.StatusOK, doRequest(t, srv, http.MethodGet, keyStatusPath, nil).Code)
 	assert.Equal(t, http.StatusMethodNotAllowed, doRequest(t, srv, http.MethodPost, keyStatusPath, nil).Code)
 }
@@ -789,7 +763,6 @@ func TestKeyStatus_SecretlessLegacyParity(t *testing.T) {
 		require.NoError(t, err)
 		srv.SetHubID(encTestHubID)
 		waitUserScopedDataSweep(t, srv)
-		ksSetExperiment(t, srv, true)
 		return srv
 	}
 	srv := start()

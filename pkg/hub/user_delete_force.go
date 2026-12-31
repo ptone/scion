@@ -23,14 +23,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
 
-// Forced user deletion (ptone/scion#2143), behind the
-// hub.user_delete_force_cascade experiment.
+// Forced user deletion (ptone/scion#2143).
 //
 // DELETE /api/v1/users/{id}?force=true deletes a user whom agents or active
 // delegations depend on. It needs user.delete on the user and, for every
@@ -113,13 +111,6 @@ var forceDeleteUserBeforeTx func()
 type forceForbiddenAgentRef struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
-}
-
-// forceUserDeletionEnabled reports whether r asks for a forced delete and
-// the experiment allows it. It is parsed before any side effect. While the
-// experiment is off, force is ignored.
-func (s *Server) forceUserDeletionEnabled(r *http.Request) bool {
-	return r.URL.Query().Get("force") == "true" && s.experimentEnabled(experiments.UserDeleteForceCascade)
 }
 
 // forceDeleteUser serves DELETE /api/v1/users/{id}?force=true after the
@@ -403,9 +394,8 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 // GET /api/v1/users/{id}/deletion — the forced deletion of a user
 //
 // Authorization: the same as DELETE /api/v1/users/{id} (session credential,
-// then user.delete on the user). Behind hub.user_delete_force_cascade
-// (404 while off). It answers from the tombstone, so it also answers after
-// the user row is gone; 404 when the user has no deletion.
+// then user.delete on the user). It answers from the tombstone, so it also
+// answers after the user row is gone; 404 when the user has no deletion.
 // ---------------------------------------------------------------------------
 
 // userDeletionPrincipal names the requester of a deletion.

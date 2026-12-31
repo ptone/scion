@@ -35,7 +35,6 @@ import (
 // admitted handler's own 403 or 404.
 const (
 	AgentDelegationCodeCredentialNotAdmitted      = "credential_not_admitted"
-	AgentDelegationCodeExperimentDisabled         = "experiment_disabled"
 	AgentDelegationCodeStateMissing               = "delegated_state_missing"
 	agentDelegationCodeCredentialInactive         = "credential_inactive"
 	AgentDelegationCodeInvalidAudience            = "invalid_audience"
@@ -99,8 +98,6 @@ type AgentDelegationAttribution struct {
 // that AuthzService does not own. Server.AuthzWiring passes them at
 // construction; a missing hook denies.
 type AgentDelegationHooks struct {
-	// Enabled reports whether hub.agent_delegation is on right now.
-	Enabled func() bool
 	// Audience returns this hub's delegated-credential audience.
 	Audience func() string
 	// ReservedIdentity reports whether email is a reserved platform
@@ -120,7 +117,7 @@ type AgentDelegationHooks struct {
 }
 
 func (h AgentDelegationHooks) complete() bool {
-	return h.Enabled != nil && h.Audience != nil && h.ReservedIdentity != nil && h.Standing != nil && h.Policy != nil && h.AdmissionFor != nil && h.Now != nil
+	return h.Audience != nil && h.ReservedIdentity != nil && h.Standing != nil && h.Policy != nil && h.AdmissionFor != nil && h.Now != nil
 }
 
 // CatalogOperationByID returns the catalog operation with id.
@@ -361,10 +358,10 @@ func (a *AuthzService) AgentDelegationAllow(request AuthzRequest, identity *Dele
 
 // AgentDelegationRouteChecks runs §11.2 steps 0-6 for identity: the
 // request state the middleware loaded, the admission table entry routeGuard
-// matched, the experiment, the revocation chain and actor state, and the
-// catalog admission of the operation. It returns the request state, the
-// operation and the entry, and "" when every check passes; otherwise the
-// agent delegation code of the first failure.
+// matched, the revocation chain and actor state, and the catalog admission
+// of the operation. It returns the request state, the operation and the
+// entry, and "" when every check passes; otherwise the agent delegation code
+// of the first failure.
 func (a *AuthzService) AgentDelegationRouteChecks(ctx context.Context, identity *DelegatedAgentIdentity) (*DelegatedRequestState, authzop.OperationSpec, AgentDelegationAdmission, string) {
 	var (
 		spec  authzop.OperationSpec
@@ -380,20 +377,17 @@ func (a *AuthzService) AgentDelegationRouteChecks(ctx context.Context, identity 
 		return nil, spec, entry, AgentDelegationCodeStateMissing
 	}
 
-	// 0. The operation routeGuard matched in the admission table, and the
-	// experiment.
+	// 0. The operation routeGuard matched in the admission table, and server
+	// hooks are wired.
 	entry, ok := DelegatedAdmissionFromContext(ctx)
 	if !ok {
 		return nil, spec, entry, AgentDelegationCodeCredentialNotAdmitted
 	}
 	if !a.agentDelegation.complete() {
-		return nil, spec, entry, AgentDelegationCodeExperimentDisabled
+		return nil, spec, entry, AgentDelegationCodeEvaluationError
 	}
 	if listed, ok := a.agentDelegation.AdmissionFor(entry.Method, entry.RouteID); !ok || listed.Operation != entry.Operation {
 		return nil, spec, entry, AgentDelegationCodeCredentialNotAdmitted
-	}
-	if !a.agentDelegation.Enabled() {
-		return nil, spec, entry, AgentDelegationCodeExperimentDisabled
 	}
 
 	// 1-5c. The revocation chain and actor state.

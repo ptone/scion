@@ -315,31 +315,3 @@ func TestAgentDelegationRevokeAll_FailureRevokesNothing(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{g1.ID, g2.ID}, f.revokeAll(t, alice, adtRevokeAllMine).Revoked)
 }
-
-// TestAgentDelegationRevokeAll_WhileExperimentOffEndsGrantsForGood
-// (§17.2 flow 39): both revoke-all routes answer while hub.agent_delegation
-// is off, and the grants and credentials they revoke stay revoked when it
-// is turned back on, while a grant revoked by neither works again.
-func TestAgentDelegationRevokeAll_WhileExperimentOffEndsGrantsForGood(t *testing.T) {
-	f := newADTFixture(t, "adt-revall-off")
-	d, dave, _ := f.transferredAgent(t, "adt-revall-off")
-	e, erin, _ := f.transferredAgent(t, "adt-revall-off-e")
-	alice := f.session(t, f.alice)
-	hubAdmin := f.session(t, newHubAdminRoleUser(t, f.store, "adt-revall-off-admin"))
-	mine := f.hubGrant(t)
-	mineCred := f.delegated(t, mine.ID)
-	perAgent := f.grantFor(t, f.session(t, dave), d.ID)
-	perAgentCred := f.credentialFor(t, d, perAgent.ID)
-	keep := f.grantFor(t, f.session(t, erin), e.ID)
-
-	adtSetExperiment(t, f.srv, false)
-	assert.Equal(t, []string{mine.ID}, f.revokeAll(t, alice, adtRevokeAllMine).Revoked)
-	assert.Equal(t, []string{perAgent.ID}, f.revokeAll(t, hubAdmin, adtRevokeAllAgentPath(d.ID)).Revoked)
-
-	adtSetExperiment(t, f.srv, true)
-	assert.Equal(t, http.StatusUnauthorized, f.getAgent(t, mineCred.Token, f.agentA.ID).Code)
-	assert.Equal(t, http.StatusUnauthorized, f.getAgent(t, perAgentCred.Token, d.ID).Code)
-	adtAssertAPIError(t, f.exchangeFor(t, f.agentA, mine.ID), http.StatusForbidden, errCodeGrantInactive)
-	adtAssertAPIError(t, f.exchangeFor(t, d, perAgent.ID), http.StatusForbidden, errCodeGrantInactive)
-	require.Equal(t, http.StatusOK, f.exchangeFor(t, e, keep.ID).Code, "a grant neither call revoked works again")
-}

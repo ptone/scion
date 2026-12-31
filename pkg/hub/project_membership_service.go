@@ -2092,8 +2092,7 @@ type MembershipCapabilities struct {
 	CanRemoveCustomRoles bool `json:"canRemoveCustomRoles"`
 
 	// CanLeave and LeaveBlockedReason are the caller's project leave
-	// capabilities (ptone/scion#7494), set only while the
-	// hub.project_self_leave experiment is on and left out otherwise.
+	// capabilities (ptone/scion#7494).
 	// CanLeave reports whether a leave would currently remove at least one
 	// direct binding; LeaveBlockedReason is last_owner or group_derived
 	// when a leave is refused for that reason. The dry run is the final

@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -65,7 +64,6 @@ func adtSetPolicyNarrowing(t *testing.T, srv *Server, doc string) {
 	prev := srv.GetOperationalSettings()
 	srv.SetOperationalSettings(ops)
 	t.Cleanup(func() { srv.SetOperationalSettings(prev) })
-	require.True(t, srv.experimentEnabled(experiments.AgentDelegation), "the settings swap must not turn the experiment off")
 }
 
 // TestAgentDelegatedProjectRead_HubGrantAcrossProjects: with a hub grant
@@ -252,17 +250,13 @@ func TestAgentDelegatedProjectRead_OrdinaryAgentTokenGainsNothing(t *testing.T) 
 	assert.Equal(t, beforeOther, rec.Code, rec.Body.String())
 }
 
-// TestAgentDelegatedProjectRead_ExperimentAndRevocation: the route refuses
-// the credential while the experiment is off and serves it again when it
-// is back on; a revoked credential is refused at the next use.
-func TestAgentDelegatedProjectRead_ExperimentAndRevocation(t *testing.T) {
+// TestAgentDelegatedProjectRead_Revocation: a revoked credential is refused
+// at the next use.
+func TestAgentDelegatedProjectRead_Revocation(t *testing.T) {
 	f := newADTFixture(t, "adt-pexp")
 	ctx := context.Background()
 	cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "project:read").ID)
 
-	adtSetExperiment(t, f.srv, false)
-	assert.Equal(t, http.StatusUnauthorized, f.getProject(t, cred.Token, f.other.ID).Code)
-	adtSetExperiment(t, f.srv, true)
 	require.Equal(t, http.StatusOK, f.getProject(t, cred.Token, f.other.ID).Code)
 
 	row, err := f.store.GetAgentDelegatedCredentialByKeyHash(ctx, hashDelegatedCredential(cred.Token))

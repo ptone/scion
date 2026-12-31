@@ -240,7 +240,6 @@ func TestAuthzBeforeRead_SetMessageMode(t *testing.T) {
 func TestAuthzBeforeRead_ProjectLeave(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	setExperimentOverrides(t, srv, map[string]bool{experiments.ProjectSelfLeave: true})
 
 	owner := seedAuthzBeforeReadUser(t, s, tid("abr-leave-owner"), "abr-leave-owner@example.com", store.UserRoleMember)
 	member := seedAuthzBeforeReadUser(t, s, tid("abr-leave-member"), "abr-leave-member@example.com", store.UserRoleMember)

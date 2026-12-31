@@ -47,7 +47,6 @@ type (
 
 const (
 	accountNotActive                              = authz.AccountNotActive
-	agentDelegationCodeExperimentDisabled         = authz.AgentDelegationCodeExperimentDisabled
 	agentDelegationCodeOutsideBoundaryEligibility = authz.AgentDelegationCodeOutsideBoundaryEligibility
 	agentDelegationCodePermissionUnresolved       = authz.AgentDelegationCodePermissionUnresolved
 	agentDelegationCodeStateMissing               = authz.AgentDelegationCodeStateMissing

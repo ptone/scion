@@ -77,9 +77,7 @@ var serverKeysCmd = &cobra.Command{
 
 They read the server configuration and keyring file on this host and never
 start services or print key material. They are available in human mode
-only. The read-only commands (status, check, verify) do not require the
-server.secret_rotation experiment: it is a hub database setting, and they
-change nothing.
+only.
 
 Exit codes: 0 the command did its job (status: a report was produced,
 including a NOT READY one; check: the configuration is valid; verify: every

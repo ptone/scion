@@ -25,7 +25,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
@@ -164,18 +163,12 @@ func agentDelegationGrantResponse(g *store.AgentDelegationGrant, now time.Time) 
 }
 
 // handleAgentDelegations serves /api/v1/agents/{agentId}/delegations: GET
-// lists the agent's grants and answers while hub.agent_delegation is off
-// (.design/agent-delegation.md §10); POST issues a grant and answers 404
-// while the experiment is off.
+// lists the agent's grants and POST issues a grant.
 func (s *Server) handleAgentDelegations(w http.ResponseWriter, r *http.Request, agentID string) {
 	switch r.Method {
 	case http.MethodGet:
 		s.handleListAgentDelegations(w, r, agentID)
 	case http.MethodPost:
-		if !s.experimentEnabled(experiments.AgentDelegation) {
-			NotFound(w, "route")
-			return
-		}
 		s.handleCreateAgentDelegation(w, r, agentID)
 	default:
 		MethodNotAllowed(w, http.MethodGet, http.MethodPost)
@@ -183,13 +176,8 @@ func (s *Server) handleAgentDelegations(w http.ResponseWriter, r *http.Request, 
 }
 
 // handleAgentDelegationExchange serves
-// /api/v1/agents/{agentId}/delegations/{grantId}/exchange. While
-// hub.agent_delegation is off the route answers 404 for every method.
+// /api/v1/agents/{agentId}/delegations/{grantId}/exchange.
 func (s *Server) handleAgentDelegationExchange(w http.ResponseWriter, r *http.Request, agentID, grantID string) {
-	if !s.experimentEnabled(experiments.AgentDelegation) {
-		NotFound(w, "route")
-		return
-	}
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
 		return

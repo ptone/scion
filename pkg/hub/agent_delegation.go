@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -37,8 +36,7 @@ import (
 // a grant that binds one of their agents to a boundary, an exact frozen
 // permission ceiling and an expiry; the bound agent exchanges the grant,
 // with its own agent credential, for a short-lived opaque delegated
-// credential. Everything here is behind the hub.agent_delegation
-// experiment.
+// credential.
 
 const (
 	// delegatedCredentialPrefix marks an agent delegated credential.
@@ -89,15 +87,14 @@ const (
 var errDelegatedCredentialUnavailable = errors.New("delegated credential status unavailable")
 
 // errDelegatedCredentialRefused marks a delegated credential that is not
-// usable: unknown, revoked, expired, for another hub, or presented while the
-// experiment is off. The middleware answers 401.
+// usable: unknown, revoked, expired, or for another hub. The middleware
+// answers 401.
 var errDelegatedCredentialRefused = errors.New("delegated credential refused")
 
 // agentDelegationHooks returns the lazy server callbacks decideAgentDelegation
 // reads, passed to AuthzService at construction via Server.authzWiring.
 func (s *Server) agentDelegationHooks() AgentDelegationHooks {
 	return AgentDelegationHooks{
-		Enabled:  func() bool { return s.experimentEnabled(experiments.AgentDelegation) },
 		Audience: s.agentDelegationAudience,
 		ReservedIdentity: func(email string) bool {
 			return s.isTransportIdentity(email)
@@ -161,8 +158,7 @@ func wellFormedDelegatedCredential(token string) bool {
 }
 
 // authenticateDelegatedAgentCredential is UnifiedAuthMiddleware's delegated
-// credential arm (.design/agent-delegation.md §11.1). It refuses every
-// delegated credential while hub.agent_delegation is off, and any
+// credential arm (.design/agent-delegation.md §11.1). It refuses any
 // credential that is unknown, revoked, expired or for another hub. For a
 // usable credential it loads the grant, issuer, agent and exchange agent
 // credential rows once, builds the delegated identity and the issuer
@@ -171,9 +167,6 @@ func wellFormedDelegatedCredential(token string) bool {
 // the request. It never decides authorization: decideAgentDelegation does,
 // on every Decide.
 func (s *Server) authenticateDelegatedAgentCredential(ctx context.Context, token string) (*DelegatedRequestState, error) {
-	if !s.experimentEnabled(experiments.AgentDelegation) {
-		return nil, errDelegatedCredentialRefused
-	}
 	if !wellFormedDelegatedCredential(token) {
 		return nil, errDelegatedCredentialRefused
 	}

@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
@@ -531,21 +530,14 @@ func TestAgentDelegatedMessage_Denials(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusUnauthorized, f.sendMessage(t, cred.Token, path, adtText("x")).Code)
 	})
-	t.Run("experiment off refuses, back on works again", func(t *testing.T) {
-		cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:message").ID)
-		adtSetExperiment(t, f.srv, false)
-		assert.Equal(t, http.StatusUnauthorized, f.sendMessage(t, cred.Token, path, adtText("x")).Code)
-		adtSetExperiment(t, f.srv, true)
-		assert.Equal(t, http.StatusOK, f.sendMessage(t, cred.Token, path, adtText("x")).Code)
-	})
 	t.Run("missing agent answers the handler's own 404", func(t *testing.T) {
 		cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:message").ID)
 		rec := f.sendMessage(t, cred.Token, agentMessagePath(tid("adt-msg-deny-missing")), adtText("x"))
 		assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	})
 	t.Run("nothing refused was dispatched", func(t *testing.T) {
-		// Two allowed sends above (revocation and experiment cases).
-		assert.Len(t, dispatcher.getCalls(), 2)
+		// One allowed send above (revocation case).
+		assert.Len(t, dispatcher.getCalls(), 1)
 	})
 }
 
@@ -1034,12 +1026,10 @@ func TestAgentDelegatedAttach_ConduitPathRefusedBeforeUpgrade(t *testing.T) {
 
 // adtConduitDelegatedToken has the conduit fixture's owner issue a project
 // grant for agent:attach to its agent f.agent, and returns the delegated
-// credential f.agent exchanges for it. The caller must enable
-// hub.agent_delegation on f.srv before starting the conduit relay.
+// credential f.agent exchanges for it.
 func adtConduitDelegatedToken(t *testing.T, f *ptyConduitFixture) string {
 	t.Helper()
 	ctx := context.Background()
-	require.True(t, f.srv.experimentEnabled(experiments.AgentDelegation), "caller must enable hub.agent_delegation before starting the relay")
 	if f.agent.RunID == "" {
 		_, err := f.store.SetAgentRunID(ctx, f.agent.ID, uuid.NewString(), nil)
 		require.NoError(t, err)
@@ -1083,9 +1073,7 @@ func adtConduitDelegatedToken(t *testing.T, f *ptyConduitFixture) string {
 // the same 503, and no terminal is spawned on the agent. The fixture owner
 // itself still attaches over that path.
 func TestAgentDelegatedAttach_ConduitPathRefusedThroughTheHandler(t *testing.T) {
-	f := newPTYConduitFixtureServer(t, func(srv *Server) {
-		adtSetExperiment(t, srv, true)
-	})
+	f := newPTYConduitFixtureServer(t, nil)
 	f.setBrokerRow(t, attachCaps(false), "")
 	f.startPTYAgent(t, f.public.URL)
 	status, path, _ := f.preflight(t)

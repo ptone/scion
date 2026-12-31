@@ -305,7 +305,6 @@ func TestUserDeleteToken_LastProjectOwnerProtected(t *testing.T) {
 // and a session deletes a refused user.
 func TestUserDeleteToken_SystemBindingHolderRefused(t *testing.T) {
 	srv, s := testServer(t)
-	enableUserDeleteForce(t, srv)
 	admin := hubConfigTokenUser(t, s, "urd-sys-super", store.SystemRoleSuperAdmin)
 	key := mintHubConfigToken(t, srv, admin, hubBoundary(), "user:delete")
 	later := time.Now().Add(24 * time.Hour)
@@ -606,7 +605,6 @@ func TestUserDeleteToken_ForceUsesTokenAgentDelete(t *testing.T) {
 // credential carrying it, are refused.
 func TestUserDeleteReadsToken_RequireDeleteSelectorAndHubBoundary(t *testing.T) {
 	srv, s := testServer(t)
-	enableUserDeleteForce(t, srv)
 	admin := hubConfigTokenUser(t, s, "urd-reads-super", store.SystemRoleSuperAdmin)
 	target := urdMember(t, s, "urd-reads-target")
 	require.NoError(t, s.CreateUserDeletion(context.Background(), &store.UserDeletion{UserID: target,

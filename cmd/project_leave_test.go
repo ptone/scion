@@ -381,9 +381,9 @@ func TestProjectLeave_RefusalsKeepGuidance(t *testing.T) {
 
 // TestProjectLeave_DryRun404IsNotNotAMember (R2): the project was already
 // resolved, so a 404 from the leave route never reads "not a member (or it
-// doesn't exist)". The experiment gate's "route not found" names
-// hub.project_self_leave (code experiment_disabled); the handler's
-// "Project not found" says there is no direct role.
+// doesn't exist)". An older hub's "Project route not found" or "route not
+// found" reports unsupported; the handler's "Project not found" says there
+// is no direct role.
 func TestProjectLeave_DryRun404IsNotNotAMember(t *testing.T) {
 	for name, tc := range map[string]struct {
 		apiErr   *apiclient.APIError
@@ -391,8 +391,8 @@ func TestProjectLeave_DryRun404IsNotNotAMember(t *testing.T) {
 		message  string
 		mentions string
 	}{
-		"experiment off": {&apiclient.APIError{StatusCode: 404, Code: "not_found", Message: "route not found"},
-			"experiment_disabled", "cannot leave My Project: project self-leave (hub.project_self_leave) is not enabled on this Hub", "hub.project_self_leave"},
+		"route not found on older hub": {&apiclient.APIError{StatusCode: 404, Code: "not_found", Message: "route not found"},
+			"unsupported", "cannot leave My Project: this Hub does not support project leave (it may be an older version)", "does not support"},
 		"no direct role": {&apiclient.APIError{StatusCode: 404, Code: "not_found", Message: "Project not found"},
 			"not_found", "cannot leave My Project: you have no direct role on it", "no direct role"},
 		"hub without the route": {&apiclient.APIError{StatusCode: 404, Code: "not_found", Message: "Project route not found"},

@@ -100,7 +100,7 @@ describe('feature-flags: starred messages flag removed', () => {
 });
 
 describe('feature-flags: batch-1 default-on experiments', () => {
-  const defaultOnBatch = ['hub.user_delete_force_cascade', 'web.artifact_manage_access'] as const;
+  const defaultOnBatch = ['web.artifact_manage_access'] as const;
 
   for (const name of defaultOnBatch) {
     it(`${name} defaults ON (in DEFAULT_ON_FLAGS) and can be disabled by the server`, () => {
@@ -109,6 +109,33 @@ describe('feature-flags: batch-1 default-on experiments', () => {
       expect(isFeatureEnabled(name)).toBe(false);
     });
   }
+});
+
+describe('feature-flags: graduated v11 security/authz flags removed (ptone/scion#13369)', () => {
+  it('does not export USER_DELETE_FORCE_CASCADE_FLAG, EFFECTIVE_PERMISSIONS_FLAG, or VIEW_AS_MEMBER_FLAG', () => {
+    type HasForce = 'USER_DELETE_FORCE_CASCADE_FLAG' extends keyof typeof featureFlags
+      ? true
+      : false;
+    type HasEffective = 'EFFECTIVE_PERMISSIONS_FLAG' extends keyof typeof featureFlags
+      ? true
+      : false;
+    type HasVam = 'VIEW_AS_MEMBER_FLAG' extends keyof typeof featureFlags ? true : false;
+    const hasForce: HasForce = false;
+    const hasEffective: HasEffective = false;
+    const hasVam: HasVam = false;
+    expect(hasForce).toBe(false);
+    expect(hasEffective).toBe(false);
+    expect(hasVam).toBe(false);
+    expect(featureFlagExports.USER_DELETE_FORCE_CASCADE_FLAG).toBeUndefined();
+    expect(featureFlagExports.EFFECTIVE_PERMISSIONS_FLAG).toBeUndefined();
+    expect(featureFlagExports.VIEW_AS_MEMBER_FLAG).toBeUndefined();
+  });
+
+  it('retired names resolve OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('hub.user_delete_force_cascade')).toBe(false);
+    expect(isFeatureEnabled('hub.effective_permissions')).toBe(false);
+    expect(isFeatureEnabled('hub.view_as_member')).toBe(false);
+  });
 });
 
 describe('feature-flags: agents_column_picker flag removed', () => {

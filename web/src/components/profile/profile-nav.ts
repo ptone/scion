@@ -45,12 +45,10 @@ import { toggleViewAsMember } from '../../client/view-as-member.js';
 import type { AdminStatus } from '../../lib/admin-permissions.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
-  VIEW_AS_MEMBER_FLAG,
   agentSecretsEnabled,
   commandRequestsEnabled,
   decisionsEnabled,
   hubCliReleasesEnabled,
-  isFeatureEnabled,
   isInboxDashboardEnabled,
   mcpOAuthEnabled,
   tokenBudgetsEnabled,
@@ -199,10 +197,6 @@ export class ScionProfileNav extends LitElement {
   @state()
   private decisionsWaitingCount = 0;
 
-  /** Whether `hub.view_as_member` is enabled. */
-  @state()
-  private viewAsMemberFlagEnabled = false;
-
   /** Loaded admin status for the current user (gates the "View as member" switch). */
   @state()
   private adminStatus: AdminStatus | null = null;
@@ -225,13 +219,6 @@ export class ScionProfileNav extends LitElement {
 
   private boundOnFeatureFlagsChanged = (): void => {
     void this.syncCLIDownloadAvailability();
-    const nextVam = isFeatureEnabled(VIEW_AS_MEMBER_FLAG);
-    if (nextVam !== this.viewAsMemberFlagEnabled) {
-      this.viewAsMemberFlagEnabled = nextVam;
-      if (nextVam) {
-        void this.loadAdminStatusForUser();
-      }
-    }
     const nextDecisions = decisionsEnabled();
     if (nextDecisions !== this.decisionsEnabled) {
       this.decisionsEnabled = nextDecisions;
@@ -739,10 +726,7 @@ export class ScionProfileNav extends LitElement {
     void this.checkGitHubApp();
     void this.loadPendingSecretCount();
     void this.syncCLIDownloadAvailability();
-    this.viewAsMemberFlagEnabled = isFeatureEnabled(VIEW_AS_MEMBER_FLAG);
-    if (this.viewAsMemberFlagEnabled) {
-      void this.loadAdminStatusForUser();
-    }
+    void this.loadAdminStatusForUser();
     this.decisionsEnabled = decisionsEnabled();
     this.agentSecretsFlagEnabled = agentSecretsEnabled();
     this.commandRequestsFlagEnabled = commandRequestsEnabled();
@@ -783,9 +767,7 @@ export class ScionProfileNav extends LitElement {
           inboxSummaryStore.ensureStarted(this.user.id);
         }
       }
-      if (this.viewAsMemberFlagEnabled) {
-        void this.loadAdminStatusForUser();
-      }
+      void this.loadAdminStatusForUser();
     }
   }
 
@@ -1168,7 +1150,7 @@ export class ScionProfileNav extends LitElement {
   private renderViewAsMemberToggle(): TemplateResult | typeof nothing {
     if (this.collapsed || !this.user) return nothing;
     const active = this.user.viewAsMember === true;
-    const canShow = active || (this.viewAsMemberFlagEnabled && this.adminStatus?.isAdmin === true);
+    const canShow = active || this.adminStatus?.isAdmin === true;
     if (!canShow) return nothing;
 
     return html`

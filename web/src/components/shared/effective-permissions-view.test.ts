@@ -18,11 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'lit';
 import { clearAdminStatus } from '../../client/admin-status.js';
 import { stateManager } from '../../client/state.js';
-import {
-  EFFECTIVE_PERMISSIONS_FLAG,
-  resetServerFlagStateForTests,
-  setFeatureFlag,
-} from '../../utils/feature-flags.js';
+import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 import {
   renderPermissionList,
   type EffectivePermissionSet,
@@ -1069,7 +1065,6 @@ describe('scion-page-admin-users two-tab Roles dialog', () => {
     clearAdminStatus();
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
-    setFeatureFlag(EFFECTIVE_PERMISSIONS_FLAG, true);
     stateManager.setCurrentUserId('admin-self');
     calls = [];
     vi.stubGlobal(
@@ -1161,46 +1156,6 @@ describe('scion-page-admin-users two-tab Roles dialog', () => {
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
     vi.unstubAllGlobals();
-  });
-
-  it('when hub.effective_permissions is off, renders Roles dialog without tabs and keeps D4 Roles menu', async () => {
-    delete window.__SCION_FEATURES__;
-    resetServerFlagStateForTests();
-    setFeatureFlag(EFFECTIVE_PERMISSIONS_FLAG, false);
-
-    pageEl = document.createElement('scion-page-admin-users') as HTMLElement & {
-      updateComplete: Promise<boolean>;
-    };
-    document.body.appendChild(pageEl);
-    await pageEl.updateComplete;
-    await new Promise((r) => setTimeout(r, 100));
-    await pageEl.updateComplete;
-
-    // D4 menu label ("Roles") still applies when the experiment is off.
-    const menuItems = Array.from(pageEl.shadowRoot?.querySelectorAll('sl-menu-item') ?? []);
-    const rolesItem = menuItems.find((item) => item.textContent?.trim() === 'Roles');
-    expect(rolesItem).toBeDefined();
-    (rolesItem as HTMLElement).click();
-    await pageEl.updateComplete;
-    await new Promise((r) => setTimeout(r, 60));
-
-    const dialog = pageEl.shadowRoot?.querySelector('sl-dialog.roles-dialog');
-    expect(dialog).not.toBeNull();
-    expect(dialog?.getAttribute('label')).toBe('Roles — Target User');
-
-    // No tabs or permissions view while the experiment is off.
-    expect(dialog!.querySelector('sl-tab-group')).toBeNull();
-    expect(dialog!.querySelector('sl-tab')).toBeNull();
-    expect(dialog!.querySelector('scion-effective-permissions-view')).toBeNull();
-
-    // Roles content renders directly inside the dialog.
-    expect(dialog!.querySelector('scion-effective-role-provenance')).not.toBeNull();
-    expect(dialog!.querySelector('scion-effective-access-boundary-notice')).not.toBeNull();
-
-    // Zero requests to /api/v1/admin/effective-permissions.
-    expect(
-      calls.filter((c) => c.path.includes('/api/v1/admin/effective-permissions'))
-    ).toHaveLength(0);
   });
 
   it('renders roles and permissions tabs, lazy-fetches permissions on tab show, and guards sl-request-close bubbling', async () => {

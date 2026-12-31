@@ -12,11 +12,6 @@ Every use is checked again against the issuer's live access at that moment. If t
 access, is suspended or deleted, or stops controlling the agent, or the grant is revoked or
 expires, the agent's delegated access stops.
 
-:::caution[Experimental]
-Issuance and exchange are behind the `hub.agent_delegation` experiment (default on). See
-[Experiments](/scion/reference/experiments/).
-:::
-
 ## What a delegated decision bounds, and what it does not
 
 **The grant bounds each authorization decision, not the computation that follows it.** Each
@@ -56,23 +51,6 @@ What happens after an allowed decision is not bounded by the grant:
 
 `scion hub delegation create --help` repeats the attach consequences, and the command prints them
 whenever `agent:attach` is selected.
-
-## The experiment flag
-
-`hub.agent_delegation` gates exactly three things:
-
-- the issuance and exchange routes, which answer `404` while it is off;
-- the authentication arm for delegated credentials (`scion_adt_…`), which refuses every
-  delegated credential while it is off;
-- the delegated decision procedure, which checks it again.
-
-**Grant management stays available while the experiment is off.** Grant list, read, revoke,
-credential revoke and revoke-all always answer, so you can review and end grants during a
-disabled period.
-
-**Turning the experiment off suspends grants; it does not revoke them.** Stored grants and
-unexpired credentials work again when it is turned back on. To end grants for good, revoke them,
-or use revoke-all.
 
 An optional operational setting, `agent_delegation_policy`, can narrow the delegable permissions
 per boundary kind. It can never widen them. See [Server configuration](/scion/reference/server-config/).

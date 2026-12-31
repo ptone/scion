@@ -320,33 +320,6 @@ func TestAgentDelegationScenario_NoDelegationEdgeAfterIssuance(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, plainAfter, "the agent's own token does not read an agent in another project")
 }
 
-// TestAgentDelegationScenario_AccessTokenUnchangedByExperiment (§17.1 flow
-// 6): the issuer's own user access token answers the same with
-// hub.agent_delegation off and on.
-func TestAgentDelegationScenario_AccessTokenUnchangedByExperiment(t *testing.T) {
-	f := newADTFixture(t, "adt-sc-uat")
-	rec := f.do(t, http.MethodPost, "/api/v1/auth/tokens", map[string]interface{}{
-		"name": "sc-uat", "projectId": f.other.ID, "scopes": []string{"agent:read"},
-	}, adtBearer(f.session(t, f.alice)))
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var minted struct {
-		Token string `json:"token"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &minted))
-	require.NotEmpty(t, minted.Token)
-
-	codes := func() (int, int) {
-		return f.getAgent(t, minted.Token, f.agentB.ID).Code, f.getAgent(t, minted.Token, f.agentC.ID).Code
-	}
-	onB, onC := codes()
-	assert.Equal(t, http.StatusOK, onB, "inside the token's project")
-	assert.NotEqual(t, http.StatusOK, onC, "outside the token's project")
-	adtSetExperiment(t, f.srv, false)
-	offB, offC := codes()
-	assert.Equal(t, onB, offB)
-	assert.Equal(t, onC, offC)
-}
-
 // TestAgentDelegationScenario_MaintenanceModeOnAdmittedRoutes (§17.2 flow
 // 38): with maintenance mode on, a delegated credential gets 503 on the
 // admitted read routes through the full handler chain, and is served again

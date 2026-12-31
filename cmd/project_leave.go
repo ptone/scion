@@ -70,7 +70,7 @@ membership through a group cannot be left here.
 Leaving needs an interactive login session: a user access token is refused.
 The Hub answers 403 forbidden when the token reaches the leave route; a token
 that cannot read the project fails at the project lookup instead. Requires
-Hub connectivity and the hub.project_self_leave experiment.`,
+Hub connectivity.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		opts := leaveOptions{
@@ -412,13 +412,12 @@ func leaveAgentLabel(a hubclient.LeaveProjectAgentItem) string {
 
 // leaveFailure maps a failed leave request (dry run or real). The project
 // was already resolved, so a 404 here is not "it doesn't exist": the hub's
-// leave route answers "route not found" while hub.project_self_leave is
-// off, "Project not found" to a caller with no direct role on it, and a hub
-// without the route answers "Project route not found". A 403 whose
-// details.credential is session_required is the session-only gate refusing
-// an access token. A 409
-// keeps the hub's code and message (last_owner gets the way out added; a
-// group-only refusal lists the readable groups).
+// leave route answers "Project not found" to a caller with no direct role on
+// it, and an older hub without the route answers "Project route not found"
+// (or "route not found"). A 403 whose details.credential is session_required
+// is the session-only gate refusing an access token. A 409 keeps the hub's
+// code and message (last_owner gets the way out added; a group-only refusal
+// lists the readable groups).
 func leaveFailure(project *hubclient.Project, err error) error {
 	var apiErr *apiclient.APIError
 	if !errors.As(err, &apiErr) {
@@ -428,12 +427,9 @@ func leaveFailure(project *hubclient.Project, err error) error {
 	case apiErr.StatusCode == 403 && apiErr.Details["credential"] == "session_required":
 		return &leaveError{code: apiErr.Code, details: apiErr.Details, cause: err,
 			msg: fmt.Sprintf("cannot leave %s: leaving needs an interactive login session (scion hub auth login); access tokens are refused", project.Name)}
-	case apiErr.StatusCode == 404 && apiErr.Message == "Project route not found":
+	case apiErr.StatusCode == 404 && (apiErr.Message == "Project route not found" || apiErr.Message == "route not found"):
 		return &leaveError{code: "unsupported", cause: err,
 			msg: fmt.Sprintf("cannot leave %s: this Hub does not support project leave (it may be an older version)", project.Name)}
-	case apiErr.StatusCode == 404 && apiErr.Message == "route not found":
-		return &leaveError{code: "experiment_disabled", cause: err,
-			msg: fmt.Sprintf("cannot leave %s: project self-leave (hub.project_self_leave) is not enabled on this Hub", project.Name)}
 	case apiErr.StatusCode == 404:
 		return &leaveError{code: "not_found", cause: err,
 			msg: fmt.Sprintf("cannot leave %s: you have no direct role on it", project.Name)}

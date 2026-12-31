@@ -48,7 +48,6 @@ func newForceDelPostgresFixture(t *testing.T, name string) *forceDelFixture {
 	disp := &engineStubDispatcher{}
 	srv.SetDispatcher(disp)
 	srv.config.SoftDeleteRetention = time.Hour
-	enableUserDeleteForce(t, srv)
 	ctx := context.Background()
 	project := &store.Project{ID: tid("proj-fdpg-" + name), Name: "FDPG " + name, Slug: "fdpg-" + name}
 	require.NoError(t, s.CreateProject(ctx, project))

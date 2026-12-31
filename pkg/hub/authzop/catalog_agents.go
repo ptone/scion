@@ -297,8 +297,8 @@ var agentOperations = []OperationSpec{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/agents/{id}", Method: "GET", Response: ResponseCallerSpecific},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{projectId}/agents/{id}", Method: "GET", Response: ResponseCallerSpecific},
 		},
-		// An agent delegated credential is admitted here behind
-		// hub.agent_delegation (agentDelegationAdmittedRoutes in pkg/hub).
+		// An agent delegated credential is admitted here
+		// (agentDelegationAdmittedRoutes in pkg/hub).
 		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent, PrincipalAgentDelegated},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT, CredentialDelegatedAgent},
 		ResourceResolver: "agent-from-url",

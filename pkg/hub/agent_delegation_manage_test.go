@@ -567,35 +567,6 @@ func TestAgentDelegationManagement_NoSecretFieldsInResponses(t *testing.T) {
 	}
 }
 
-// TestAgentDelegationManagement_AvailableWhileExperimentOff: list, read,
-// grant revoke and credential revoke answer while hub.agent_delegation is
-// off; issuance and exchange do not; a credential revoked while off stays
-// refused when it is turned back on.
-func TestAgentDelegationManagement_AvailableWhileExperimentOff(t *testing.T) {
-	f := newADTFixture(t, "adt-mgmt-off")
-	grant := f.hubGrant(t)
-	keep := f.hubGrant(t)
-	cred := f.delegated(t, grant.ID)
-	keepCred := f.delegated(t, keep.ID)
-	alice := f.session(t, f.alice)
-
-	adtSetExperiment(t, f.srv, false)
-	assert.ElementsMatch(t, []string{grant.ID, keep.ID}, f.listGrantIDs(t, alice, "/api/v1/agents/"+f.agentA.ID+"/delegations"))
-	assert.ElementsMatch(t, []string{grant.ID, keep.ID}, f.listGrantIDs(t, alice, "/api/v1/users/me/delegations"))
-	require.Equal(t, http.StatusOK, f.readGrant(t, alice, f.agentA.ID, grant.ID).Code)
-	require.Equal(t, http.StatusNoContent, f.revokeCredential(t, alice, f.agentA.ID, keep.ID, keepCred.CredentialID).Code)
-	require.Equal(t, http.StatusNoContent, f.revokeGrant(t, alice, f.agentA.ID, grant.ID).Code)
-	adtAssertAPIError(t, f.issue(t, alice, f.agentA.ID, map[string]interface{}{
-		"boundary": map[string]string{"kind": "hub"}, "permissions": []string{"agent:read"}, "name": "n",
-	}), http.StatusNotFound, ErrCodeNotFound)
-	adtAssertAPIError(t, f.exchangeFor(t, f.agentA, keep.ID), http.StatusNotFound, ErrCodeNotFound)
-
-	adtSetExperiment(t, f.srv, true)
-	assert.Equal(t, http.StatusUnauthorized, f.getAgent(t, cred.Token, f.agentA.ID).Code)
-	assert.Equal(t, http.StatusUnauthorized, f.getAgent(t, keepCred.Token, f.agentA.ID).Code)
-	require.Equal(t, http.StatusOK, f.exchangeFor(t, f.agentA, keep.ID).Code, "the unrevoked grant works again")
-}
-
 // TestAgentDelegationManagement_MethodsAndRoutes: unsupported methods answer
 // 405 and extra segments 404 on every management route.
 func TestAgentDelegationManagement_MethodsAndRoutes(t *testing.T) {

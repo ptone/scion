@@ -27,7 +27,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -476,8 +475,7 @@ func CheckKeyringFile(k *keyring.Keyring) error {
 }
 
 // handleAdminKeyStatus serves GET /api/v1/admin/keys/status. The route
-// guard admits unscoped platform admins only (no delegable permission);
-// requireExperiment answers 404 while server.secret_rotation is off.
+// guard admits unscoped platform admins only (no delegable permission).
 func (s *Server) handleAdminKeyStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)
@@ -491,12 +489,6 @@ func (s *Server) handleAdminKeyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, report)
-}
-
-// adminKeyStatusHandler is the experiment-gated key status handler the
-// route registers.
-func (s *Server) adminKeyStatusHandler() http.HandlerFunc {
-	return s.requireExperiment(experiments.SecretRotation, s.handleAdminKeyStatus)
 }
 
 // Material digest (not wired into the report; see

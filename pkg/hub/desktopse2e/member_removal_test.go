@@ -75,8 +75,7 @@ func TestComponent_RealHubServer_ProjectMemberRemovalRevokesDesktopStreams(t *te
 
 			expPayload, err := json.Marshal(map[string]any{
 				"overrides": map[string]bool{
-					experiments.Desktops:         true,
-					experiments.ProjectSelfLeave: true,
+					experiments.Desktops: true,
 				},
 			})
 			require.NoError(t, err)

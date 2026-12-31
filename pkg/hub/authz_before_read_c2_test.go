@@ -697,9 +697,6 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 func TestAuthzBeforeReadC2_AgentDelegationAndStrictBound(t *testing.T) {
 	srv, st := testServer(t)
 	ctx := context.Background()
-	c2EnableExperiments(t, srv, st, map[string]bool{
-		"hub.agent_delegation": true,
-	})
 
 	proj := &store.Project{ID: api.NewUUID(), Slug: "abr-c2-ad", Name: "AD Proj"}
 	require.NoError(t, st.CreateProject(ctx, proj))

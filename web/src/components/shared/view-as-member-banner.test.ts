@@ -30,11 +30,6 @@ import {
   toggleViewAsMember,
 } from '../../client/view-as-member.js';
 import {
-  VIEW_AS_MEMBER_FLAG,
-  resetServerFlagStateForTests,
-  setFeatureFlag,
-} from '../../utils/feature-flags.js';
-import {
   VIEW_AS_MEMBER_BANNER_DETAIL,
   VIEW_AS_MEMBER_BANNER_HEADING,
   renderViewAsMemberBanner,
@@ -68,14 +63,10 @@ describe('renderViewAsMemberBanner', () => {
   beforeEach(() => {
     host = document.createElement('div');
     document.body.appendChild(host);
-    delete window.__SCION_FEATURES__;
-    resetServerFlagStateForTests();
   });
 
   afterEach(() => {
     host.remove();
-    delete window.__SCION_FEATURES__;
-    resetServerFlagStateForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -87,8 +78,7 @@ describe('renderViewAsMemberBanner', () => {
     }
   });
 
-  it('renders a non-closable primary alert with Exit button when viewAsMember is true even with flag OFF', () => {
-    setFeatureFlag(VIEW_AS_MEMBER_FLAG, false);
+  it('renders a non-closable primary alert with Exit button when viewAsMember is true', () => {
     litRender(renderViewAsMemberBanner(VAM_USER), host);
 
     const alert = host.querySelector('[data-testid="view-as-member-banner"]');

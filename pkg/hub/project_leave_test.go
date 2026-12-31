@@ -34,18 +34,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // Project self-leave (ptone/scion#7494): POST /api/v1/projects/{id}/leave.
-
-// enableProjectLeave turns hub.project_self_leave on for srv.
-func enableProjectLeave(t *testing.T, srv *Server) {
-	t.Helper()
-	setExperimentOverrides(t, srv, map[string]bool{experiments.ProjectSelfLeave: true})
-}
 
 func leavePath(projectID string) string { return "/api/v1/projects/" + projectID + "/leave" }
 
@@ -158,24 +151,10 @@ func leaveAddGroupMember(t *testing.T, s store.Store, groupID, memberType, membe
 	}))
 }
 
-// TestProjectLeave_ExperimentOffIs404 pins that the hub, not the browser,
-// gates the route: with hub.project_self_leave off the route answers 404
-// and nothing changes; GET answers 405 either way.
-func TestProjectLeave_ExperimentOffIs404(t *testing.T) {
+// TestProjectLeave_MethodNotAllowed pins that GET on the leave route answers 405.
+func TestProjectLeave_MethodNotAllowed(t *testing.T) {
 	f := setupMMRFixture(t)
-	setExperimentOverrides(t, f.srv, map[string]bool{experiments.ProjectSelfLeave: false})
-	before := directProjectBindings(t, f.store, f.member.ID, f.projectID)
-
-	rec := leaveAs(t, f.srv, f.member, f.projectID, false)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Equal(t, before, directProjectBindings(t, f.store, f.member.ID, f.projectID))
-	assert.Zero(t, countAudits(t, f.store, "project_member_leave", f.projectID))
-
-	rec = doRequestAsUser(t, f.srv, f.member, http.MethodGet, leavePath(f.projectID), nil)
-	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
-
-	enableProjectLeave(t, f.srv)
-	rec = doRequestAsUser(t, f.srv, f.member, http.MethodGet, leavePath(f.projectID), nil)
+	rec := doRequestAsUser(t, f.srv, f.member, http.MethodGet, leavePath(f.projectID), nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
 }
 
@@ -184,7 +163,6 @@ func TestProjectLeave_ExperimentOffIs404(t *testing.T) {
 // check exist, and a retry gets the not-found answer.
 func TestProjectLeave_MemberLeaves(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 
 	res := decodeLeaveResult(t, leaveAs(t, f.srv, f.member, f.projectID, false))
@@ -218,7 +196,6 @@ func TestProjectLeave_MemberLeaves(t *testing.T) {
 // gone and the removed role is reported.
 func TestProjectLeave_ViewerLeaves(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	viewerID := tid(t.Name() + "-viewer")
 	createRS1UserWithRole(t, f.store, viewerID, viewerID+"@test.com", f.projectID, store.ProjectRoleViewer)
@@ -236,7 +213,6 @@ func TestProjectLeave_ViewerLeaves(t *testing.T) {
 // bindings stay.
 func TestProjectLeave_RemovesEveryDirectRole(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	grpBind(t, f.store, store.RoleBindingPrincipalUser, f.admin.ID, f.withinCeiling.ID, f.projectID)
 	require.Len(t, directProjectBindings(t, f.store, f.admin.ID, f.projectID), 2)
 	memberBefore := directProjectBindings(t, f.store, f.member.ID, f.projectID)
@@ -255,7 +231,6 @@ func TestProjectLeave_RemovesEveryDirectRole(t *testing.T) {
 // and a missing project get byte-identical 404s.
 func TestProjectLeave_NonMemberAndMissingProjectIdentical404(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 
 	nonMember := leaveAs(t, f.srv, f.member, f.otherProjectID, false)
 	missing := leaveAs(t, f.srv, f.member, tid(t.Name()+"-no-such-project"), false)
@@ -272,7 +247,6 @@ func TestProjectLeave_NonMemberAndMissingProjectIdentical404(t *testing.T) {
 // binding goes and the remaining access is hub.
 func TestProjectLeave_HubAdminNoDirectBinding404(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	super := mtSuperAdmin(t, f.store, "super")
 	ownerBefore := directProjectBindings(t, f.store, f.owner.ID, f.projectID)
@@ -306,7 +280,6 @@ func TestProjectLeave_HubAdminNoDirectBinding404(t *testing.T) {
 // usable second owner lets the first leave.
 func TestProjectLeave_LastOwner409(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	ctx := context.Background()
 	ownerBefore := directProjectBindings(t, f.store, f.owner.ID, f.projectID)
 
@@ -359,7 +332,6 @@ func TestProjectLeave_LastOwner409(t *testing.T) {
 // When no group is readable the list is empty.
 func TestProjectLeave_GroupDerived409_DetailsOnlyReadableGroups(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	caller := leaveUser(t, f.store, "caller", false)
 	gA := leaveGroup(t, f.store, "Leave Group Alpha", caller.ID)
 	gB := leaveGroup(t, f.store, "Leave Group Hidden", f.owner.ID)
@@ -398,7 +370,6 @@ func TestProjectLeave_GroupDerived409_DetailsOnlyReadableGroups(t *testing.T) {
 // an agent credential is refused too. Nothing changes.
 func TestProjectLeave_TokenRefusedSessionOnly(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	before := directProjectBindings(t, f.store, f.admin.ID, f.projectID)
 
 	for name, key := range map[string]string{
@@ -426,7 +397,6 @@ func TestProjectLeave_TokenRefusedSessionOnly(t *testing.T) {
 // leave its user's project.
 func TestProjectLeave_AgentCredentialRefused(t *testing.T) {
 	f := newMSFixture(t, "leave-agent-cred")
-	enableProjectLeave(t, f.srv)
 	before := directProjectBindings(t, f.s, f.userID, f.projectID)
 	rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, leavePath(f.projectID), nil, f.agentToken(f.agentA))
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
@@ -438,7 +408,6 @@ func TestProjectLeave_AgentCredentialRefused(t *testing.T) {
 // equals the real leave's result.
 func TestProjectLeave_DryRunChangesNothingAndMatches(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	key := mtMint(t, f.srv, f.member.ID, projectBoundary(f.projectID), "project:read")
 	before := directProjectBindings(t, f.store, f.member.ID, f.projectID)
@@ -470,7 +439,6 @@ func TestProjectLeave_RevokesProjectBoundTokensInTx(t *testing.T) {
 
 	t.Run("no remaining access revokes only this project's tokens of the leaver", func(t *testing.T) {
 		f := setupMMRFixture(t)
-		enableProjectLeave(t, f.srv)
 		grpBind(t, f.store, store.RoleBindingPrincipalUser, f.member.ID, f.memberRD.ID, f.otherProjectID)
 		projTok := mtMint(t, f.srv, f.member.ID, projectBoundary(f.projectID), "project:read")
 		otherProjTok := mtMint(t, f.srv, f.member.ID, projectBoundary(f.otherProjectID), "project:read")
@@ -512,7 +480,6 @@ func TestProjectLeave_RevokesProjectBoundTokensInTx(t *testing.T) {
 
 	t.Run("remaining group access revokes nothing", func(t *testing.T) {
 		f := setupMMRFixture(t)
-		enableProjectLeave(t, f.srv)
 		g := leaveGroup(t, f.store, "keep-access", f.owner.ID)
 		leaveAddGroupMember(t, f.store, g.ID, store.GroupMemberTypeUser, f.member.ID)
 		grpBind(t, f.store, store.RoleBindingPrincipalGroup, g.ID, f.memberRD.ID, f.projectID)
@@ -527,7 +494,6 @@ func TestProjectLeave_RevokesProjectBoundTokensInTx(t *testing.T) {
 
 	t.Run("remaining hub access revokes nothing", func(t *testing.T) {
 		f := setupMMRFixture(t)
-		enableProjectLeave(t, f.srv)
 		super := mtSuperAdmin(t, f.store, "super")
 		grpBind(t, f.store, store.RoleBindingPrincipalUser, super.ID, f.memberRD.ID, f.projectID)
 		projTok := mtMint(t, f.srv, super.ID, projectBoundary(f.projectID), "project:read")
@@ -541,7 +507,6 @@ func TestProjectLeave_RevokesProjectBoundTokensInTx(t *testing.T) {
 
 	t.Run("a revocation fault rolls back the delete and the audit", func(t *testing.T) {
 		f := setupMMRFixture(t)
-		enableProjectLeave(t, f.srv)
 		f.srv.membershipService.onMembershipLoss = nil
 		projTok := mtMint(t, f.srv, f.member.ID, projectBoundary(f.projectID), "project:read")
 		before := directProjectBindings(t, f.store, f.member.ID, f.projectID)
@@ -583,7 +548,6 @@ func TestProjectLeave_RemainingAccessFromAdmissionSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupMMRFixture(t)
-			enableProjectLeave(t, f.srv)
 			f.srv.membershipService.userAdmitted = func(context.Context, store.Store, string, string) (ProjectAdmissionResult, error) {
 				return tc.adm, nil
 			}
@@ -610,7 +574,6 @@ func leaveRefusedForSource(t *testing.T, source ProjectAccessSource) {
 	t.Helper()
 	ctx := context.Background()
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	f.srv.membershipService.userAdmitted = func(context.Context, store.Store, string, string) (ProjectAdmissionResult, error) {
 		return ProjectAdmissionResult{Admitted: true, Source: source}, nil
@@ -656,7 +619,6 @@ func TestProjectLeave_CatalogListsConflictDenial(t *testing.T) {
 // leave_binding_unclassified, and no binding, token or audit row changes.
 func TestProjectLeave_UnclassifiedFailsClosed(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	grpBind(t, f.store, store.RoleBindingPrincipalUser, f.member.ID, f.withinCeiling.ID, f.projectID)
 	key := mtMint(t, f.srv, f.member.ID, projectBoundary(f.projectID), "project:read")
@@ -688,7 +650,6 @@ func TestProjectLeave_UnclassifiedFailsClosed(t *testing.T) {
 // the project cannot leave.
 func TestProjectLeave_ConstraintAdminLockout(t *testing.T) {
 	srv, s := testServer(t)
-	enableProjectLeave(t, srv)
 	projectID, users, bindings := lockoutProjectAdmins(t, s, "leave-lockout", 1)
 	memberRD, err := s.GetRoleDefinitionByName(context.Background(), store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)
@@ -710,7 +671,6 @@ func TestProjectLeave_ConstraintAdminLockout(t *testing.T) {
 func TestProjectLeave_ConstraintAdminAfterPreReadConflicts(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
-	enableProjectLeave(t, srv)
 	srv.membershipService.onMembershipLoss = nil
 	projectID, users, bindings := lockoutProjectAdmins(t, s, "leave-late-guard", 2)
 	memberRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
@@ -760,7 +720,6 @@ func TestProjectLeave_ConstraintAdminAfterPreReadConflicts(t *testing.T) {
 // count exact; each item has exactly the keys id, name and phase.
 func TestProjectLeave_DryRunAgentsCapped(t *testing.T) {
 	f := newMSFixture(t, "leave-cap")
-	enableProjectLeave(t, f.srv)
 	for i := 0; i < leaveAgentItemsMax+1; i++ {
 		f.userAgent(fmt.Sprintf("cap-%02d", i), f.userID)
 	}
@@ -802,7 +761,6 @@ func TestProjectLeave_SweepHoldsRootedAgents(t *testing.T) {
 
 	t.Run("no remaining access holds the tree", func(t *testing.T) {
 		f := newMSFixture(t, "leave-sweep")
-		enableProjectLeave(t, f.srv)
 		user, err := f.s.GetUser(ctx, f.userID)
 		require.NoError(t, err)
 
@@ -831,7 +789,6 @@ func TestProjectLeave_SweepHoldsRootedAgents(t *testing.T) {
 
 	t.Run("remaining group access holds nothing", func(t *testing.T) {
 		f := newMSFixture(t, "leave-sweep-group")
-		enableProjectLeave(t, f.srv)
 		memberRD, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 		require.NoError(t, err)
 		g := leaveGroup(t, f.s, "sweep-keep", f.ownerID)
@@ -869,7 +826,6 @@ func TestProjectLeave_Concurrent(t *testing.T) {
 	}
 
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	codes := run(leaveRequestFunc(t, f.srv, f.member, f.projectID), leaveRequestFunc(t, f.srv, f.member, f.projectID))
 	assert.Equal(t, []int{http.StatusOK, http.StatusNotFound}, codes)
 	assert.Equal(t, 1, countAudits(t, f.store, "project_member_leave", f.projectID))
@@ -885,7 +841,6 @@ func TestProjectLeave_Concurrent(t *testing.T) {
 // role_assignment_forbidden.
 func TestProjectLeave_MemberDeleteMatrixUnchanged(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	binding := pinBindingID(t, f.store, f.member.ID, f.projectID)
 	rec := doRequestAsUser(t, f.srv, f.member, http.MethodDelete, "/api/v1/projects/"+f.projectID+"/members/"+binding, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
@@ -923,11 +878,6 @@ func TestProjectLeave_Capabilities(t *testing.T) {
 		return body.Caps
 	}
 
-	setExperimentOverrides(t, f.srv, map[string]bool{experiments.ProjectSelfLeave: false})
-	assert.Nil(t, membersCaps(f.member).CanLeave)
-	assert.Nil(t, projectCaps(f.member).CanLeave)
-
-	enableProjectLeave(t, f.srv)
 	for _, c := range []caps{membersCaps(f.member), projectCaps(f.member)} {
 		require.NotNil(t, c.CanLeave)
 		assert.True(t, *c.CanLeave)
@@ -970,7 +920,6 @@ func TestProjectLeave_Capabilities(t *testing.T) {
 // a warning; only the leave itself logs the fail-closed refusal.
 func TestProjectLeave_CapabilityPathDoesNotWarn(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	f.srv.membershipService.onMembershipLoss = nil
 	var logBuf bytes.Buffer
 	var logMu sync.Mutex
@@ -1022,7 +971,6 @@ func (l *leaveLogWriter) Write(p []byte) (int, error) {
 // a superior's leave never touches another member's bindings.
 func TestProjectLeave_SelfOnlyCannotTargetAnother(t *testing.T) {
 	f := setupMMRFixture(t)
-	enableProjectLeave(t, f.srv)
 	peer := leaveUser(t, f.store, "peer", true)
 	grpBind(t, f.store, store.RoleBindingPrincipalUser, peer.ID, f.memberRD.ID, f.projectID)
 	memberBefore := directProjectBindings(t, f.store, f.member.ID, f.projectID)
@@ -1088,7 +1036,6 @@ func leaveRawAs(t *testing.T, srv *Server, user *store.User, projectID, raw stri
 // pins the leave's own decision, not the mint refusal.
 func TestProjectLeave_ClampedGroupBindingIsNotRemainingAccess(t *testing.T) {
 	srv, s, _ := taServer(t)
-	enableProjectLeave(t, srv)
 	ctx := context.Background()
 	super := taUser(t, s, "pl-clamp-super", store.SystemRoleSuperAdmin)
 	id := taIssue(t, srv, super).Identity.ID
