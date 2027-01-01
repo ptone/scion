@@ -71,6 +71,12 @@ var authzAgentIdentitiesCallSites = map[string][]seamCallerSite{
 	},
 	"WithStore": {
 		{file: "pkg/hub/handlers_rule_proposals.go", fn: "(*Server).checkApproverPermissionsInTx"},
+		// The Desktops settings write decides project read and update on the
+		// transaction that holds the actor and project locks. A read through
+		// the outer store could be stale by the time of the write, and would
+		// block on the single-connection SQLite pool. WithStore keeps the
+		// receiver's own seams.
+		{file: "pkg/hub/deps_desktopsettings.go", fn: "(desktopSettingsDeps).Authority"},
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).resolveFireAgentWithStore"},
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).agentHasProjectPermissions"},
 		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).checkRecordedTriggerCreateAuthorityWithStore"},

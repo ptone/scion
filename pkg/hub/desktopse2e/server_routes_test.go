@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -438,32 +439,28 @@ func TestComponent_RealHubServer_AdminManagementAndBoundaryIsolation(t *testing.
 	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
 	_ = createResp.Body.Close()
 
-	// 1. Non-admin non-participant user receives 403 on participant management and DELETE.
-	r := doReqWithToken(nonAdminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
-		PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
-	})
-	assert.Equal(t, http.StatusForbidden, r.StatusCode)
-	_ = r.Body.Close()
+	// 1. An outsider and an agent without project:read get the same 404 as for a
+	// missing desktop, with nothing changed. Neither holds read or update, so
+	// neither has the DELETE exception.
+	requireProjectRights(t, srv, hub.NewAuthenticatedUser(hubAdminUser.ID, hubAdminUser.Email, hubAdminUser.DisplayName, hubAdminUser.Role, string(hub.ClientTypeWeb)), proj.ID, true, true)
+	requireProjectRights(t, srv, hub.NewAuthenticatedUser(nonAdminUser.ID, nonAdminUser.Email, nonAdminUser.DisplayName, nonAdminUser.Role, string(hub.ClientTypeWeb)), proj.ID, false, false)
+	claims, err := srv.GetAgentTokenService().ValidateAgentToken(agentToken)
+	require.NoError(t, err)
+	require.Equal(t, []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate}, claims.Scopes)
+	requireProjectRights(t, srv, srv.GetAuthzService().AgentTokenIdentity(claims.Subject, claims.ProjectID, claims.Ancestry, claims.Scopes), proj.ID, false, false)
 
-	r = doReqWithToken(nonAdminToken, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
-	assert.Equal(t, http.StatusForbidden, r.StatusCode)
-	_ = r.Body.Close()
-
-	// 2. Agent token (non-participant) receives 403 on participant management and DELETE.
-	r = doReqWithToken(agentToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
-		PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
-	})
-	assert.Equal(t, http.StatusForbidden, r.StatusCode)
-	_ = r.Body.Close()
-
-	r = doReqWithToken(agentToken, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
-	assert.Equal(t, http.StatusForbidden, r.StatusCode)
-	_ = r.Body.Close()
+	for _, token := range []string{nonAdminToken, agentToken} {
+		do := func(method, path string, body any) *http.Response { return doReqWithToken(token, method, path, body) }
+		assertHiddenDesktop(t, st, do, created.ID, http.MethodPost, "/participants", desktops.AddParticipantRequest{
+			PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+		})
+		assertHiddenDesktop(t, st, do, created.ID, http.MethodDelete, "", nil)
+	}
 
 	// 3. Non-participant Hub admin receives 403 on /stream (live view) and
 	// /control/take (driving rights) — administrative cleanup/management MUST
 	// NOT automatically confer viewing, capture, or driving rights.
-	r = doReqWithToken(adminToken, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
+	r := doReqWithToken(adminToken, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
 	assert.Equal(t, http.StatusForbidden, r.StatusCode, "non-participant Hub admin must not open live stream")
 	_ = r.Body.Close()
 
@@ -819,27 +816,26 @@ func TestComponent_RealHubServer_RemovedProjectMemberDeniedEvenWithStaleParticip
 	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
 	_ = createResp.Body.Close()
 
+	bobIdentity := hub.NewAuthenticatedUser(bob.ID, bob.Email, bob.DisplayName, bob.Role, string(hub.ClientTypeWeb))
+	requireProjectRights(t, srv, bobIdentity, proj.ID, true, true)
+
 	// Remove Bob from the project while leaving his DesktopParticipant row intact.
 	require.NoError(t, st.DeleteRoleBinding(ctx, bobBindingID))
 
-	// Bob must now be denied (403) on GET /{id}, GET /stream, POST /control/take, and DELETE /{id}.
-	r := doReqWithToken(bobJWT, http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
-	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on GET /{id}")
-	_ = r.Body.Close()
+	// Without read or update the project is hidden from Bob. He still owns the
+	// desktop, but without update there is no DELETE exception for him.
+	requireProjectRights(t, srv, bobIdentity, proj.ID, false, false)
+	part, err := st.GetDesktopParticipant(ctx, created.ID, bob.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.DesktopRoleOwner, part.Role)
 
-	r = doReqWithToken(bobJWT, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
-	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on GET /stream")
-	_ = r.Body.Close()
-
-	r = doReqWithToken(bobJWT, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+	asBob := func(method, path string, body any) *http.Response { return doReqWithToken(bobJWT, method, path, body) }
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodGet, "", nil)
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodGet, "/stream", nil)
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodPost, "/control/take", desktops.ControlRequest{
 		ConnectionID: "conn-bob",
 	})
-	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on POST /control/take")
-	_ = r.Body.Close()
-
-	r = doReqWithToken(bobJWT, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
-	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on DELETE /{id}")
-	_ = r.Body.Close()
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodDelete, "", nil)
 }
 
 func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSource(t *testing.T) {
@@ -1310,12 +1306,18 @@ func TestComponent_RealHubServer_ControlAuthAfterDisconnect_AndUnavailableTarget
 	require.Equal(t, http.StatusOK, r.StatusCode)
 	_ = r.Body.Close()
 
+	bobIdentity := hub.NewAuthenticatedUser(bob.ID, bob.Email, bob.DisplayName, bob.Role, string(hub.ClientTypeWeb))
+	// As a project member Bob reads the project but cannot update it.
+	requireProjectRights(t, srv, bobIdentity, proj.ID, true, false)
 	require.NoError(t, st.DeleteRoleBinding(ctx, bobBindingID))
-	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+	requireProjectRights(t, srv, bobIdentity, proj.ID, false, false)
+	asBob := func(method, path string, body any) *http.Response {
+		return doReqWithToken(bobToken, method, path, body)
+	}
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodPost, "/control/take", desktops.ControlRequest{
 		ConnectionID: mBob2.ConnectionID,
 	})
-	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be rejected with 403")
-	_ = r.Body.Close()
+	assertHiddenDesktop(t, st, asBob, created.ID, http.MethodDelete, "", nil)
 }
 
 func TestComponent_RealHubServer_SessionGenerationConvergesOnCaptureRecovery(t *testing.T) {
@@ -1414,4 +1416,44 @@ func TestComponent_RealHubServer_SessionGenerationConvergesOnCaptureRecovery(t *
 	})
 	defer func() { _ = ack.Body.Close() }()
 	assert.Equal(t, http.StatusConflict, ack.StatusCode)
+}
+
+// requireProjectRights pins whether identity holds project read and update.
+func requireProjectRights(t *testing.T, srv *hub.Server, identity hub.Identity, projectID string, read, update bool) {
+	t.Helper()
+	can := func(action hub.Action) bool {
+		return srv.GetAuthzService().CheckAccess(context.Background(), identity, hub.Resource{Type: "project", ID: projectID}, action).Allowed
+	}
+	require.Equal(t, read, can(hub.ActionRead), "read on the project")
+	require.Equal(t, update, can(hub.ActionUpdate), "update on the project")
+}
+
+// assertHiddenDesktop requires a request on an existing desktop to answer
+// exactly as on a missing one, leaving the desktop and its participants as
+// they were.
+func assertHiddenDesktop(t *testing.T, st store.Store, do func(method, path string, body any) *http.Response, desktopID, method, suffix string, body any) {
+	t.Helper()
+	state := func() string {
+		d, err := st.GetDesktop(context.Background(), desktopID)
+		require.NoError(t, err)
+		participants, err := st.ListDesktopParticipants(context.Background(), desktopID)
+		require.NoError(t, err)
+		out, err := json.Marshal([]any{d, participants})
+		require.NoError(t, err)
+		return string(out)
+	}
+	answer := func(id string) (int, string) {
+		r := do(method, "/api/v1/desktops/"+id+suffix, body)
+		defer func() { _ = r.Body.Close() }()
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		return r.StatusCode, string(raw)
+	}
+	before := state()
+	status, got := answer(desktopID)
+	assert.Equal(t, http.StatusNotFound, status, "%s %s: %s", method, suffix, got)
+	assert.Equal(t, before, state(), "%s %s: a denied request changes nothing", method, suffix)
+	missingStatus, missing := answer(uuid.NewString())
+	assert.Equal(t, missingStatus, status, "%s %s", method, suffix)
+	assert.Equal(t, missing, got, "%s %s", method, suffix)
 }

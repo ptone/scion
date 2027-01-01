@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,6 +345,27 @@ func (f *reconcileFixture) dialViewerStatus(token string) int {
 	require.NotNil(f.t, resp)
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// refusedStream dials a desktop stream that must be refused and returns the
+// handshake's status and body.
+func (f *reconcileFixture) refusedStream(token, desktopID string) (int, string) {
+	f.t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(f.httpSrv.URL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
+	hdr := http.Header{
+		"Authorization":                 []string{"Bearer " + token},
+		desktop.ObservationMarkerHeader: []string{"1"},
+	}
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err == nil {
+		_ = ws.Close()
+		f.t.Fatalf("stream %s was admitted", desktopID)
+	}
+	require.NotNil(f.t, resp)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(f.t, err)
+	return resp.StatusCode, string(raw)
 }
 
 func assertWSClosed(t *testing.T, ws *websocket.Conn, msg string) {
@@ -1857,6 +1879,12 @@ func TestSEC8Reconcile_RoleReplacementContinuity(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, replaceNonMemberResp.StatusCode, "replacing with non-membership role must be refused by store")
 	_ = replaceNonMemberResp.Body.Close()
 
+	erinIdentity := hub.NewAuthenticatedUser(erin.ID, erin.Email, erin.DisplayName, erin.Role, string(hub.ClientTypeWeb))
+	canOnProject := func(action hub.Action) bool {
+		return f.srv.GetAuthzService().CheckAccess(ctx, erinIdentity, hub.Resource{Type: "project", ID: f.proj.ID}, action).Allowed
+	}
+	require.True(t, canOnProject(hub.ActionRead))
+
 	clearRolesResp := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/projects/"+f.proj.ID+"/members/principals/user/"+erin.ID, nil)
 	require.Equal(t, http.StatusNoContent, clearRolesResp.StatusCode, "DELETE /members/principals/user/{id} must succeed")
 	_ = clearRolesResp.Body.Close()
@@ -1864,7 +1892,41 @@ func TestSEC8Reconcile_RoleReplacementContinuity(t *testing.T) {
 	assertWSClosed(t, erinTab, "stream must close when membership role is removed")
 	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, erin.ID)
 	assert.ErrorIs(t, pErr, store.ErrNotFound, "removing membership role must revoke grant in-tx")
-	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(erinTok))
+	// Without read or update the project is hidden from Erin, so the stream
+	// answers as for a missing desktop and changes nothing.
+	require.False(t, canOnProject(hub.ActionRead))
+	require.False(t, canOnProject(hub.ActionUpdate))
+	deskState := func() string {
+		d, err := f.st.GetDesktop(ctx, f.desk.ID)
+		require.NoError(t, err)
+		participants, err := f.st.ListDesktopParticipants(ctx, f.desk.ID)
+		require.NoError(t, err)
+		out, err := json.Marshal([]any{d, participants})
+		require.NoError(t, err)
+		return string(out)
+	}
+	before := deskState()
+	status, body := f.refusedStream(erinTok, f.desk.ID)
+	assert.Equal(t, http.StatusNotFound, status, body)
+	assert.Equal(t, before, deskState(), "a denied request changes nothing")
+	missingStatus, missingBody := f.refusedStream(erinTok, uuid.NewString())
+	assert.Equal(t, missingStatus, status)
+	assert.Equal(t, missingBody, body)
+
+	// Nor does she have the DELETE exception, which needs project update.
+	deletion := func(id string) (int, string) {
+		r := f.doReq(erinTok, http.MethodDelete, "/api/v1/desktops/"+id, nil)
+		defer func() { _ = r.Body.Close() }()
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		return r.StatusCode, string(raw)
+	}
+	status, body = deletion(f.desk.ID)
+	assert.Equal(t, http.StatusNotFound, status, body)
+	assert.Equal(t, before, deskState(), "a denied delete changes nothing")
+	missingStatus, missingBody = deletion(uuid.NewString())
+	assert.Equal(t, missingStatus, status)
+	assert.Equal(t, missingBody, body)
 
 	// (b) TransferOwnership (POST /transfer-ownership): old owner -> project-member
 	ownerTab, _ := f.dialViewer(f.ownerTok)
