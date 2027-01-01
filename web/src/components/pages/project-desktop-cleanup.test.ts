@@ -185,4 +185,64 @@ describe('scion-page-project-desktop-cleanup', () => {
     expect(text(el)).toContain('current name');
     expect(text(el)).not.toContain('stale name');
   });
+
+  // Losing update access or ownership does not refuse the list: it filters it.
+  it.each([
+    [200, deleted('d1')],
+    [403, { error: { code: 'forbidden' } }],
+    [502, { error: { code: 'broker_teardown_failed' } }],
+  ])('ignores a %i Delete reply for a row a later list no longer offers', async (status, body) => {
+    const { el, requests } = await listed();
+    button(el).click();
+    await settle();
+    const oldDelete = last(requests);
+    refresh(el);
+    await settle();
+    last(requests).reply(200, { items: [] });
+    await settle();
+    expect(text(el)).not.toContain('name-d1');
+    expect(text(el)).toContain('does not confirm that all broker');
+
+    refresh(el);
+    await settle();
+    last(requests).reply(200, { items: [item('d2')] });
+    await settle();
+    button(el).click();
+    await settle();
+    const before = requests.length;
+
+    oldDelete.reply(status, body);
+    await settle();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(text(el)).not.toContain('name-d1');
+    expect(button(el).hasAttribute('loading')).toBe(true);
+    expect(requests).toHaveLength(before);
+  });
+
+  it('does not bring a deleted row back when an earlier refresh answers late', async () => {
+    const { el, requests } = await listed([item('d1'), item('d2')]);
+    refresh(el);
+    await settle();
+    const earlier = last(requests);
+    button(el).click();
+    await settle();
+    last(requests).reply(200, deleted('d1'));
+    await settle();
+    expect(text(el)).not.toContain('name-d1');
+    // The superseded refresh is replaced, so the page still gets a current list.
+    const replacement = last(requests);
+    expect(replacement).not.toBe(earlier);
+    expect(replacement.method).toBe('GET');
+
+    earlier.reply(200, { items: [item('d1'), item('d2')] });
+    await settle();
+    expect(text(el)).not.toContain('name-d1');
+    const refreshButton = el.shadowRoot!.querySelector('[data-testid="desktop-cleanup-refresh"]')!;
+    expect(refreshButton.hasAttribute('loading')).toBe(true);
+
+    replacement.reply(200, { items: [item('d2')] });
+    await settle();
+    expect(rows(el)).toHaveLength(1);
+    expect(refreshButton.hasAttribute('loading')).toBe(false);
+  });
 });

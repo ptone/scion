@@ -234,6 +234,11 @@ export class ScionPageProjectDesktopCleanup extends LitElement {
     // A transient failure keeps what this context already showed.
     if (problem) return;
     this.items = items;
+    // A list that no longer offers the row may mean it is gone or that the
+    // caller lost the right to it; either way its Delete reply is disowned.
+    if (this.deleting && !items.some((item) => item.id === this.deleting?.id)) {
+      this.deleting = null;
+    }
     this.notices = Object.fromEntries(
       Object.entries(this.notices).filter(([id]) => items.some((item) => item.id === id))
     );
@@ -254,8 +259,8 @@ export class ScionPageProjectDesktopCleanup extends LitElement {
     } catch {
       outcome = lostReplyOutcome();
     }
-    if (context !== this.context) return;
-    if (this.deleting === pending) this.deleting = null;
+    if (context !== this.context || this.deleting !== pending) return;
+    this.deleting = null;
 
     const message = deleteOutcomeMessage(outcome.kind, item.name);
     const { [item.id]: _previous, ...others } = this.notices;
@@ -263,6 +268,8 @@ export class ScionPageProjectDesktopCleanup extends LitElement {
       this.notices = others;
       this.items = this.items?.filter((other) => other.id !== item.id) ?? null;
       showToast(message, 'neutral');
+      // A list requested before this reply may still name the row: replace it.
+      if (this.loading) void this.load();
     } else if (offersDeleteRetry(outcome.kind)) {
       this.notices = { ...others, [item.id]: outcome.kind };
       showToast(message, outcome.kind === 'pending_cleanup' ? 'warning' : 'danger');
