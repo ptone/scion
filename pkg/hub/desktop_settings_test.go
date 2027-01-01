@@ -23,16 +23,19 @@ package hub
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -406,4 +409,97 @@ func TestDesktopOptInLabel_NotPortable(t *testing.T) {
 	assert.Equal(t, map[string]string{"team": "a"}, got)
 	got = filterPortableProjectLabels(map[string]string{store.ProjectLabelDesktops: "true", "team": "a"}, false)
 	assert.Equal(t, map[string]string{"team": "a"}, got)
+}
+
+// A delegated agent identity is not a browser user, whatever else the request
+// carries.
+func TestDesktopSettings_DelegatedIdentityIsNotACaller(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	ctx := contextWithIdentity(context.Background(), &DelegatedAgentIdentity{})
+	userID, authenticated := desktopSettingsDeps{s: f.srv}.Caller(authctx.WithCookieBridged(ctx))
+	assert.Empty(t, userID, "no user to act as (authenticated=%v)", authenticated)
+}
+
+// Authority is decided inside the write transaction, so a binding removed after
+// the request authenticated is honoured.
+func TestDesktopSettings_RevokedBeforeTheWriteDecides(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+			bindings, err := inner.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, f.users["owner"].ID)
+			if err != nil {
+				return err
+			}
+			for _, b := range bindings {
+				if b.ScopeID == f.project.ID {
+					if err := inner.DeleteRoleBinding(ctx, b.ID); err != nil {
+						return err
+					}
+				}
+			}
+			return inner.WithTx(ctx, fn)
+		}}
+	})
+	assert.Equal(t, http.StatusNotFound, f.put(t, "owner", enableBody).Code)
+	assert.False(t, f.optedIn(t))
+}
+
+func TestDesktopSettings_ConflictingSavesHaveOneWinner(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Go(func() { codes[i] = f.put(t, "owner", enableBody).Code })
+	}
+	wg.Wait()
+	assert.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, codes)
+	assert.True(t, f.optedIn(t))
+}
+
+// The store pool has one connection, so a decision that read outside the write
+// transaction would never return. The wiring that decorates authorization
+// (request tracing, test identities) must not introduce such a read.
+func TestDesktopSettings_DecoratedWiringStaysInTheTransaction(t *testing.T) {
+	for name, configure := range map[string]func(*ServerConfig){
+		"perf trace": func(cfg *ServerConfig) { cfg.PerfTrace = true },
+		"test identities": func(cfg *ServerConfig) {
+			cfg.HubID, cfg.HubIDPinned, cfg.EnableTestIdentities = "hub-test", true, true
+			cfg.TestMode = TestModeConfig{
+				Level: TestModeMember, HubID: "hub-test", MarkerHubID: "hub-test",
+				HubClass: config.HubClassTest, MarkerClass: config.HubClassTest,
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			cfg := testServerConfig()
+			configure(&cfg)
+			srv, err := New(cfg, f.st)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+			waitUserScopedDataSweep(t, srv)
+			enableHubExperiments(t, srv, f.st, map[string]bool{experiments.Desktops: true})
+			f.srv = srv
+
+			pool, ok := f.st.(interface{ DB() *sql.DB })
+			require.True(t, ok)
+			require.Equal(t, 1, pool.DB().Stats().MaxOpenConnections)
+
+			done := make(chan []int, 1)
+			go func() {
+				done <- []int{
+					f.put(t, "owner", enableBody).Code,
+					f.get(t, "owner").Code,
+					f.put(t, "owner", disableBody).Code,
+					f.put(t, "member", enableBody).Code,
+				}
+			}()
+			select {
+			case codes := <-done:
+				assert.Equal(t, []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusForbidden}, codes)
+			case <-time.After(30 * time.Second):
+				t.Fatal("a decision read outside the transaction")
+			}
+		})
+	}
 }
