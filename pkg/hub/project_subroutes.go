@@ -116,6 +116,8 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"app":                      projectSubRouteApp,
 	"presence":                 projectSubRoutePresence,
 	"desktops":                 projectSubRouteDesktops,
+	"desktop-cleanup":          projectSubRouteDesktops,
+	"desktop-settings":         projectSubRouteDesktops,
 	"admin":                    projectSubRouteAdmin,
 	"artifact-build-packs":     projectSubRouteArtifactBuildPack,
 }

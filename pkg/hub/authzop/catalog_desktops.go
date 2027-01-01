@@ -15,12 +15,12 @@
 package authzop
 
 // desktopOperations catalogues the Project Desktops routes served by
-// pkg/hub/desktops.
+// pkg/hub/desktops and pkg/hub/desktopsettings.
 var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.list",
 		Domain:      "desktop",
-		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktops", Method: "GET"},
 		},
@@ -40,7 +40,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.create",
 		Domain:      "desktop",
-		Description: "Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project update access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project read and update access. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktops", Method: "POST"},
 		},
@@ -67,7 +67,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.read",
 		Domain:      "desktop",
-		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}", Method: "GET"},
 		},
@@ -87,7 +87,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.delete",
 		Domain:      "desktop",
-		Description: "Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded; repeat deletes are idempotent",
+		Description: "Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded, and allowed by desktop ID for an update-only owner without project read; repeat deletes are idempotent",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}", Method: "DELETE"},
 		},
@@ -114,7 +114,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.participant.add",
 		Domain:      "desktop",
-		Description: "Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/participants", Method: "POST"},
 		},
@@ -141,7 +141,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.participant.remove",
 		Domain:      "desktop",
-		Description: "Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/participants/{principalId}", Method: "DELETE"},
 		},
@@ -167,7 +167,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control.recipients",
 		Domain:      "desktop",
-		Description: "List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/recipients", Method: "GET"},
 		},
@@ -187,7 +187,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control.move",
 		Domain:      "desktop",
-		Description: "Move Control Here: the current human active driver moves control to another live viewer tab of the same authenticated human. Explicit intent only (no automatic move on open, focus or reconnect); bound to allocation, session generation, control generation and exact from/to connections; the target must be a continuous eligible participant on a non-watch-only desktop; never falls back to Take or to a sibling tab; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Move Control Here: the current human active driver moves control to another live viewer tab of the same authenticated human. Explicit intent only (no automatic move on open, focus or reconnect); bound to allocation, session generation, control generation and exact from/to connections; the target must be a continuous eligible participant on a non-watch-only desktop; never falls back to Take or to a sibling tab; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/move", Method: "POST"},
 		},
@@ -208,7 +208,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control.request",
 		Domain:      "desktop",
-		Description: "Ask for Control queue: an eligible observing human Owner or Operator tab asks the current human driver for control (POST), the requester cancels (DELETE) or the driver declines (POST decline). Requests are bound to the requester's exact connection and the current allocation and generations, are surfaced in the desktop status with sanitized names, never time out into a takeover, and drop on disconnect, demotion, authority loss or any driver or generation change; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Ask for Control queue: an eligible observing human Owner or Operator tab asks the current human driver for control (POST), the requester cancels (DELETE) or the driver declines (POST decline). Requests are bound to the requester's exact connection and the current allocation and generations, are surfaced in the desktop status with sanitized names, never time out into a takeover, and drop on disconnect, demotion, authority loss or any driver or generation change; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/requests", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/requests/{requestId}", Method: "DELETE"},
@@ -230,7 +230,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.control",
 		Domain:      "desktop",
-		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/take", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/pass", Method: "POST"},
@@ -255,7 +255,7 @@ var desktopOperations = []OperationSpec{
 	{
 		ID:          "desktop.stream",
 		Domain:      "desktop",
-		Description: "Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		Description: "Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; A caller who cannot see the project gets the same 404 as for a missing one, and a caller lacking the needed access gets a neutral 403; only a caller who may configure Desktops is told the project is not opted in (403, label scion.dev/desktops)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointWebSocket, Pattern: "/api/v1/desktops/{id}/stream", Method: "GET"},
 		},
@@ -269,6 +269,73 @@ var desktopOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource"},
+		},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
+	{
+		ID:          "desktop.settings.read",
+		Domain:      "desktop",
+		Description: "Read whether a project is opted in to Desktops. Needs a direct human browser session and project read and update access as the project's direct owner. 404 while the hub.desktops experiment is off or when the caller cannot see the project",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktop-settings", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.update",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestDesktopSettings_ActorMatrix"},
+		},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
+	{
+		ID:          "desktop.settings.update",
+		Domain:      "desktop",
+		Description: "Turn the project's Desktops opt-in on or off against an expected value (409 when stale). Needs a direct human browser session with CSRF protection and project read and update access as the project's direct owner, re-decided in the write transaction. 404 while the hub.desktops experiment is off or when the caller cannot see the project",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktop-settings", Method: "PUT"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.update",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound, DenialConflict},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestDesktopSettings_ActorMatrix"},
+			{Package: "pkg/hub", Function: "TestDesktopSettings_SaveStaleAndStrictBody"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "The settings handler records no audit event for this mutation; the committed change is logged with the actor and project IDs",
+			Scope:  "Project Desktops settings mutation",
+			Waives: []WaivedObligation{WaiveAuditObligation},
+		}},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
+	{
+		ID:          "desktop.cleanup.list",
+		Domain:      "desktop",
+		Description: "List the unreleased desktops of a project that is not opted in (ID, name and cleanup state only), limited to those the caller may delete. Needs project read access; 409 while the project is opted in, 404 while the hub.desktops experiment is off or when the caller cannot see the project",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/desktop-cleanup", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.read",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound, DenialConflict},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/desktops", Function: "TestDispatchOrder_DispatchFirstKeepsChargeUntilConfirmedDelete"},
 		},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
