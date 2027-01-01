@@ -86,6 +86,7 @@ area        clireleases maintenance
 area        convertadopt
 area        delegate
 area        desktops
+area        desktopsettings
 area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint

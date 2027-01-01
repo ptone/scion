@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktopsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -3335,6 +3336,10 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		s.handleProjectApp(w, r, projectID, strings.TrimPrefix(strings.TrimPrefix(subPath, "app"), "/"))
 		return
 	}
+	if subPath == "desktop-settings" {
+		desktopsettings.Handle(desktopSettingsDeps{s: s}, w, r, projectID)
+		return
+	}
 	if subPath == "desktops" {
 		if !desktopSessionOnlyAllowed(w, r) {
 			return
@@ -4214,7 +4219,8 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	resp := ProjectWithCapabilities{Project: *project, CloudLogging: s.logQueryService != nil}
+	resp := ProjectWithCapabilities{Project: *project, CloudLogging: s.logQueryService != nil,
+		CanConfigureDesktops: canConfigureDesktops(ctx, desktopSettingsDeps{s: s}, project)}
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, projectResource(project))
 		if user, ok := identity.(UserIdentity); ok && resp.Cap != nil {

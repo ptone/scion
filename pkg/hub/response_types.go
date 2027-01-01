@@ -229,6 +229,8 @@ type ProjectWithCapabilities struct {
 	store.Project
 	Cap          *Capabilities `json:"_capabilities,omitempty"`
 	CloudLogging bool          `json:"cloudLogging,omitempty"`
+	// CanConfigureDesktops is set on project detail only; absent means no.
+	CanConfigureDesktops bool `json:"canConfigureDesktops,omitempty"`
 }
 
 // MarshalJSON implements custom marshaling to avoid shadowing of fields by the embedded store.Project.
@@ -238,10 +240,13 @@ func (p ProjectWithCapabilities) MarshalJSON() ([]byte, error) {
 		ProjectAlias
 		Cap          *Capabilities `json:"_capabilities,omitempty"`
 		CloudLogging bool          `json:"cloudLogging,omitempty"`
+
+		CanConfigureDesktops bool `json:"canConfigureDesktops,omitempty"`
 	}{
-		ProjectAlias: ProjectAlias(p.Project),
-		Cap:          p.Cap,
-		CloudLogging: p.CloudLogging,
+		ProjectAlias:         ProjectAlias(p.Project),
+		Cap:                  p.Cap,
+		CloudLogging:         p.CloudLogging,
+		CanConfigureDesktops: p.CanConfigureDesktops,
 	})
 }
 
@@ -253,6 +258,8 @@ func (p *ProjectWithCapabilities) UnmarshalJSON(data []byte) error {
 	type WrapperFields struct {
 		Cap          *Capabilities `json:"_capabilities,omitempty"`
 		CloudLogging bool          `json:"cloudLogging,omitempty"`
+
+		CanConfigureDesktops bool `json:"canConfigureDesktops,omitempty"`
 	}
 	var wrapper WrapperFields
 	if err := json.Unmarshal(data, &wrapper); err != nil {
@@ -260,6 +267,7 @@ func (p *ProjectWithCapabilities) UnmarshalJSON(data []byte) error {
 	}
 	p.Cap = wrapper.Cap
 	p.CloudLogging = wrapper.CloudLogging
+	p.CanConfigureDesktops = wrapper.CanConfigureDesktops
 	return nil
 }
 
