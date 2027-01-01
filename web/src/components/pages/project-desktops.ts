@@ -30,7 +30,11 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData } from '../../shared/types.js';
 import { apiFetch } from '../../client/api.js';
 import { current, projectTrail, type Named } from '../../client/crumbs.js';
-import { buildDesktopViewerPath, parseProjectDesktopsRoute } from '../../client/desktop-routes.js';
+import {
+  buildDesktopCleanupPath,
+  buildDesktopViewerPath,
+  parseProjectDesktopsRoute,
+} from '../../client/desktop-routes.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectLabelNow } from '../../client/project-label.js';
 import {
@@ -83,6 +87,25 @@ const TERMINAL_CREATE_REFUSAL_CODES = new Set([
   'desktop_workload_disabled',
   'project_binding_mismatch',
   'binding_retired',
+]);
+
+const LIST_ERROR_COPY = new Map<string, [heading: string, detail: string]>([
+  [
+    'project_desktops_not_eligible',
+    ['Project is not eligible for Desktops', 'Enable Desktops in Project Settings.'],
+  ],
+  ['forbidden', ['Not allowed', 'You do not have permission to view desktops in this project.']],
+  ['not_found', ['Desktops are unavailable', 'This project is not available to you.']],
+  ['experiment_disabled', ['Desktops are unavailable', 'Desktops are not available on this Hub.']],
+  ['unauthorized', ['Sign-in required', 'Sign in again, then refresh.']],
+  [
+    'desktop_workload_unsupported',
+    ['Runtime Broker does not accept Desktops', 'Use a desktop-enabled Runtime Broker.'],
+  ],
+  [
+    'desktop_workload_disabled',
+    ['Runtime Broker does not accept Desktops', 'Use a desktop-enabled Runtime Broker.'],
+  ],
 ]);
 
 interface ParsedError {
@@ -716,18 +739,30 @@ export class ScionPageProjectDesktops extends LitElement {
     }
   }
 
-  private renderErrorHeading(err: ParsedError): string {
-    if (err.status === 403 || err.code === 'project_desktops_not_eligible') {
-      return 'Project is not eligible for Desktops';
-    }
-    if (
-      err.status === 422 ||
-      err.code === 'desktop_workload_unsupported' ||
-      err.code === 'desktop_workload_disabled'
-    ) {
-      return 'Runtime Broker does not accept Desktops';
-    }
-    return 'Unable to load Project Desktops';
+  /** Fixed copy for a list failure, chosen by the Hub's error code only. */
+  private renderListError(err: ParsedError): TemplateResult {
+    const [heading, detail] = LIST_ERROR_COPY.get(err.code) ?? [
+      'Unable to load Project Desktops',
+      'Refresh to try again.',
+    ];
+    // Turning Desktops off leaves desktops behind; their owners need a way in.
+    const offersCleanup = err.code === 'project_desktops_not_eligible' || err.code === 'forbidden';
+    return html`
+      <div class="error-banner" role="alert" data-testid="desktops-error-banner">
+        <sl-icon name="exclamation-triangle"></sl-icon>
+        <div>
+          <div class="error-banner-title">${heading}</div>
+          <div class="error-banner-detail">${detail}</div>
+          ${offersCleanup
+            ? html`<a
+                href=${buildDesktopCleanupPath(this.projectId)}
+                data-testid="desktops-error-cleanup-link"
+                >Desktop cleanup</a
+              >`
+            : nothing}
+        </div>
+      </div>
+    `;
   }
 
   private renderCreateError(err: CreateError): TemplateResult {
@@ -793,6 +828,7 @@ export class ScionPageProjectDesktops extends LitElement {
             variant="primary"
             size="small"
             data-testid="new-linux-desktop-btn"
+            ?disabled=${this.listError !== null}
             @click=${(): void => this.openCreateDialog()}
           >
             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
@@ -819,17 +855,7 @@ export class ScionPageProjectDesktops extends LitElement {
             </div>
           `
         : nothing}
-      ${this.listError
-        ? html`
-            <div class="error-banner" role="alert" data-testid="desktops-error-banner">
-              <sl-icon name="exclamation-triangle"></sl-icon>
-              <div>
-                <div class="error-banner-title">${this.renderErrorHeading(this.listError)}</div>
-                <div class="error-banner-detail">${this.listError.message}</div>
-              </div>
-            </div>
-          `
-        : nothing}
+      ${this.listError ? this.renderListError(this.listError) : nothing}
       ${this.loading
         ? html`
             <div class="loading-state" data-testid="desktops-loading">

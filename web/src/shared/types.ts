@@ -487,6 +487,8 @@ export interface Project {
   githubPermissions?: GitHubTokenPermissions | undefined;
   githubAppStatus?: GitHubAppProjectStatus | undefined;
   cloudLogging?: boolean;
+  /** Project detail only: the caller may change the Desktops opt-in. */
+  canConfigureDesktops?: boolean;
 }
 
 /**

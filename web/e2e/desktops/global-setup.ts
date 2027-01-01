@@ -29,6 +29,7 @@ interface ReadyPayload {
   devToken: string;
   eligibleProjectId: string;
   ineligibleProjectId: string;
+  optInProjectId: string;
   desktopBrokerId: string;
   agentOnlyBrokerId: string;
   aliceEmail: string;
@@ -189,24 +190,27 @@ export default async function globalSetup(): Promise<void> {
     const rolesBody = (await rolesRes.json()) as {
       items: Array<{ id: string; name: string }>;
     };
-    const memberRole = rolesBody.items.find((r) => r.name === 'project-member');
-    if (!memberRole) {
-      throw new Error('project-member role not found in assignable-roles');
-    }
-    for (const [label, userId] of [
-      ['Alice', aliceUserId],
-      ['Bob', bobUserId],
+    const roleId = (name: string): string => {
+      const role = rolesBody.items.find((r) => r.name === name);
+      if (!role) {
+        throw new Error(`${name} role not found in assignable-roles`);
+      }
+      return role.id;
+    };
+    // On the opt-in project Alice is the direct owner and Bob an admin: he can
+    // create and delete desktops but cannot change the opt-in.
+    for (const [label, projectId, userId, role] of [
+      ['Alice', ready.eligibleProjectId, aliceUserId, 'project-member'],
+      ['Bob', ready.eligibleProjectId, bobUserId, 'project-member'],
+      ['Alice', ready.optInProjectId, aliceUserId, 'project-owner'],
+      ['Bob', ready.optInProjectId, bobUserId, 'project-admin'],
     ] as const) {
-      const addRes = await adminCtx.post(`/api/v1/projects/${ready.eligibleProjectId}/members`, {
-        data: {
-          principalType: 'user',
-          principalId: userId,
-          roleDefinitionId: memberRole.id,
-        },
+      const addRes = await adminCtx.post(`/api/v1/projects/${projectId}/members`, {
+        data: { principalType: 'user', principalId: userId, roleDefinitionId: roleId(role) },
       });
       if (!addRes.ok()) {
         throw new Error(
-          `add ${label} to eligible project failed: ${addRes.status()} ${await addRes.text()}`
+          `add ${label} as ${role} failed: ${addRes.status()} ${await addRes.text()}`
         );
       }
     }
@@ -221,6 +225,7 @@ export default async function globalSetup(): Promise<void> {
     devToken: ready.devToken,
     eligibleProjectId: ready.eligibleProjectId,
     ineligibleProjectId: ready.ineligibleProjectId,
+    optInProjectId: ready.optInProjectId,
     desktopBrokerId: ready.desktopBrokerId,
     agentOnlyBrokerId: ready.agentOnlyBrokerId,
     aliceEmail: ready.aliceEmail,

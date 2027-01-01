@@ -44,7 +44,11 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import '../shared/breadcrumb.js';
 import '../shared/artifact-build-pack-catalog.js';
-import { artifactBuildPacksEnabled } from '../../utils/feature-flags.js';
+import {
+  DESKTOPS_FLAG,
+  artifactBuildPacksEnabled,
+  isFeatureEnabled,
+} from '../../utils/feature-flags.js';
 import { readSettingsSaveError, type SettingsConflict } from '../../shared/settings-save-errors.js';
 import { projectVisitorsVisible } from '../../shared/project-visitors.js';
 import { isBrokerKubernetesOnly } from '../../shared/runtime-kind.js';
@@ -131,6 +135,7 @@ import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
 import '../shared/project-git-remote-dialog.js';
+import '../shared/project-desktops-settings.js';
 import type {
   ProjectRemoteUpdatedDetail,
   ScionProjectGitRemoteDialog,
@@ -500,6 +505,9 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private configUsageUnmeasuredPolicy = '';
+
+  @state()
+  private canConfigureDesktops = false;
 
   @state()
   private tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
@@ -1778,6 +1786,8 @@ export class ScionPageProjectSettings extends LitElement {
       }
 
       this.project = (await response.json()) as Project;
+      // Kept apart from `project`: replies to later edits do not carry it.
+      this.canConfigureDesktops = this.project.canConfigureDesktops === true;
       this.projectNameInput = this.project.name ?? '';
       this.projectNameError = null;
       this.projectNameSuccess = null;
@@ -3885,7 +3895,7 @@ export class ScionPageProjectSettings extends LitElement {
       </div>
 
       ${this.renderConfigSection()} ${this.renderMembersSection()} ${this.renderResourcesSection()}
-      ${this.renderMessagingPolicySection()}
+      ${this.renderMessagingPolicySection()} ${this.renderDesktopsSection()}
       ${accessConstraintsEnabled()
         ? html`
             <scion-boundary-summary-notice
@@ -3930,6 +3940,21 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-icon slot="prefix" name="arrow-left"></sl-icon>
           Back to ${backLabel}
         </sl-button>
+      </div>
+    `;
+  }
+
+  private renderDesktopsSection(): TemplateResult | typeof nothing {
+    if (!isFeatureEnabled(DESKTOPS_FLAG)) return nothing;
+    return html`
+      <div class="section" data-desktops-section>
+        <h2>Desktops</h2>
+        <p>Linux desktop sessions for this project.</p>
+        <scion-project-desktops-settings
+          .projectId=${this.project!.id}
+          .actorId=${this.pageData?.user?.id ?? ''}
+          .canConfigure=${this.canConfigureDesktops}
+        ></scion-project-desktops-settings>
       </div>
     `;
   }

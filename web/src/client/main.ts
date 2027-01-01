@@ -891,6 +891,12 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/project-desktops.js'),
   },
   {
+    // Leftover desktops of an opted-out project (experiment hub.desktops; renders 404 when off).
+    pattern: /^\/projects\/[^/]+\/desktop-cleanup$/,
+    tag: 'scion-page-project-desktop-cleanup',
+    load: () => import('../components/pages/project-desktop-cleanup.js'),
+  },
+  {
     pattern: /^\/projects\/[^/]+\/metrics$/,
     tag: 'scion-page-project-metrics',
     load: () => import('../components/pages/metrics-dashboard.js'),

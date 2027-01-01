@@ -102,7 +102,15 @@ const BY_CODE: Record<string, CreateErrorCopy> = {
   },
   project_desktops_not_eligible: {
     heading: 'Project is not eligible for Desktops',
-    detail: 'Ask a project admin to enable Desktops for this project.',
+    detail: 'Enable Desktops in Project Settings.',
+  },
+  forbidden: {
+    heading: 'Not allowed',
+    detail: 'You do not have permission to create this desktop.',
+  },
+  experiment_disabled: {
+    heading: 'Desktops are unavailable',
+    detail: 'Desktops are not available on this Hub.',
   },
   participant_not_eligible: {
     heading: 'You cannot create desktops in this project',

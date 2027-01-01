@@ -515,4 +515,34 @@ describe('scion-page-project-desktops create request IDs', () => {
     expect(el.createName).toBe('');
     expect(el.createError).toBeNull();
   });
+
+  it.each([
+    [403, 'project_desktops_not_eligible', 'Project is not eligible for Desktops', true],
+    [403, 'forbidden', 'Not allowed', true],
+    [404, 'not_found', 'Desktops are unavailable', false],
+    [403, 'something_else', 'Unable to load Project Desktops', false],
+  ])(
+    'keys %i %s on the code, never echoes the message and offers no Create',
+    async (status, code, heading, offersCleanup) => {
+      setFeatureFlag(DESKTOPS_FLAG, true);
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code, message: 'raw broker-123' } }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+      const el = document.createElement('scion-page-project-desktops') as ScionPageProjectDesktops;
+      el.projectId = 'proj-1';
+      document.body.appendChild(el);
+      const find = (id: string) => el.shadowRoot?.querySelector(`[data-testid="${id}"]`);
+      await vi.waitFor(() => expect(find('desktops-error-banner')).toBeTruthy());
+
+      expect(find('desktops-error-banner')?.textContent).toContain(heading);
+      expect(find('desktops-error-banner')?.textContent).not.toContain('raw broker-123');
+      expect(find('new-linux-desktop-btn')?.hasAttribute('disabled')).toBe(true);
+      expect(find('desktops-error-cleanup-link') !== null).toBe(offersCleanup);
+    }
+  );
 });

@@ -23,6 +23,7 @@ export interface DesktopsE2EState {
   devToken: string;
   eligibleProjectId: string;
   ineligibleProjectId: string;
+  optInProjectId: string;
   desktopBrokerId: string;
   agentOnlyBrokerId: string;
   aliceEmail: string;

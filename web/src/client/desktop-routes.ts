@@ -89,3 +89,15 @@ export function buildDesktopStreamWebSocketUrl(
   const streamPath = `${normalizedBase}/api/v1/desktops/${encodeURIComponent(desktopId)}/stream?scion_obs_marker=1`;
   return `${wsProto}//${parsed.host}${streamPath}`;
 }
+
+/** Parses `/projects/:projectId/desktop-cleanup` into the decoded project ID. */
+export function parseDesktopCleanupRoute(pathOrPathname: string): string | null {
+  const pathname = pathOrPathname.split(/[?#]/, 1)[0];
+  const match = pathname.match(/^\/projects\/([^/]+)\/desktop-cleanup\/?$/);
+  return match ? safeDecodeURIComponent(match[1]) : null;
+}
+
+/** Builds the SPA path to a project's desktop cleanup page. */
+export function buildDesktopCleanupPath(projectId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}/desktop-cleanup`;
+}

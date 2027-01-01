@@ -57,6 +57,7 @@ type readyPayload struct {
 	DevToken            string `json:"devToken"`
 	EligibleProjectID   string `json:"eligibleProjectId"`
 	IneligibleProjectID string `json:"ineligibleProjectId"`
+	OptInProjectID      string `json:"optInProjectId"`
 	DesktopBrokerID     string `json:"desktopBrokerId"`
 	AgentOnlyBrokerID   string `json:"agentOnlyBrokerId"`
 	AliceEmail          string `json:"aliceEmail"`
@@ -183,6 +184,27 @@ func main() {
 		}
 	}
 
+	// A project that starts without the opt-in, for the settings and cleanup flow.
+	optInProj := &store.Project{ID: uuid.NewString(), Name: "Desktops E2E Opt In", Slug: "desktops-e2e-opt-in"}
+	if err := st.CreateProject(ctx, optInProj); err != nil {
+		fmt.Fprintf(os.Stderr, "create opt-in project: %v\n", err)
+		os.Exit(1)
+	}
+	if err := st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  optInProj.ID,
+		BrokerID:   desktopBroker.ID,
+		BrokerName: desktopBroker.Name,
+		Status:     store.BrokerStatusOnline,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "link opt-in provider: %v\n", err)
+		os.Exit(1)
+	}
+
+	// A held launch keeps a broker create in flight until it is released.
+	var holdMu sync.Mutex
+	var hold chan struct{}
+	held := 0
+
 	// Track per-desktop synthetic capture sources for deterministic frame/event inspection.
 	var sourcesMu sync.RWMutex
 	sources := make(map[string]*desktop.SyntheticCaptureSource)
@@ -194,6 +216,15 @@ func main() {
 		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
 		MaxDesktops:        16,
 		SourceFactory: func(_ context.Context, desktopID, _ string) (desktop.CaptureSource, error) {
+			holdMu.Lock()
+			release := hold
+			if release != nil {
+				held++
+			}
+			holdMu.Unlock()
+			if release != nil {
+				<-release
+			}
 			src := desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(320, 200, 1, 0x42))
 			sourcesMu.Lock()
 			sources[desktopID] = src
@@ -361,6 +392,30 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"enabled": req.Enabled})
 	})
 
+	// POST holds (or releases) launches; GET reports how many are being held.
+	ctrlMux.HandleFunc("/_test/hold-launch", func(w http.ResponseWriter, r *http.Request) {
+		holdMu.Lock()
+		defer holdMu.Unlock()
+		if r.Method == http.MethodPost {
+			var req struct {
+				Hold bool `json:"hold"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			switch {
+			case req.Hold && hold == nil:
+				hold, held = make(chan struct{}), 0
+			case !req.Hold && hold != nil:
+				close(hold)
+				hold = nil
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"held": held})
+	})
+
 	ctrlLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "listen control: %v\n", err)
@@ -384,6 +439,7 @@ func main() {
 		DevToken:            e2eDevToken,
 		EligibleProjectID:   eligibleProj.ID,
 		IneligibleProjectID: ineligibleProj.ID,
+		OptInProjectID:      optInProj.ID,
 		DesktopBrokerID:     desktopBroker.ID,
 		AgentOnlyBrokerID:   agentOnlyBroker.ID,
 		AliceEmail:          "alice@e2e.test",
