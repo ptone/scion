@@ -3337,6 +3337,9 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subPath == "desktop-settings" {
+		if !desktopSessionOnlyAllowed(w, r) {
+			return
+		}
 		desktopsettings.Handle(desktopSettingsDeps{s: s}, w, r, projectID)
 		return
 	}
