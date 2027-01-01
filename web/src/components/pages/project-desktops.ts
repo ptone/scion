@@ -33,6 +33,7 @@ import { current, projectTrail, type Named } from '../../client/crumbs.js';
 import {
   buildDesktopCleanupPath,
   buildDesktopViewerPath,
+  parseDesktopCleanupRoute,
   parseProjectDesktopsRoute,
 } from '../../client/desktop-routes.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
@@ -59,6 +60,7 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 import '../shared/breadcrumb.js';
 import './not-found.js';
 import './desktop-viewer.js';
+import './project-desktop-cleanup.js';
 import {
   formatActiveOperatorName,
   type DesktopApiErrorBody,
@@ -149,6 +151,7 @@ export class ScionPageProjectDesktops extends LitElement {
   projectId = '';
 
   @state() private desktopId: string | null = null;
+  @state() private cleanup = false;
   @state() private enabled = false;
   @state() private projectName = '';
   @state() private desktops: DesktopSummary[] = [];
@@ -473,6 +476,12 @@ export class ScionPageProjectDesktops extends LitElement {
 
   private resolveProjectId(): void {
     const path = this.pageData?.path || window.location.pathname;
+    const cleanupProjectId = parseDesktopCleanupRoute(path);
+    this.cleanup = cleanupProjectId !== null;
+    if (cleanupProjectId !== null) {
+      this.projectId ||= cleanupProjectId;
+      return;
+    }
     const parsed = parseProjectDesktopsRoute(path);
     if (!this.projectId && parsed.projectId) {
       this.projectId = parsed.projectId;
@@ -482,7 +491,7 @@ export class ScionPageProjectDesktops extends LitElement {
 
   private async bootWhenEnabled(): Promise<void> {
     this.resolveProjectId();
-    if (this.desktopId) {
+    if (this.desktopId || this.cleanup) {
       return;
     }
     if (!this.projectId) {
@@ -786,6 +795,13 @@ export class ScionPageProjectDesktops extends LitElement {
   override render(): TemplateResult {
     if (!this.enabled) {
       return html`<scion-page-404 data-gated-by=${DESKTOPS_FLAG}></scion-page-404>`;
+    }
+
+    if (this.cleanup) {
+      return html`<scion-page-project-desktop-cleanup
+        .projectId=${this.projectId}
+        .pageData=${this.pageData}
+      ></scion-page-project-desktop-cleanup>`;
     }
 
     if (this.desktopId) {

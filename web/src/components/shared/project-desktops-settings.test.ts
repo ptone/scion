@@ -171,9 +171,10 @@ describe('scion-project-desktops-settings', () => {
     ],
     [
       'leaving and re-entry',
-      async (el) => {
+      (el) => {
         el.remove();
         document.body.appendChild(el);
+        return Promise.resolve();
       },
     ],
   ])('drops a save reply that arrives after %s', async (_name, transition) => {

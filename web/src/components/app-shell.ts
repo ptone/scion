@@ -582,11 +582,8 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/projects\/[^/]+\/templates\/[^/]+$/)) {
       return 'Template';
     }
-    if (path.match(/^\/projects\/[^/]+\/desktop-cleanup$/)) {
-      return 'Desktop cleanup';
-    }
     if (path.startsWith('/projects/')) {
-      return 'Project';
+      return path.endsWith('/desktop-cleanup') ? 'Desktop cleanup' : 'Project';
     }
     if (path === '/agents/new') {
       return 'Create Agent';

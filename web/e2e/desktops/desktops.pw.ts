@@ -203,13 +203,11 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
   }) => {
     const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
     try {
-      // 1. Ineligible project surfaces explicit 403 error banner cleanly.
+      // 1. A caller who cannot configure an opted-out project gets the neutral refusal.
       await pageA.goto(`/projects/${state.ineligibleProjectId}/desktops`, {
         waitUntil: 'domcontentloaded',
       });
-      await expect(pageA.getByTestId('desktops-error-banner')).toContainText(
-        'Project is not eligible for Desktops'
-      );
+      await expect(pageA.getByTestId('desktops-error-banner')).toContainText('Not allowed');
 
       // 2. Eligible project lists desktops; creating on agent-only broker surfaces 422 cleanly.
       await pageA.goto(`/projects/${state.eligibleProjectId}/desktops`, {

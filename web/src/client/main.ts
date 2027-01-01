@@ -885,16 +885,10 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/project-decisions.js'),
   },
   {
-    // Project Desktops list & viewer (experiment hub.desktops; renders 404 when off).
-    pattern: /^\/projects\/[^/]+\/desktops(?:\/[^/]+)?$/,
+    // Project Desktops list, viewer & cleanup (experiment hub.desktops; renders 404 when off).
+    pattern: /^\/projects\/[^/]+\/desktop(?:s(?:\/[^/]+)?|-cleanup)$/,
     tag: 'scion-page-project-desktops',
     load: () => import('../components/pages/project-desktops.js'),
-  },
-  {
-    // Leftover desktops of an opted-out project (experiment hub.desktops; renders 404 when off).
-    pattern: /^\/projects\/[^/]+\/desktop-cleanup$/,
-    tag: 'scion-page-project-desktop-cleanup',
-    load: () => import('../components/pages/project-desktop-cleanup.js'),
   },
   {
     pattern: /^\/projects\/[^/]+\/metrics$/,
