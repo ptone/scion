@@ -1560,7 +1560,8 @@ func defaultFilterPortableLabels(labels map[string]string) map[string]string {
 		}
 		switch k {
 		case store.LabelWorkspaceMode, store.LabelProjectOrigin,
-			store.LabelCloneURL, store.LabelSourceURL, store.LabelDefaultBranch:
+			store.LabelCloneURL, store.LabelSourceURL, store.LabelDefaultBranch,
+			store.ProjectLabelDesktops:
 			continue
 		}
 		out[k] = v

@@ -143,6 +143,9 @@ type Deps interface {
 
 	// Authorization & identity.
 	AuthorizeProjectUpdate(w http.ResponseWriter, r *http.Request, project *store.Project) bool
+	// ProjectResponseBody returns the form of project the caller in ctx may
+	// receive: without project read, settings labels are removed from a copy.
+	ProjectResponseBody(ctx context.Context, project *store.Project) *store.Project
 	EnforceGitHubBindPermission(w http.ResponseWriter, r *http.Request) bool
 	HasGitHubBindPermission(r *http.Request) bool
 	CallerIdentity(ctx context.Context) (CallerIdentity, bool)

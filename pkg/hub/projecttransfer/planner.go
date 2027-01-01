@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"reflect"
 	"sort"
@@ -1036,11 +1037,10 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 				Mode: ItemModeFull,
 			})
 		}
-		if len(m.Project.Labels) > 0 && matcher.isSelected("project/labels", true) {
-			cp.Labels = make(map[string]string, len(m.Project.Labels))
-			for k, v := range m.Project.Labels {
-				cp.Labels[k] = v
-			}
+		// Bundles written before the Desktops opt-in became non-portable
+		// may still carry it; it is never planned, previewed or applied.
+		if labels := withoutDesktopsLabel(m.Project.Labels); len(labels) > 0 && matcher.isSelected("project/labels", true) {
+			cp.Labels = labels
 			hasAny = true
 			plan.Items = append(plan.Items, PlanItem{
 				ID:   "project/labels",
@@ -2005,11 +2005,18 @@ func collectManifestItemIDs(m *projectbundle.Manifest) map[string]bool {
 		if len(m.Project.SharedDirs) > 0 {
 			ids["project/shared-dirs"] = true
 		}
-		if len(m.Project.Labels) > 0 {
+		if len(withoutDesktopsLabel(m.Project.Labels)) > 0 {
 			ids["project/labels"] = true
 		}
 	}
 	return ids
+}
+
+// withoutDesktopsLabel copies labels without store.ProjectLabelDesktops.
+func withoutDesktopsLabel(labels map[string]string) map[string]string {
+	out := maps.Clone(labels)
+	delete(out, store.ProjectLabelDesktops)
+	return out
 }
 
 func describeShadowReason(

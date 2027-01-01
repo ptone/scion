@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -286,7 +287,11 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		resources[i] = projectResource(&items[i])
 	}
 	for i, cap := range s.authzService.ComputeCapabilitiesBatch(ctx, identity, resources, "project") {
-		projects = append(projects, ProjectWithCapabilities{Project: items[i], Cap: cap})
+		item := &items[i]
+		if cap == nil || !slices.Contains(cap.Actions, string(ActionRead)) {
+			item = projectWithoutDesktopsLabel(item)
+		}
+		projects = append(projects, ProjectWithCapabilities{Project: *item, Cap: cap})
 	}
 
 	scopeCap := s.authzService.ComputeScopeCapabilities(ctx, identity, "", "", "project")
@@ -447,7 +452,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 			// already exists.
 			s.createProjectGroup(ctx, existing)
 			s.createProjectMembersGroup(ctx, existing)
-			writeJSON(w, http.StatusOK, existing)
+			writeJSON(w, http.StatusOK, projectBodyForCaller(ctx, s.authzService, existing))
 			return
 		}
 		if !errors.Is(err, store.ErrNotFound) {
@@ -455,6 +460,14 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Not found — proceed to create with this ID
+	}
+
+	// A new project is never opted in to Desktops by its creator's labels
+	// (ptone/scion#13436); refused before any quota or write.
+	if _, present := req.Labels[store.ProjectLabelDesktops]; present {
+		vErr := desktopsLabelRefusal()
+		ValidationError(w, vErr.message, vErr.details)
+		return
 	}
 
 	projectID := req.ID
@@ -2495,6 +2508,14 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 	var priorProviderPath string
 	// Create new project if not found
 	if project == nil {
+		// As on create: a new project never takes the Desktops opt-in from
+		// the request. An existing project ignores supplied labels above.
+		if _, present := req.Labels[store.ProjectLabelDesktops]; present {
+			vErr := desktopsLabelRefusal()
+			ValidationError(w, vErr.message, vErr.details)
+			return
+		}
+
 		// Use client-provided ID if available; fall back to random UUID.
 		projectID := req.ID
 		if projectID == "" {
@@ -2875,7 +2896,7 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 		broker = &shown
 	}
 	writeJSON(w, http.StatusOK, RegisterProjectResponse{
-		Project:     project,
+		Project:     projectBodyForCaller(ctx, s.authzService, project),
 		Broker:      broker,
 		Created:     created,
 		Matches:     matches,
@@ -4290,6 +4311,14 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		}
 	}
 
+	// Read outside the transaction (the SQLite pool has one connection).
+	canReadDesktopsLabel := false
+	if _, present := updates.Labels[store.ProjectLabelDesktops]; present {
+		if id := GetIdentityFromContext(ctx); id != nil {
+			canReadDesktopsLabel = s.authzService.CheckAccess(ctx, id, projectResource(project), ActionRead).Allowed
+		}
+	}
+
 	var (
 		updatedProject  *store.Project
 		oldSlug         string
@@ -4323,6 +4352,10 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 			latest.Slug = updates.Slug
 		}
 		if updates.Labels != nil {
+			if vErr := takeDesktopsLabelFromPatch(updates.Labels, latest.Labels, canReadDesktopsLabel); vErr != nil {
+				labelValErr = vErr
+				return errProjectPatchAborted
+			}
 			merged, vErr := mergeProjectPatchLabels(latest.Labels, updates.Labels, latest.GitRemote)
 			if vErr != nil {
 				labelValErr = vErr
@@ -4379,7 +4412,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 
 	s.events.PublishProjectUpdated(ctx, project)
 
-	writeJSON(w, http.StatusOK, project)
+	writeJSON(w, http.StatusOK, projectBodyForCaller(ctx, s.authzService, project))
 }
 
 // isRenamableProjectAgentsGroup reports whether group, found at the

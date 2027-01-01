@@ -327,7 +327,7 @@ func (h *Handlers) HandleGitRemote(w http.ResponseWriter, r *http.Request, proje
 	}
 
 	resp.Applied = true
-	resp.Project = updatedProject
+	resp.Project = h.deps.ProjectResponseBody(ctx, updatedProject)
 
 	h.deps.PublishProjectUpdated(ctx, updatedProject)
 	h.emitAuditEvent(ctx, r, updatedProject.ID, prev.GitRemote, next.GitRemote, changeKind, resp.GitHubApp.WillUnbind, resp.GitHubApp.NewInstallationID, int64(resp.Agents.Reconciled))

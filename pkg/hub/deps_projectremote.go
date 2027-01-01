@@ -38,6 +38,10 @@ func (d projectRemoteDeps) Store() store.Store { return d.s.store }
 
 func (d projectRemoteDeps) Now() time.Time { return timeNow() }
 
+func (d projectRemoteDeps) ProjectResponseBody(ctx context.Context, project *store.Project) *store.Project {
+	return projectBodyForCaller(ctx, d.s.authzService, project)
+}
+
 func (d projectRemoteDeps) AuthorizeProjectUpdate(w http.ResponseWriter, r *http.Request, project *store.Project) bool {
 	return d.s.authorize(w, r, projectResource(project), ActionUpdate)
 }

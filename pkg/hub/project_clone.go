@@ -1419,6 +1419,9 @@ func filterPortableProjectLabels(labels map[string]string, stripGitSource bool) 
 		if k == store.LabelProjectOrigin {
 			continue // set by server on create/clone/import
 		}
+		if k == store.ProjectLabelDesktops {
+			continue // per-project opt-in, never inherited or exported
+		}
 		if stripGitSource && isGitSourceLabel(k) {
 			continue // describe the source repo; re-derived on target
 		}

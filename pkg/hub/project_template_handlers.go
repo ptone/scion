@@ -108,5 +108,5 @@ func (s *Server) handleSetTemplate(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 
-	writeJSON(w, http.StatusOK, project)
+	writeJSON(w, http.StatusOK, projectBodyForCaller(r.Context(), s.authzService, project))
 }

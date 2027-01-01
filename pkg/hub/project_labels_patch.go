@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -258,4 +259,64 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string,
 		return nil, nil
 	}
 	return merged, nil
+}
+
+// desktopsLabelRefusal is the single answer to any attempt to set the
+// Desktops opt-in label through a generic project writer. It never depends on
+// the stored value.
+func desktopsLabelRefusal() *projectLabelValidationError {
+	return &projectLabelValidationError{
+		message: "label " + store.ProjectLabelDesktops + " is managed by the project's Desktops settings and cannot be set here",
+		details: map[string]interface{}{"field": "labels." + store.ProjectLabelDesktops},
+	}
+}
+
+// takeDesktopsLabelFromPatch applies the generic PATCH rule for the Desktops
+// opt-in label (ptone/scion#13436). A caller holding project read may echo the
+// stored value unchanged, and the key is then removed from patch. Every other
+// explicit key, including null and a stale value, is refused. A caller without
+// read is refused before any comparison, so success never discloses the value.
+func takeDesktopsLabelFromPatch(patch map[string]*string, stored map[string]string, canRead bool) *projectLabelValidationError {
+	v, present := patch[store.ProjectLabelDesktops]
+	if !present {
+		return nil
+	}
+	if canRead && v != nil {
+		if current, ok := stored[store.ProjectLabelDesktops]; ok && current == *v {
+			delete(patch, store.ProjectLabelDesktops)
+			return nil
+		}
+	}
+	return desktopsLabelRefusal()
+}
+
+// projectWithoutDesktopsLabel returns p, or a copy of it without the Desktops
+// opt-in label when it carries one. p is never modified, so committed data
+// held elsewhere (events, caches) stays accurate.
+func projectWithoutDesktopsLabel(p *store.Project) *store.Project {
+	if p == nil {
+		return nil
+	}
+	if _, ok := p.Labels[store.ProjectLabelDesktops]; !ok {
+		return p
+	}
+	out := *p
+	out.Labels = maps.Clone(p.Labels)
+	delete(out.Labels, store.ProjectLabelDesktops)
+	return &out
+}
+
+// projectBodyForCaller is the response form of p for the identity in ctx: a
+// caller without project read never receives the Desktops opt-in label.
+func projectBodyForCaller(ctx context.Context, authzService *AuthzService, p *store.Project) *store.Project {
+	if p == nil {
+		return nil
+	}
+	if _, ok := p.Labels[store.ProjectLabelDesktops]; !ok {
+		return p
+	}
+	if id := GetIdentityFromContext(ctx); id != nil && authzService.CheckAccess(ctx, id, projectResource(p), ActionRead).Allowed {
+		return p
+	}
+	return projectWithoutDesktopsLabel(p)
 }
