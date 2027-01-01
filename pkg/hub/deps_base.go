@@ -337,7 +337,7 @@ func (d desktopDeps) ProjectUpdateAllowed(ctx context.Context, project *store.Pr
 }
 
 func (d desktopDeps) CanConfigureDesktops(ctx context.Context, project *store.Project) bool {
-	return canConfigureDesktops(ctx, desktopSettingsDeps{s: d.s}, project)
+	return canConfigureDesktops(ctx, desktopSettingsDeps(d), project)
 }
 
 func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
