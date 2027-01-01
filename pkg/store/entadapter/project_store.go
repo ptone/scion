@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -390,6 +391,11 @@ func (s *ProjectStore) NextAvailableSlug(ctx context.Context, baseSlug string) (
 // UpdateProject updates an existing project. It never writes owner_id:
 // SetProjectOwnerID is the only writer of that column (ptone/scion#2597).
 // p.OwnerID is ignored on input and refreshed from the stored row on success.
+//
+// The Desktops opt-in label (store.ProjectLabelDesktops) is likewise never
+// written here: the locked row's value is kept, even when p.Labels is nil, and
+// p.Labels is replaced with what was stored. SetProjectDesktopsOptIn is its
+// only writer (ptone/scion#13436).
 func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) error {
 	if p == nil {
 		return fmt.Errorf("UpdateProject: nil project: %w", store.ErrInvalidInput)
@@ -399,10 +405,13 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 		return err
 	}
 
+	var labels map[string]string
 	run := func(client *ent.Client) (*ent.Project, error) {
-		if _, err := lockProjectRow(ctx, client, uid); err != nil {
+		row, err := lockProjectRow(ctx, client, uid)
+		if err != nil {
 			return nil, err
 		}
+		labels = preserveDesktopsLabel(p.Labels, row.Labels)
 		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
 			return nil, err
 		}
@@ -427,8 +436,8 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 		} else {
 			update.ClearDefaultRuntimeBrokerID()
 		}
-		if p.Labels != nil {
-			update.SetLabels(p.Labels)
+		if labels != nil {
+			update.SetLabels(labels)
 		} else {
 			update.ClearLabels()
 		}
@@ -490,6 +499,7 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 		return err
 	}
 	p.Updated = updated.Updated
+	p.Labels = labels
 	// owner_id and github_extra_repos are not written here, so report the
 	// stored values rather than leaving the caller holding stale snapshots.
 	p.OwnerID = updated.OwnerID
@@ -500,6 +510,75 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 		p.GitHubExtraRepos = extraRepos
 	}
 	return nil
+}
+
+// preserveDesktopsLabel returns next with the Desktops opt-in label forced to
+// its stored state. next is not modified.
+func preserveDesktopsLabel(next, stored map[string]string) map[string]string {
+	want, inStored := stored[store.ProjectLabelDesktops]
+	got, inNext := next[store.ProjectLabelDesktops]
+	if inStored == inNext && want == got {
+		return next
+	}
+	out := maps.Clone(next)
+	if !inStored {
+		delete(out, store.ProjectLabelDesktops)
+		return out
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[store.ProjectLabelDesktops] = want
+	return out
+}
+
+// SetProjectDesktopsOptIn sets or removes the Desktops opt-in label on the
+// locked project row. See store.ProjectStore.
+func (s *ProjectStore) SetProjectDesktopsOptIn(ctx context.Context, projectID string, expected, enabled bool) error {
+	uid, err := parseUUID(projectID)
+	if err != nil {
+		return err
+	}
+	run := func(client *ent.Client) error {
+		row, err := lockProjectRow(ctx, client, uid)
+		if err != nil {
+			return err
+		}
+		if store.ProjectDesktopsOptedIn(row.Labels) != expected {
+			return store.ErrVersionConflict
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
+			return err
+		}
+		labels := maps.Clone(row.Labels)
+		if enabled {
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[store.ProjectLabelDesktops] = "true"
+		} else {
+			delete(labels, store.ProjectLabelDesktops)
+		}
+		update := client.Project.UpdateOneID(uid)
+		if len(labels) > 0 {
+			update.SetLabels(labels)
+		} else {
+			update.ClearLabels()
+		}
+		return mapError(update.Exec(ctx))
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := run(tx.Client()); err != nil {
+		return err
+	}
+	return mapError(tx.Commit())
 }
 
 // SetProjectOwnerID updates only the owner_id column of a project.

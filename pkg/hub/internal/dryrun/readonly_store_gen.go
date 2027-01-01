@@ -4818,6 +4818,10 @@ func (r *ReadOnlyStore) LockUserRow(_ context.Context, _ string, _ bool) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) LockUserRowForShare(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) MarkAgentContainerMissing(_ context.Context, _ string, _ string, _ time.Time, _ string, _ string) (*store.Agent, error) {
 	return nil, ErrReadOnly
 }
@@ -5655,6 +5659,10 @@ func (r *ReadOnlyStore) SetNotificationDispatchOutcome(_ context.Context, _ stri
 }
 
 func (r *ReadOnlyStore) SetProjectAppResourceProvenance(_ context.Context, _ string, _ []store.AppResourceProvenance) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SetProjectDesktopsOptIn(_ context.Context, _ string, _ bool, _ bool) error {
 	return ErrReadOnly
 }
 

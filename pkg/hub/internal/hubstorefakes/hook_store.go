@@ -193,6 +193,8 @@ type HookStore struct {
 	OnLockGroupRow                                     func(ctx context.Context, id string) error
 	OnLockProjectForMembership                         func(ctx context.Context, projectID string) error
 	OnLockUserRow                                      func(ctx context.Context, id string, exclusive bool) error
+	OnLockUserRowForShare                              func(ctx context.Context, userID string) error
+	OnSetProjectDesktopsOptIn                          func(ctx context.Context, projectID string, expected, enabled bool) error
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
@@ -1121,6 +1123,20 @@ func (h *HookStore) LockUserRow(ctx context.Context, id string, exclusive bool) 
 		return h.OnLockUserRow(ctx, id, exclusive)
 	}
 	return h.Store.LockUserRow(ctx, id, exclusive)
+}
+
+func (h *HookStore) LockUserRowForShare(ctx context.Context, userID string) error {
+	if h.OnLockUserRowForShare != nil && h.Fault.Active() {
+		return h.OnLockUserRowForShare(ctx, userID)
+	}
+	return h.Store.LockUserRowForShare(ctx, userID)
+}
+
+func (h *HookStore) SetProjectDesktopsOptIn(ctx context.Context, projectID string, expected, enabled bool) error {
+	if h.OnSetProjectDesktopsOptIn != nil && h.Fault.Active() {
+		return h.OnSetProjectDesktopsOptIn(ctx, projectID, expected, enabled)
+	}
+	return h.Store.SetProjectDesktopsOptIn(ctx, projectID, expected, enabled)
 }
 
 func (h *HookStore) Migrate(ctx context.Context) error {

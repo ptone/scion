@@ -2223,6 +2223,15 @@ type ProjectStore interface {
 	// Returns ErrNotFound if the project doesn't exist.
 	UpdateProject(ctx context.Context, project *Project) error
 
+	// SetProjectDesktopsOptIn is the only writer of ProjectLabelDesktops on an
+	// existing project (ptone/scion#13436). Under the project row lock it
+	// compares the stored setting with expected and, when they match, sets the
+	// label to "true" (enabled) or removes it, leaving every other label as
+	// stored. Returns ErrVersionConflict when expected does not match,
+	// ErrNotFound when the project does not exist, and the workspace-migration
+	// errors UpdateProject returns. UpdateProject preserves the stored value.
+	SetProjectDesktopsOptIn(ctx context.Context, projectID string, expected, enabled bool) error
+
 	// SetProjectOwnerID updates only the project's OwnerID column, leaving
 	// every other field untouched. It is the only store method that changes
 	// OwnerID after creation; UpdateProject does not write it. Used by
@@ -3283,6 +3292,18 @@ type UserStore interface {
 	// Must be called inside a transaction (WithTx). Returns ErrNotFound if
 	// the user does not exist.
 	LockUserRow(ctx context.Context, id string, exclusive bool) error
+
+	// LockUserRowForShare locks the user row against writes until the
+	// surrounding transaction ends (ptone/scion#13436). On PostgreSQL it runs
+	// SELECT ... FOR SHARE, which blocks UPDATE, DELETE and FOR UPDATE of the
+	// row (so a suspension waits) while coexisting with FOR SHARE and with the
+	// FOR KEY SHARE a foreign-key check takes. On SQLite it is a
+	// transaction-bound read (the single-writer pool already serializes).
+	// A caller holding this lock must never write the user row.
+	//
+	// It must be called on the store passed to WithTx and fails outside a
+	// transaction. Returns ErrNotFound if the user does not exist.
+	LockUserRowForShare(ctx context.Context, userID string) error
 
 	// ListUsers returns users matching the filter criteria. Federated
 	// accounts (UserKindFederated) are never listed.

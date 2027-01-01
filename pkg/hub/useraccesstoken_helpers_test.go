@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -53,8 +54,11 @@ func (m *mockUserStore) UpdateUser(context.Context, *store.User) error { return 
 func (m *mockUserStore) ListUsers(context.Context, store.UserFilter, store.ListOptions) (*store.ListResult[store.User], error) {
 	return nil, nil
 }
-func (m *mockUserStore) DeleteUser(context.Context, string) error                     { return nil }
-func (m *mockUserStore) LockUserRow(context.Context, string, bool) error              { return nil }
+func (m *mockUserStore) DeleteUser(context.Context, string) error        { return nil }
+func (m *mockUserStore) LockUserRow(context.Context, string, bool) error { return nil }
+func (m *mockUserStore) LockUserRowForShare(context.Context, string) error {
+	return errors.New("mockUserStore: LockUserRowForShare not supported")
+}
 func (m *mockUserStore) MarkUserDeleting(context.Context, string) error               { return nil }
 func (m *mockUserStore) MarkUserMerged(context.Context, string) error                 { return nil }
 func (m *mockUserStore) UpdateUserLastSeen(context.Context, string, time.Time) error  { return nil }

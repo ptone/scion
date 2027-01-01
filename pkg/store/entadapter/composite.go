@@ -343,6 +343,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore := NewCompositeStore(tx.Client())
 	txStore.inTx = true
 	txStore.ProjectStore.inTx = true
+	txStore.UserStore.inTx = true
 	txStore.ProjectGitSSHKeyStore.inTx = true
 	txStore.ProjectWorkspaceMigrationStore.inTx = true
 	txStore.AgentStore.inTx = true

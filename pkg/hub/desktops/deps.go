@@ -30,7 +30,7 @@ import (
 
 // ProjectExperimentOptInLabel is the project label that marks a project as
 // eligible for Project Desktops when hub.desktops is enabled Hub-wide.
-const ProjectExperimentOptInLabel = "scion.dev/desktops"
+const ProjectExperimentOptInLabel = store.ProjectLabelDesktops
 
 // Caller represents the authenticated human or agent principal invoking a
 // Desktop API or stream route.

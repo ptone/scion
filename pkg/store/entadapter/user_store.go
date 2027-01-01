@@ -63,6 +63,7 @@ func userNameSortOrder(dir string) user.OrderOption {
 // UserStore implements store.UserStore using Ent ORM.
 type UserStore struct {
 	client *ent.Client
+	inTx   bool // client is bound to a CompositeStore.WithTx transaction
 }
 
 // NewUserStore creates a new Ent-backed UserStore.
@@ -851,6 +852,32 @@ func (s *UserStore) LockUserRow(ctx context.Context, id string, exclusive bool) 
 	exists, err := q.Exist(ctx)
 	if err != nil {
 		return fmt.Errorf("lock user row: %w", mapError(err))
+	}
+	if !exists {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// LockUserRowForShare locks the user row against writes until the
+// surrounding transaction ends (SELECT ... FOR SHARE on PostgreSQL; a
+// transaction-bound read on SQLite). It refuses to run outside a transaction,
+// where the lock would be released before the caller could rely on it.
+func (s *UserStore) LockUserRowForShare(ctx context.Context, userID string) error {
+	if !s.inTx {
+		return fmt.Errorf("lock user row for share: %w: not in a transaction", store.ErrInvalidInput)
+	}
+	uid, err := parseGetID(userID)
+	if err != nil {
+		return err
+	}
+	q := s.client.User.Query().Where(user.IDEQ(uid))
+	if s.client.Driver().Dialect() == dialect.Postgres {
+		q = q.ForShare()
+	}
+	exists, err := q.Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("lock user row for share: %w", mapError(err))
 	}
 	if !exists {
 		return store.ErrNotFound
