@@ -227,6 +227,11 @@ func (f *revokeFixture) requireControlRevoked(t *testing.T, principal string) {
 
 func requireStreamDial403(t *testing.T, srvURL, desktopID, principal string) {
 	t.Helper()
+	requireStreamDialRefused(t, srvURL, desktopID, principal, http.StatusForbidden)
+}
+
+func requireStreamDialRefused(t *testing.T, srvURL, desktopID, principal string, status int) {
+	t.Helper()
 	wsURL := "ws" + strings.TrimPrefix(srvURL, "http") + "/api/v1/desktops/" + desktopID + "/stream"
 	hdr := http.Header{}
 	hdr.Set("X-Test-Principal-ID", principal)
@@ -237,7 +242,7 @@ func requireStreamDial403(t *testing.T, srvURL, desktopID, principal string) {
 	}
 	require.Error(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	assert.Equal(t, status, resp.StatusCode)
 }
 
 // Project-member removal revokes the last owner's open stream and active
@@ -252,7 +257,8 @@ func TestRevoke_ProjectMemberRemoval_LastOwnerActiveOperator(t *testing.T) {
 
 	requireStreamClosed(t, f.ws)
 	f.requireControlRevoked(t, "owner-1")
-	requireStreamDial403(t, f.env.srv.URL, f.d.ID, "owner-1")
+	// Without project read the desktop is hidden, not forbidden.
+	requireStreamDialRefused(t, f.env.srv.URL, f.d.ID, "owner-1", http.StatusNotFound)
 }
 
 // A removed member with no participant row on a desktop is untouched, and

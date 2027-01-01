@@ -172,6 +172,13 @@ type Deps interface {
 	// currently holds read access to project. It is the non-HTTP form of
 	// AuthorizeProjectAccess used to re-verify open streams.
 	ProjectAccessAllowed(ctx context.Context, project *store.Project) bool
+	// ProjectUpdateAllowed reports whether the identity carried by ctx holds
+	// update access to project, without writing a response.
+	ProjectUpdateAllowed(ctx context.Context, project *store.Project) bool
+	// CanConfigureDesktops reports whether the identity carried by ctx may
+	// change project's Desktops setting. Only such a caller is told that a
+	// refusal is about the project not being opted in.
+	CanConfigureDesktops(ctx context.Context, project *store.Project) bool
 	// IsEffectiveProjectMember reports whether userID holds an active
 	// Desktops-qualifying project membership role in projectID (direct project
 	// binding or timed 1-hop user -> group -> project path, excluding untimed

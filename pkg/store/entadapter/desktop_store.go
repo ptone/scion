@@ -191,6 +191,29 @@ func (s *DesktopStore) ListDesktopsByProject(ctx context.Context, projectID stri
 	return out, nil
 }
 
+// ListUnreleasedDesktopsByProject returns the project's desktops whose
+// capacity_released is false, deleted or not, oldest first.
+func (s *DesktopStore) ListUnreleasedDesktopsByProject(ctx context.Context, projectID string) ([]*store.Desktop, error) {
+	if projectID == "" {
+		return nil, fmt.Errorf("%w: project_id is required", store.ErrInvalidInput)
+	}
+	rows, err := s.client.Desktop.Query().
+		Where(
+			desktop.ProjectIDEQ(projectID),
+			desktop.CapacityReleased(false),
+		).
+		Order(ent.Asc(desktop.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.Desktop, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entDesktopToStore(r))
+	}
+	return out, nil
+}
+
 // ListDesktopsByBroker returns the desktops pinned to brokerID whose
 // capacity_released is false, deleted or not, oldest first.
 func (s *DesktopStore) ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*store.Desktop, error) {

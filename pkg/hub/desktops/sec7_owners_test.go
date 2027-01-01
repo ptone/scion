@@ -362,7 +362,7 @@ func TestRace_UpgradeVsRevoke_NoLiveViewerSurvives(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return alloc.Mux.LiveViewerCount() == 0
 	}, 2*time.Second, 20*time.Millisecond, "no revoked viewer may remain connected after upgrade vs revoke race")
-	requireStreamDial403(t, f.env.srv.URL, f.d.ID, "bob")
+	requireStreamDialRefused(t, f.env.srv.URL, f.d.ID, "bob", http.StatusNotFound)
 }
 
 func TestRevoke_RemovalDuringControlTransfer(t *testing.T) {

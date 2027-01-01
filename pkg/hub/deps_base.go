@@ -328,6 +328,18 @@ func (d desktopDeps) ProjectAccessAllowed(ctx context.Context, project *store.Pr
 	return d.s.authzService.CheckAccess(ctx, id, projectResource(project), ActionRead).Allowed
 }
 
+func (d desktopDeps) ProjectUpdateAllowed(ctx context.Context, project *store.Project) bool {
+	id := GetIdentityFromContext(ctx)
+	if id == nil || project == nil {
+		return false
+	}
+	return d.s.authzService.CheckAccess(ctx, id, projectResource(project), ActionUpdate).Allowed
+}
+
+func (d desktopDeps) CanConfigureDesktops(ctx context.Context, project *store.Project) bool {
+	return canConfigureDesktops(ctx, desktopSettingsDeps{s: d.s}, project)
+}
+
 func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
 	return d.IsEffectiveProjectMemberInStore(ctx, d.s.store, userID, projectID)
 }

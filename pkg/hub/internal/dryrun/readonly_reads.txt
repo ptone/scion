@@ -434,6 +434,7 @@ ListTriggerEvents
 ListTriggerFires
 ListTriggers
 ListUnadmittedScheduledEvents
+ListUnreleasedDesktopsByProject
 ListUsageBudgetStatesForScope
 ListUsageEventsForExport
 ListUsageGroupSeedEpisodesOverlapping

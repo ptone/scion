@@ -323,6 +323,11 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 			// Nothing was charged or dispatched: a definitive refusal.
 			h.failCreate(ctx, d, adm.status, adm.failCode)
 		}
+		if adm.optedOut {
+			project, _ := h.deps.Store().GetProject(ctx, d.ProjectID)
+			h.writeNotOptedIn(w, ctx, project)
+			return d, true
+		}
 		writeErr(w, adm.status, adm.failCode, adm.failMsg)
 		return d, true
 	}
@@ -408,6 +413,39 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 	return committed, false
 }
 
+// errDesktopsOptedOut refuses dispatch authorization for a project that is no
+// longer opted in.
+var errDesktopsOptedOut = errors.New("project is not opted in to desktops")
+
+// authorizeDispatch commits the write-ahead "attempted" fact, which is the
+// Hub's authorization to dispatch, ordered against the project's Desktops
+// setting (ptone/scion#13436). The transaction locks the project row, as the
+// settings mutation does, then updates the desktop row. So either the disable
+// commits first and nothing is authorized, or the authorization commits first
+// and the dispatch is treated as potentially sent. The locks end with the
+// transaction: none is held across broker I/O. Lock order is project row then
+// desktop row; no desktop row lock holder takes a project lock.
+func (h *Handlers) authorizeDispatch(ctx context.Context, d *store.Desktop, guard store.DesktopWriteGuard, t store.DesktopTransition) (attempted *store.Desktop, err error) {
+	err = h.deps.Store().WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockProjectForMembership(ctx, d.ProjectID); err != nil {
+			return err
+		}
+		project, err := tx.GetProject(ctx, d.ProjectID)
+		if err != nil {
+			return err
+		}
+		if !store.ProjectDesktopsOptedIn(project.Labels) {
+			return errDesktopsOptedOut
+		}
+		attempted, err = tx.TransitionDesktop(ctx, d.ID, guard, t)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return attempted, nil
+}
+
 // admission is the outcome of admitAndMarkAttempted.
 type admission struct {
 	d          *store.Desktop // the attempted row when admitted
@@ -416,6 +454,7 @@ type admission struct {
 	failMsg    string
 	status     int
 	definitive bool // failCode is a final refusal of the recorded intent
+	optedOut   bool // refused because the project is no longer opted in
 }
 
 // admitAndMarkAttempted is the single choke point between the Hub's recorded
@@ -479,11 +518,20 @@ func (h *Handlers) admitAndMarkAttempted(ctx context.Context, adapter BrokerAdap
 		ExpectedRevision: d.Revision, PermittedStatuses: []string{store.DesktopStatusProvisioning},
 		AllowQuarantined: true,
 	}
-	attempted, err := h.deps.Store().TransitionDesktop(ctx, d.ID, guard, store.DesktopTransition{
+	attempted, err := h.authorizeDispatch(ctx, d, guard, store.DesktopTransition{
 		DispatchState: store.DesktopDispatchAttempted, Quarantine: &yes, QuarantineReason: "broker dispatch outcome unresolved",
 	})
 	if err == nil {
 		return admission{d: attempted}
+	}
+	if errors.Is(err, errDesktopsOptedOut) {
+		// No new dispatch. A never-dispatched create is cancelled through the
+		// ordinary refusal, which hands its charge back. An earlier attempt may
+		// have reached the broker, so its row and charge are kept for cleanup.
+		return admission{
+			optedOut: true, failCode: "forbidden", status: http.StatusForbidden,
+			definitive: d.DispatchState == store.DesktopDispatchNone,
+		}
 	}
 
 	// Re-read the authoritative row (another Hub process may have won).

@@ -195,6 +195,7 @@ type HookStore struct {
 	OnLockUserRow                                      func(ctx context.Context, id string, exclusive bool) error
 	OnLockUserRowForShare                              func(ctx context.Context, userID string) error
 	OnSetProjectDesktopsOptIn                          func(ctx context.Context, projectID string, expected, enabled bool) error
+	OnListUnreleasedDesktopsByProject                  func(ctx context.Context, projectID string) ([]*store.Desktop, error)
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
@@ -1137,6 +1138,13 @@ func (h *HookStore) SetProjectDesktopsOptIn(ctx context.Context, projectID strin
 		return h.OnSetProjectDesktopsOptIn(ctx, projectID, expected, enabled)
 	}
 	return h.Store.SetProjectDesktopsOptIn(ctx, projectID, expected, enabled)
+}
+
+func (h *HookStore) ListUnreleasedDesktopsByProject(ctx context.Context, projectID string) ([]*store.Desktop, error) {
+	if h.OnListUnreleasedDesktopsByProject != nil && h.Fault.Active() {
+		return h.OnListUnreleasedDesktopsByProject(ctx, projectID)
+	}
+	return h.Store.ListUnreleasedDesktopsByProject(ctx, projectID)
 }
 
 func (h *HookStore) Migrate(ctx context.Context) error {

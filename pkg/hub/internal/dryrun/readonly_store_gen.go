@@ -4669,6 +4669,13 @@ func (r *ReadOnlyStore) ListUnadmittedScheduledEvents(p0 context.Context, p1 str
 	return r.inner.ListUnadmittedScheduledEvents(p0, p1, p2, p3)
 }
 
+func (r *ReadOnlyStore) ListUnreleasedDesktopsByProject(p0 context.Context, p1 string) ([]*store.Desktop, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListUnreleasedDesktopsByProject(p0, p1)
+}
+
 func (r *ReadOnlyStore) ListUsageBudgetStatesForScope(p0 context.Context, p1 string, p2 string, p3 string, p4 time.Time) ([]*store.UsageBudgetState, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly

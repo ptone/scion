@@ -297,21 +297,46 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any, allowEmp
 	return err
 }
 
-// enforceExperimentAndProjectEligibility enforces:
-//  1. Hub-wide `hub.desktops` experiment MUST be enabled (404 when off).
-//  2. Project eligibility (`project.Labels["scion.dev/desktops"] == "true"`)
-//     is enforced separately from the Hub-wide experiment flag (403 when a
-//     project is not eligible, even when `hub.desktops` is on Hub-wide).
-func (h *Handlers) enforceExperimentAndProjectEligibility(w http.ResponseWriter, project *store.Project) bool {
+// The refusals of a desktop route are ordered so that none of them tells a
+// caller more than their authority allows (ptone/scion#13436):
+//  1. no identity: 401;
+//  2. hub.desktops off: 404 experiment_disabled;
+//  3. no project read: the same 404 as a missing resource;
+//  4. missing method permission: 403;
+//  5. project not opted in: project_desktops_not_eligible for a caller who
+//     may change the setting, otherwise a plain 403 forbidden.
+// Lifecycle and readiness answers come only after all of these.
+
+// requireExperiment writes 404 unless hub.desktops is enabled Hub-wide.
+func (h *Handlers) requireExperiment(w http.ResponseWriter) bool {
 	if !h.deps.GlobalDesktopsExperimentEnabled() {
 		writeErr(w, http.StatusNotFound, "experiment_disabled", "hub.desktops experiment is not enabled")
 		return false
 	}
-	if project == nil || project.Labels == nil || !strings.EqualFold(project.Labels[ProjectExperimentOptInLabel], "true") {
-		writeErr(w, http.StatusForbidden, "project_desktops_not_eligible", "project is not eligible for desktops")
-		return false
-	}
 	return true
+}
+
+// requireOptIn writes the opt-in refusal for a caller who already passed the
+// visibility and method permission checks.
+func (h *Handlers) requireOptIn(w http.ResponseWriter, ctx context.Context, project *store.Project) bool {
+	if store.ProjectDesktopsOptedIn(project.Labels) {
+		return true
+	}
+	h.writeNotOptedIn(w, ctx, project)
+	return false
+}
+
+func (h *Handlers) writeNotOptedIn(w http.ResponseWriter, ctx context.Context, project *store.Project) {
+	if project != nil && h.deps.CanConfigureDesktops(ctx, project) {
+		writeErr(w, http.StatusForbidden, "project_desktops_not_eligible", "project is not eligible for desktops")
+		return
+	}
+	writeErr(w, http.StatusForbidden, "forbidden", "Insufficient permissions")
+}
+
+// admit applies steps 4 and 5 to a caller who can read project.
+func (h *Handlers) admit(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
+	return h.deps.AuthorizeProjectAccess(w, r, project, mutate) && h.requireOptIn(w, r.Context(), project)
 }
 
 // syncHostPause propagates host-initiated pauses (such as when the active
@@ -389,27 +414,23 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	project, err := h.deps.Store().GetProject(r.Context(), projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "not_found", "project not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to load project")
+	if !h.requireExperiment(w) {
 		return
 	}
-	if !h.enforceExperimentAndProjectEligibility(w, project) {
+	project, ok := h.loadVisibleProject(w, r, projectID)
+	if !ok {
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+		if !h.admit(w, r, project, false) {
 			return
 		}
 		h.listProjectDesktops(w, r, project.ID, caller)
 	case http.MethodPost:
-		if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+		// Create needs read (above) and update, then participant eligibility.
+		if !h.admit(w, r, project, true) {
 			return
 		}
 		h.createProjectDesktop(w, r, project, caller)
@@ -417,6 +438,21 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 		w.Header().Set("Allow", "GET, POST")
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	}
+}
+
+// loadVisibleProject loads projectID for a route named by project. A project
+// the caller cannot read answers exactly like a missing one.
+func (h *Handlers) loadVisibleProject(w http.ResponseWriter, r *http.Request, projectID string) (*store.Project, bool) {
+	project, err := h.deps.Store().GetProject(r.Context(), projectID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to load project")
+		return nil, false
+	}
+	if err != nil || !h.deps.ProjectAccessAllowed(r.Context(), project) {
+		writeErr(w, http.StatusNotFound, "not_found", "project not found")
+		return nil, false
+	}
+	return project, true
 }
 
 // HandleDesktopByID handles:
@@ -447,10 +483,18 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(trimmed, "/")
 	desktopID := parts[0]
 
+	// DELETE stays available when the experiment or opt-in is off so live
+	// allocations are never stranded.
+	deleting := len(parts) == 1 && r.Method == http.MethodDelete
+	if !deleting && !h.requireExperiment(w) {
+		return
+	}
+	notFound := func() { writeErr(w, http.StatusNotFound, "not_found", "desktop not found") }
+
 	d, err := h.deps.Store().GetDesktop(r.Context(), desktopID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
+			notFound()
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to load desktop")
@@ -459,13 +503,24 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 
 	project, err := h.deps.Store().GetProject(r.Context(), d.ProjectID)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "not_found", "desktop project not found")
+		notFound()
 		return
 	}
+	visible := h.deps.ProjectAccessAllowed(r.Context(), project)
 
-	// Allow Owner/Admin DELETE even if hub.desktops or project eligibility was
-	// turned off so live allocations are never stranded.
-	if len(parts) == 1 && r.Method == http.MethodDelete {
+	if deleting {
+		// Exactly update AND (desktop owner or Hub admin). Read is not
+		// required, so an update-only owner can still clean up by ID.
+		if !visible {
+			if !h.deps.ProjectUpdateAllowed(r.Context(), project) {
+				notFound()
+				return
+			}
+			if ok, err := h.isDesktopOwnerOrAdmin(r.Context(), d, caller); err != nil || !ok {
+				notFound()
+				return
+			}
+		}
 		if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
 			return
 		}
@@ -476,18 +531,19 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.enforceExperimentAndProjectEligibility(w, project) {
+	if !visible {
+		notFound()
 		return
 	}
 
 	// Route subpaths.
 	if len(parts) == 1 {
 		if r.Method == http.MethodGet {
-			if d.DeletedAt != nil {
-				writeErr(w, http.StatusNotFound, "not_found", "desktop deleted")
+			if !h.admit(w, r, project, false) {
 				return
 			}
-			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+			if d.DeletedAt != nil {
+				writeErr(w, http.StatusNotFound, "not_found", "desktop deleted")
 				return
 			}
 			resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
@@ -503,29 +559,17 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Deleted desktops refuse all stream, participant, and control operations.
-	if d.DeletedAt != nil {
-		writeErr(w, http.StatusGone, "desktop_deleted", "desktop has been deleted")
-		return
-	}
-
 	switch parts[1] {
 	case "participants":
 		if len(parts) == 2 && r.Method == http.MethodPost {
-			if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
-				return
-			}
-			if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
+			if !h.admitParticipantWrite(w, r, project, d, caller) {
 				return
 			}
 			h.addParticipant(w, r, d, caller)
 			return
 		}
 		if len(parts) == 3 && r.Method == http.MethodDelete {
-			if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
-				return
-			}
-			if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
+			if !h.admitParticipantWrite(w, r, project, d, caller) {
 				return
 			}
 			h.removeParticipant(w, r, d, parts[2])
@@ -535,7 +579,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	case "control":
 		if len(parts) >= 3 && parts[2] == "requests" {
-			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+			if !h.admitLive(w, r, project, d) {
 				return
 			}
 			h.routeControlRequests(w, r, d, caller, parts[3:])
@@ -549,7 +593,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 					return
 				}
-				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+				if !h.admitLive(w, r, project, d) {
 					return
 				}
 				h.handleControlRecipients(w, r, project, d, caller)
@@ -560,7 +604,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 					return
 				}
-				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+				if !h.admitLive(w, r, project, d) {
 					return
 				}
 				switch parts[2] {
@@ -583,7 +627,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "unknown control action")
 	case "stream":
 		if len(parts) == 2 && r.Method == http.MethodGet {
-			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+			if !h.admitLive(w, r, project, d) {
 				return
 			}
 			h.handleStream(w, r, d, caller)
@@ -2145,7 +2189,7 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 		return false
 	}
 	curProject, err := h.deps.Store().GetProject(ctx, d.ProjectID)
-	if err != nil || curProject.Labels == nil || !strings.EqualFold(curProject.Labels[ProjectExperimentOptInLabel], "true") {
+	if err != nil || !store.ProjectDesktopsOptedIn(curProject.Labels) {
 		return false
 	}
 	cur, err := h.deps.Store().GetDesktop(ctx, d.ID)
@@ -2250,20 +2294,53 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 	}, h.deps.CheckOrigin, recheck)
 }
 
-func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {
+// isDesktopOwnerOrAdmin is the desktop half of the DELETE rule; project update
+// is checked separately.
+func (h *Handlers) isDesktopOwnerOrAdmin(ctx context.Context, d *store.Desktop, caller Caller) (bool, error) {
 	if caller.IsAdmin {
-		return true
+		return true, nil
 	}
-	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
+	part, eligible, err := h.loadEligibleParticipant(ctx, d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil {
+		return false, err
+	}
+	return eligible && part.Role == store.DesktopRoleOwner, nil
+}
+
+func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {
+	ok, err := h.isDesktopOwnerOrAdmin(r.Context(), d, caller)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify desktop owner eligibility")
 		return false
 	}
-	if eligible && part.Role == store.DesktopRoleOwner {
-		return true
+	if !ok {
+		writeErr(w, http.StatusForbidden, "owner_required", "desktop owner role is required for this action")
 	}
-	writeErr(w, http.StatusForbidden, "owner_required", "desktop owner role is required for this action")
-	return false
+	return ok
+}
+
+// requireNotDeleted refuses stream, participant and control operations on a
+// deleted desktop.
+func requireNotDeleted(w http.ResponseWriter, d *store.Desktop) bool {
+	if d.DeletedAt != nil {
+		writeErr(w, http.StatusGone, "desktop_deleted", "desktop has been deleted")
+		return false
+	}
+	return true
+}
+
+// admitLive admits a read-permission operation on a live desktop.
+func (h *Handlers) admitLive(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop) bool {
+	return h.admit(w, r, project, false) && requireNotDeleted(w, d)
+}
+
+// admitParticipantWrite requires project update and the desktop owner role or
+// hub admin before any opt-in or lifecycle answer.
+func (h *Handlers) admitParticipantWrite(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {
+	return h.deps.AuthorizeProjectAccess(w, r, project, true) &&
+		h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) &&
+		h.requireOptIn(w, r.Context(), project) &&
+		requireNotDeleted(w, d)
 }
 
 func (h *Handlers) toParticipantResponse(ctx context.Context, p *store.DesktopParticipant, includeGrantSource bool) *DesktopParticipantResponse {

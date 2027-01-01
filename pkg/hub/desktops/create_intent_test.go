@@ -524,7 +524,8 @@ func TestCreateIntent_RevokedCallerReplayDeniedAndRevealsNothing(t *testing.T) {
 		{Name: "Changed", RequestID: "req-revoked"},
 	} {
 		resp = env.create(t, "owner-1", req)
-		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		// Without project read the project is hidden, not forbidden.
+		require.Equal(t, http.StatusNotFound, resp.StatusCode)
 		body := decodeBody(t, resp)
 		raw := body["_raw"].(string)
 		assert.NotContains(t, raw, stringID(t, first), "denial must not reveal the prior desktop")
@@ -535,7 +536,7 @@ func TestCreateIntent_RevokedCallerReplayDeniedAndRevealsNothing(t *testing.T) {
 	// An ineligible first attempt creates nothing either.
 	env.deps.denyProjectAccess("outsider")
 	resp = env.create(t, "outsider", CreateDesktopRequest{Name: "Nope", RequestID: "req-new"})
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 	_ = resp.Body.Close()
 	assert.Equal(t, want, env.effects(t), "unauthorized first attempt adds no effects")
 }

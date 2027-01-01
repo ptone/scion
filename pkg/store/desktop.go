@@ -290,6 +290,10 @@ type DesktopStore interface {
 	CreateDesktop(ctx context.Context, d *Desktop) error
 	GetDesktop(ctx context.Context, id string) (*Desktop, error)
 	ListDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)
+	// ListUnreleasedDesktopsByProject returns the project's desktops that may
+	// still need cleanup (capacity_released = false), whether or not
+	// deleted_at is set, ordered by created_at ascending (ptone/scion#13436).
+	ListUnreleasedDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)
 	// ListDesktopsByBroker returns the desktops pinned to brokerID that
 	// still hold broker capacity (capacity_released = false), in any
 	// status and whether or not deleted_at is set, ordered by created_at

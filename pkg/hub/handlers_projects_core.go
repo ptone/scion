@@ -3340,6 +3340,13 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		desktopsettings.Handle(desktopSettingsDeps{s: s}, w, r, projectID)
 		return
 	}
+	if subPath == "desktop-cleanup" {
+		if !desktopSessionOnlyAllowed(w, r) {
+			return
+		}
+		desktopsArea(s).HandleProjectDesktopCleanup(w, r, projectID)
+		return
+	}
 	if subPath == "desktops" {
 		if !desktopSessionOnlyAllowed(w, r) {
 			return

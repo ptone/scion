@@ -55,6 +55,7 @@ type testDeps struct {
 	ledger              *brokerbudget.Ledger
 	adapter             BrokerAdapter
 	authzProjectAccess  func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	canConfigure        func(ctx context.Context, project *store.Project) bool
 	isEffectiveMember   func(ctx context.Context, userID, projectID string) (bool, error)
 	hasContinuousMember func(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
 	deniedPrincipals    sync.Map // principal id -> struct{}: simulated project access loss
@@ -142,6 +143,19 @@ func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 	c, ok := ctx.Value(callerCtxKey{}).(Caller)
 	return c, ok
 }
+func (d *testDeps) ProjectUpdateAllowed(ctx context.Context, project *store.Project) bool {
+	return d.ProjectAccessAllowed(ctx, project)
+}
+
+// CanConfigureDesktops: every readable caller configures, unless the test sets
+// canConfigure.
+func (d *testDeps) CanConfigureDesktops(ctx context.Context, project *store.Project) bool {
+	if d.canConfigure != nil {
+		return d.canConfigure(ctx, project)
+	}
+	return d.ProjectAccessAllowed(ctx, project)
+}
+
 func (d *testDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
 	if d.authzProjectAccess != nil {
 		return d.authzProjectAccess(w, r, project, mutate)
@@ -286,6 +300,10 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 		parts := strings.SplitN(rest, "/", 2)
 		if len(parts) == 2 && parts[1] == "desktops" {
 			h.HandleProjectDesktops(w, r, parts[0])
+			return
+		}
+		if len(parts) == 2 && parts[1] == "desktop-cleanup" {
+			h.HandleProjectDesktopCleanup(w, r, parts[0])
 			return
 		}
 		http.NotFound(w, r)

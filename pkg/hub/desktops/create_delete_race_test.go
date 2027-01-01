@@ -1000,6 +1000,13 @@ func (f *failTransitionStore) TransitionDesktop(ctx context.Context, id string, 
 	return f.Store.TransitionDesktop(ctx, id, g, tr)
 }
 
+// WithTx keeps the fault on writes made through the transaction store.
+func (f *failTransitionStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&failTransitionStore{Store: tx, fail: f.fail})
+	})
+}
+
 // A store failure on the Attempted commit is not a cancellation: the charge
 // stays, the answer is a retryable 500, and the same request resumes with the
 // held charge (no second one).
