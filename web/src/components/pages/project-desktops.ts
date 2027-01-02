@@ -22,6 +22,12 @@
  * supports New Linux Desktop creation (typed, actionable create errors and a
  * same-action retry that survives closing the dialog), Watch navigation, and
  * Delete (announced only on a validated terminal reply).
+ *
+ * As on the cleanup page, replies are tied to a context counter that only
+ * moves forward. It moves on a flag change, a change of project or actor, on
+ * leaving the page, and when a list reply shows that the opt-in or the caller's
+ * access changed. A reply from an earlier context changes nothing, even if the
+ * values have since changed back.
  */
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
@@ -110,6 +116,14 @@ const LIST_ERROR_COPY = new Map<string, [heading: string, detail: string]>([
   ],
 ]);
 
+/** List refusals that mean the opt-in or the caller's access has changed. */
+const ACCESS_LOST_CODES = new Set([
+  'project_desktops_not_eligible',
+  'forbidden',
+  'not_found',
+  'experiment_disabled',
+]);
+
 interface ParsedError {
   status: number;
   code: string;
@@ -173,13 +187,13 @@ export class ScionPageProjectDesktops extends LitElement {
   // normalized `name`/`brokerId` with the original ID. Only "Start a new
   // desktop" discards it.
   @state() private createRequest: CreateRequest | null = null;
-  // The signed-in actor and project the unresolved create belongs to. Create
-  // state lives in page memory only and is discarded when either changes, so
-  // a previous actor's request or result is never reused or shown.
-  private createScope: { actorId: string; projectId: string } | null = null;
-  // Bumped whenever create state is discarded; an in-flight answer for an
-  // older epoch is dropped.
-  private createEpoch = 0;
+
+  private context = 0;
+  private listSequence = 0;
+  // The actor and project the current context belongs to. Names, outcomes and
+  // create state live in page memory only and are discarded when either
+  // changes, so a previous actor's request or result is never reused or shown.
+  private scope = '';
 
   @state() private deletingId: string | null = null;
   /** Unresolved Delete outcome per desktop that still offers an explicit retry. */
@@ -193,6 +207,7 @@ export class ScionPageProjectDesktops extends LitElement {
     const next = isFeatureEnabled(DESKTOPS_FLAG);
     if (next === this.enabled) return;
     this.enabled = next;
+    this.resetContext();
     if (next) {
       void this.bootWhenEnabled();
     }
@@ -425,29 +440,40 @@ export class ScionPageProjectDesktops extends LitElement {
 
   override willUpdate(changed: PropertyValues): void {
     if (changed.has('pageData')) void this.refreshAdminStatus();
-    if (changed.has('pageData') || changed.has('projectId')) this.enforceCreateScope();
+    if (changed.has('pageData') || changed.has('projectId')) this.syncScope();
   }
 
-  private currentActorId(): string {
-    return this.pageData?.user?.id ?? '';
+  private currentScope(): string {
+    return JSON.stringify([this.pageData?.user?.id ?? '', this.projectId]);
   }
 
-  /** Discards create state that belongs to a different actor or project. */
-  private enforceCreateScope(): void {
-    const scope = this.createScope;
-    if (!scope) return;
-    if (scope.actorId === this.currentActorId() && scope.projectId === this.projectId) return;
+  /** Starts a new context when the actor or project is no longer the same. */
+  private syncScope(): void {
+    const scope = this.currentScope();
+    if (scope === this.scope) return;
+    this.scope = scope;
+    this.resetContext();
+    if (this.enabled) void this.bootWhenEnabled();
+  }
+
+  /** Forgets names, outcomes and busy state, and disowns every pending reply. */
+  private resetContext(): void {
+    this.context += 1;
+    this.desktops = [];
+    this.listError = null;
+    this.loading = false;
+    this.deletingId = null;
+    this.deleteNotices = {};
     this.resetCreateState();
     this.createDialogOpen = false;
+    this.creating = false;
   }
 
   private resetCreateState(): void {
-    this.createEpoch += 1;
     this.createName = '';
     this.createBrokerId = '';
     this.createError = null;
     this.createRequest = null;
-    this.createScope = null;
   }
 
   private async refreshAdminStatus(): Promise<void> {
@@ -463,6 +489,7 @@ export class ScionPageProjectDesktops extends LitElement {
     super.connectedCallback();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
     this.resolveProjectId();
+    this.scope = this.currentScope();
     this.enabled = isFeatureEnabled(DESKTOPS_FLAG);
     if (this.enabled) {
       void this.bootWhenEnabled();
@@ -472,6 +499,7 @@ export class ScionPageProjectDesktops extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
+    this.resetContext();
   }
 
   private resolveProjectId(): void {
@@ -511,30 +539,37 @@ export class ScionPageProjectDesktops extends LitElement {
 
   private async loadDesktops(): Promise<void> {
     if (!this.projectId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+    const context = this.context;
+    const sequence = ++this.listSequence;
+    const stale = (): boolean => context !== this.context || sequence !== this.listSequence;
     this.loading = true;
     this.listError = null;
+    let desktops: DesktopSummary[] = [];
+    let error: ParsedError | null = null;
     try {
       const res = await apiFetch(
         `/api/v1/projects/${encodeURIComponent(this.projectId)}/desktops`,
         { authErrors: 'caller' }
       );
-      if (!res.ok) {
-        this.desktops = [];
-        this.listError = await parseDesktopApiError(res, `Failed to load desktops (${res.status})`);
-        return;
+      if (res.ok) {
+        const data = (await res.json()) as DesktopListResponse;
+        if (Array.isArray(data.desktops)) desktops = data.desktops;
+      } else {
+        error = await parseDesktopApiError(res, `Failed to load desktops (${res.status})`);
       }
-      const data = (await res.json()) as DesktopListResponse;
-      this.desktops = Array.isArray(data.desktops) ? data.desktops : [];
     } catch (err) {
-      this.desktops = [];
-      this.listError = {
+      error = {
         status: 0,
         code: 'network_error',
         message: err instanceof Error ? err.message : 'Failed to load desktops',
       };
-    } finally {
-      this.loading = false;
     }
+    if (stale()) return;
+    // The opt-in or the caller's access changed under this page.
+    if (error && ACCESS_LOST_CODES.has(error.code)) this.resetContext();
+    this.loading = false;
+    this.desktops = desktops;
+    this.listError = error;
   }
 
   /**
@@ -543,7 +578,7 @@ export class ScionPageProjectDesktops extends LitElement {
    * as an explicit retry; nothing is submitted automatically.
    */
   private openCreateDialog(): void {
-    this.enforceCreateScope();
+    this.syncScope();
     if (!this.createError) this.resetCreateState();
     this.createDialogOpen = true;
   }
@@ -563,7 +598,7 @@ export class ScionPageProjectDesktops extends LitElement {
   private async handleCreateSubmit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.creating) return;
-    this.enforceCreateScope();
+    this.syncScope();
     // A create that may have committed is retried exactly as first sent;
     // whatever the fields hold is ignored and restored to the original.
     const locked = this.createRequest?.uncertain ? this.createRequest : null;
@@ -582,9 +617,8 @@ export class ScionPageProjectDesktops extends LitElement {
       };
       return;
     }
-    const epoch = this.createEpoch;
+    const context = this.context;
     const projectId = this.projectId;
-    this.createScope = { actorId: this.currentActorId(), projectId };
     this.creating = true;
     this.createError = null;
     try {
@@ -601,9 +635,9 @@ export class ScionPageProjectDesktops extends LitElement {
       }
       const request = this.createRequest;
       payload.request_id = request.id;
-      // An answer that arrives after the actor or project changed belongs to
-      // discarded state and is never applied or shown.
-      const stale = (): boolean => epoch !== this.createEpoch;
+      // An answer from an earlier context belongs to discarded state and is
+      // never applied or shown.
+      const stale = (): boolean => context !== this.context;
       let res: Response;
       try {
         res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/desktops`, {
@@ -679,7 +713,8 @@ export class ScionPageProjectDesktops extends LitElement {
       this.desktops = [created, ...this.desktops.filter((d) => d.id !== created.id)];
       showToast(`Created Linux desktop "${created.name}"`, 'success');
     } finally {
-      this.creating = false;
+      // A newer context may have its own create in flight.
+      if (context === this.context) this.creating = false;
     }
   }
 
@@ -690,6 +725,7 @@ export class ScionPageProjectDesktops extends LitElement {
 
   private async handleDeleteDesktop(desktop: DesktopSummary): Promise<void> {
     if (this.deletingId) return;
+    const context = this.context;
     this.deletingId = desktop.id;
     let outcome: DeleteOutcome;
     try {
@@ -700,9 +736,9 @@ export class ScionPageProjectDesktops extends LitElement {
       outcome = await classifyDeleteResponse(res, desktop.id);
     } catch {
       outcome = lostReplyOutcome();
-    } finally {
-      this.deletingId = null;
     }
+    if (context !== this.context) return;
+    this.deletingId = null;
     this.applyDeleteOutcome(desktop, outcome.kind);
   }
 

@@ -17,6 +17,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { DESKTOPS_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
 import { clearAdminStatus } from '../../client/admin-status.js';
+import { showToast } from '../../utils/toast.js';
+import { deferredFetch, settle } from '../desktop/deferred-fetch.test-helper.js';
 import type { ScionPageProjectDesktops } from './project-desktops.js';
 
 vi.mock('../../utils/toast.js', () => ({
@@ -545,4 +547,258 @@ describe('scion-page-project-desktops create request IDs', () => {
       expect(find('desktops-error-cleanup-link') !== null).toBe(offersCleanup);
     }
   );
+});
+
+describe('scion-page-project-desktops late replies', () => {
+  type Internals = ScionPageProjectDesktops & {
+    openCreateDialog(): void;
+    handleCreateSubmit(e: Event): Promise<void>;
+    createName: string;
+    createDialogOpen: boolean;
+    creating: boolean;
+    createError: unknown;
+    deletingId: string | null;
+    loading: boolean;
+  };
+
+  const LIST = '/api/v1/projects/proj-1/desktops';
+
+  const desk = (id: string, name: string, projectId = 'proj-1') => ({
+    id,
+    project_id: projectId,
+    name,
+    status: 'running',
+    control_state: 'paused',
+    session_generation: 1,
+    control_generation: 1,
+    control_paused: true,
+    frame_ready: true,
+    gray_screen_detected: false,
+    viewer_count: 0,
+    participants: [{ principal_id: 'owner-1', principal_kind: 'human', role: 'owner' }],
+  });
+
+  const page = (userId: string) => ({
+    path: '/projects/proj-1/desktops',
+    title: 'Desktops',
+    user: { id: userId, email: 'u@example.com', name: 'U' },
+  });
+
+  const notEligible = { error: { code: 'project_desktops_not_eligible', message: 'x' } };
+
+  beforeAll(async () => {
+    await import('./project-desktops.js');
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(showToast).mockClear();
+    clearAdminStatus();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    clearAdminStatus();
+    setFeatureFlag(DESKTOPS_FLAG, false);
+  });
+
+  async function mount() {
+    const { requests } = deferredFetch();
+    const sent = (method: string, path: string) =>
+      requests.filter((r) => r.method === method && r.url.endsWith(path));
+    const el = document.createElement('scion-page-project-desktops') as Internals;
+    el.projectId = 'proj-1';
+    el.pageData = page('owner-1');
+    document.body.appendChild(el);
+    await settle();
+    const text = () => el.shadowRoot?.textContent ?? '';
+    const rows = () => el.shadowRoot?.querySelectorAll('[data-testid="desktop-row"]').length;
+    return { el, sent, text, rows };
+  }
+  type Mounted = Awaited<ReturnType<typeof mount>>;
+
+  /** Starts one operation and returns the reply the test releases later. */
+  const operations = {
+    list: ({ el, sent }: Mounted) => {
+      const pending = sent('GET', LIST).at(-1)!;
+      expect(el.loading).toBe(true);
+      return Promise.resolve(() => pending.reply(200, { desktops: [desk('old', 'Old Box')] }));
+    },
+    delete: async ({ el, sent }: Mounted) => {
+      sent('GET', LIST)[0].reply(200, { desktops: [desk('old', 'Old Box')] });
+      await settle();
+      el.shadowRoot!.querySelector<HTMLElement>('[data-testid="desktop-row-delete"]')!.click();
+      await settle();
+      const pending = sent('DELETE', '/desktops/old')[0];
+      return () =>
+        pending.reply(200, {
+          desktop_id: 'old',
+          terminal_state: 'deleted',
+          capacity_released: true,
+        });
+    },
+    create: async ({ el, sent }: Mounted) => {
+      sent('GET', LIST)[0].reply(200, { desktops: [] });
+      await settle();
+      el.openCreateDialog();
+      el.createName = 'Old Box';
+      void el.handleCreateSubmit(new Event('submit'));
+      await settle();
+      const pending = sent('POST', LIST)[0];
+      return () => pending.reply(201, desk('old', 'Old Box'));
+    },
+  };
+
+  const changes: Array<[string, (m: Mounted) => Promise<void> | void]> = [
+    ['the flag goes off', () => setFeatureFlag(DESKTOPS_FLAG, false)],
+    [
+      'the flag goes off and on',
+      () => {
+        setFeatureFlag(DESKTOPS_FLAG, false);
+        setFeatureFlag(DESKTOPS_FLAG, true);
+      },
+    ],
+    ['the actor changes', ({ el }) => void (el.pageData = page('other'))],
+    [
+      'the actor changes and changes back',
+      async ({ el }) => {
+        el.pageData = page('other');
+        await el.updateComplete;
+        el.pageData = page('owner-1');
+      },
+    ],
+    ['the project changes', ({ el }) => void (el.projectId = 'proj-2')],
+    ['the page is left', ({ el }) => el.remove()],
+  ];
+
+  for (const [name, start] of Object.entries(operations)) {
+    it.each(changes)(`drops a late ${name} reply after %s`, async (_label, change) => {
+      const m = await mount();
+      const release = await start(m);
+      await change(m);
+      await settle();
+      vi.mocked(showToast).mockClear();
+
+      release();
+      await settle();
+
+      expect(showToast).not.toHaveBeenCalled();
+      expect(m.text()).not.toContain('Old Box');
+      expect(m.rows() ?? 0).toBe(0);
+      expect(m.el.deletingId).toBeNull();
+      expect(m.el.creating).toBe(false);
+      expect(m.el.createDialogOpen).toBe(false);
+      expect(m.el.createError).toBeNull();
+    });
+  }
+
+  const offAndOn = async ({ el }: Mounted): Promise<void> => {
+    setFeatureFlag(DESKTOPS_FLAG, false);
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    await el.updateComplete;
+  };
+
+  it('a late list reply leaves the newer list loading', async () => {
+    const m = await mount();
+    const release = await operations.list(m);
+    await offAndOn(m);
+    release();
+    await settle();
+    expect(m.el.loading).toBe(true);
+    expect(m.text()).not.toContain('Old Box');
+
+    m.sent('GET', LIST)[1].reply(200, { desktops: [desk('new', 'New Box')] });
+    await settle();
+    expect(m.text()).toContain('New Box');
+  });
+
+  it('a superseded refresh reply does not replace the newer one', async () => {
+    const m = await mount();
+    const release = await operations.list(m);
+    void (m.el as unknown as { loadDesktops(): Promise<void> }).loadDesktops();
+    await settle();
+    m.sent('GET', LIST)[1].reply(200, { desktops: [] });
+    await settle();
+    release();
+    await settle();
+    expect(m.rows() ?? 0).toBe(0);
+  });
+
+  it('a late Delete reply leaves a newer Delete busy', async () => {
+    const m = await mount();
+    const release = await operations.delete(m);
+    await offAndOn(m);
+    m.sent('GET', LIST)[1].reply(200, { desktops: [desk('new', 'New Box')] });
+    await settle();
+    m.el.shadowRoot!.querySelector<HTMLElement>('[data-testid="desktop-row-delete"]')!.click();
+    await settle();
+    vi.mocked(showToast).mockClear();
+
+    release();
+    await settle();
+
+    expect(m.el.deletingId).toBe('new');
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('a late Create reply leaves a newer Create busy', async () => {
+    const m = await mount();
+    const release = await operations.create(m);
+    await offAndOn(m);
+    m.sent('GET', LIST)[1].reply(200, { desktops: [] });
+    await settle();
+    m.el.openCreateDialog();
+    m.el.createName = 'New Box';
+    void m.el.handleCreateSubmit(new Event('submit'));
+    await settle();
+
+    release();
+    await settle();
+
+    expect(m.el.creating).toBe(true);
+    expect(m.el.createDialogOpen).toBe(true);
+    expect(m.el.createName).toBe('New Box');
+    expect(m.rows() ?? 0).toBe(0);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  const refresh = async (m: Mounted, status: number, body: unknown): Promise<void> => {
+    void (m.el as unknown as { loadDesktops(): Promise<void> }).loadDesktops();
+    await settle();
+    m.sent('GET', LIST).at(-1)!.reply(status, body);
+    await settle();
+  };
+
+  for (const name of ['delete', 'create'] as const) {
+    it.each([
+      ['the project is opted out', false],
+      ['the project is opted out and in again', true],
+    ])(`drops a late ${name} reply after a refresh shows %s`, async (_label, again) => {
+      const m = await mount();
+      const release = await operations[name](m);
+      await refresh(m, 403, notEligible);
+      if (again) await refresh(m, 200, { desktops: [] });
+      vi.mocked(showToast).mockClear();
+
+      release();
+      await settle();
+
+      expect(showToast).not.toHaveBeenCalled();
+      expect(m.rows() ?? 0).toBe(0);
+      expect(m.text()).not.toContain('Old Box');
+      expect(m.el.creating).toBe(false);
+      expect(m.el.deletingId).toBeNull();
+    });
+  }
+
+  it('keeps a pending Create when a refresh is throttled', async () => {
+    const m = await mount();
+    const release = await operations.create(m);
+    await refresh(m, 429, { error: { code: 'rate_limited', message: 'x' } });
+    release();
+    await settle();
+    expect(showToast).toHaveBeenCalledWith('Created Linux desktop "Old Box"', 'success');
+    expect(m.el.createDialogOpen).toBe(false);
+  });
 });
