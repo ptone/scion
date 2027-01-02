@@ -22,12 +22,15 @@
 // owner with project read and update may use it.
 //
 // Consistency: each request runs in one transaction that locks the actor's
-// user row FOR SHARE and then the project row, and reads the actor, project
-// and authority after both locks. That serializes actor status writes and
-// project membership changes with the decision. Indirect inputs (groups,
-// access constraints, custom roles) are evaluated at decision time under READ
-// COMMITTED: there is no commit-time revocation, no single policy snapshot and
-// no assumption about lock waiter order.
+// user row FOR SHARE and then the project row. Actor eligibility is checked
+// after the first lock, before the project is looked up, and again after the
+// second, before the project is read. The locks serialize actor status writes
+// and project membership changes with the decision. Linked external identities
+// are not covered by either lock: a change committed after the second check is
+// not seen. Indirect inputs (groups, access constraints, custom roles) are
+// evaluated at decision time under READ COMMITTED: there is no commit-time
+// revocation, no single policy snapshot and no assumption about lock waiter
+// order.
 //
 // The transaction never writes a users row, never upgrades a lock and takes no
 // other project, agent, group or guard lock.
@@ -37,6 +40,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -71,6 +75,10 @@ type Deps interface {
 	// FreshContext hides request-scoped authorization caches, keeping the
 	// identity and cancellation of ctx.
 	FreshContext(ctx context.Context) context.Context
+	// ActorEligible reports whether the account userID, with the caller in
+	// ctx, is a direct human account that may act on the setting at all,
+	// using only st. An error means the decision could not be made.
+	ActorEligible(ctx context.Context, st store.Store, userID string) (bool, error)
 	// Authority evaluates the caller in ctx against project using only st. An
 	// error means the decision could not be made, not that it was denied.
 	Authority(ctx context.Context, st store.Store, userID string, project *store.Project) (Authority, error)
@@ -139,10 +147,19 @@ func Handle(deps Deps, w http.ResponseWriter, r *http.Request, projectID string)
 			}
 			return err
 		}
+		// Refused before the project is looked up, so the answer is the same
+		// whether or not it exists.
+		if err := requireEligible(ctx, deps, tx, userID); err != nil {
+			return err
+		}
 		if err := tx.LockProjectForMembership(ctx, projectID); err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				return errNotVisible
 			}
+			return err
+		}
+		// Again: the account may have changed while the lock was awaited.
+		if err := requireEligible(ctx, deps, tx, userID); err != nil {
 			return err
 		}
 		var err error
@@ -202,4 +219,16 @@ func Handle(deps Deps, w http.ResponseWriter, r *http.Request, projectID string)
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(result)
 	}
+}
+
+func requireEligible(ctx context.Context, deps Deps, tx store.Store, userID string) error {
+	eligible, err := deps.ActorEligible(ctx, tx, userID)
+	if err != nil {
+		// %v: a lookup fault must not map to a not-found or conflict answer.
+		return fmt.Errorf("actor eligibility: %v", err)
+	}
+	if !eligible {
+		return errForbidden
+	}
+	return nil
 }

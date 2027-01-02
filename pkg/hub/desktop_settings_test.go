@@ -503,3 +503,395 @@ func TestDesktopSettings_DecoratedWiringStaysInTheTransaction(t *testing.T) {
 		})
 	}
 }
+
+// desktopSettingsWeb serves the Hub behind a proxy-authenticated web server, so
+// requests carry the cookie session a browser would.
+type desktopSettingsWeb struct {
+	handler http.Handler
+}
+
+func (f *desktopSettingsFixture) web(t *testing.T, assertedEmail string) desktopSettingsWeb {
+	t.Helper()
+	auth := &mockProxyAuthenticator{}
+	if assertedEmail != "" {
+		auth.user = &ProxyUserInfo{Email: assertedEmail}
+	}
+	ws := newTestWebServer(t, WebServerConfig{AuthMode: "proxy", ProxyAuthenticator: auth, SessionSecret: "desktop-settings-session-secret"})
+	ws.SetStore(f.st)
+	ws.SetUserTokenService(f.srv.userTokenService)
+	ws.MountHubAPI(f.srv.Handler(), func(context.Context) error { return nil })
+	return desktopSettingsWeb{handler: ws.Handler()}
+}
+
+func (w desktopSettingsWeb) do(t *testing.T, method, path, body string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	req := httptest.NewRequest(method, path, bytes.NewReader([]byte(body))).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://"+req.Host)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// signIn loads a page with the proxy assertion and returns the session cookies.
+func (w desktopSettingsWeb) signIn(t *testing.T) []*http.Cookie {
+	t.Helper()
+	rec := w.do(t, http.MethodGet, "/projects", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	cookies := rec.Result().Cookies()
+	require.NotEmpty(t, cookies)
+	return cookies
+}
+
+// settingsAccess records the project reads and writes made inside settings
+// transactions.
+func (f *desktopSettingsFixture) settingsAccess(t *testing.T) *[]string {
+	t.Helper()
+	calls := &[]string{}
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(&hubstorefakes.HookStore{Store: tx,
+					OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+						*calls = append(*calls, "GetProject")
+						return tx.GetProject(ctx, id)
+					},
+					OnSetProjectDesktopsOptIn: func(ctx context.Context, id string, expected, enabled bool) error {
+						*calls = append(*calls, "SetProjectDesktopsOptIn")
+						return tx.SetProjectDesktopsOptIn(ctx, id, expected, enabled)
+					},
+				})
+			})
+		}}
+	})
+	return calls
+}
+
+// capability reads canConfigureDesktops from the project detail response.
+func capability(t *testing.T, rec *httptest.ResponseRecorder) bool {
+	t.Helper()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got ProjectWithCapabilities
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	return got.CanConfigureDesktops
+}
+
+func TestDesktopSettings_EligibilityOwnerFreshAndRestoredSession(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	fresh := f.web(t, f.users["owner"].Email)
+	cookies := fresh.signIn(t)
+	path := f.path("/desktop-settings")
+
+	rec := fresh.do(t, http.MethodGet, path, "", cookies)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, capability(t, fresh.do(t, http.MethodGet, f.path(""), "", cookies)))
+
+	restored := f.web(t, "")
+	rec = restored.do(t, http.MethodGet, path, "", cookies)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = restored.do(t, http.MethodPut, path, enableBody, cookies)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, f.optedIn(t))
+	assert.True(t, capability(t, restored.do(t, http.MethodGet, f.path(""), "", cookies)))
+}
+
+// An account that is not a direct human gets one refusal for existing, hidden
+// and absent projects, whatever role it holds.
+func TestDesktopSettings_EligibilityRefusedAccounts(t *testing.T) {
+	cases := map[string]struct {
+		email     string
+		create    func(t *testing.T, st store.Store, user *store.User)
+		configure func(f *desktopSettingsFixture, email string)
+		// webSignIn reports whether the web server itself gives the account a
+		// session.
+		webSignIn bool
+		// noOwner: the store refuses this account a project role.
+		noOwner bool
+	}{
+		"service account domain": {email: "robot@demo.iam.gserviceaccount.com", webSignIn: true},
+		"federated account": {email: "fed@ds.test", noOwner: true, create: func(t *testing.T, st store.Store, user *store.User) {
+			// The store assigns a federated row its own synthetic address.
+			issuer, email := "https://issuer.ds.test", user.Email
+			user.Email, user.Role = "", store.UserRoleViewer
+			user.Kind, user.HomeIssuer, user.FederatedEmail = store.UserKindFederated, &issuer, &email
+			require.NoError(t, st.CreateFederatedUser(context.Background(), user))
+		}},
+		"transport identity": {email: "transport@ds.test", webSignIn: true,
+			configure: func(f *desktopSettingsFixture, email string) { f.srv.platformAuthSA = email }},
+		"driver principal": {email: "driver@ds.test", webSignIn: true,
+			configure: func(f *desktopSettingsFixture, email string) {
+				f.srv.proxyDrivers = newDriverPrincipalSet([]string{email})
+			}},
+		"reserved test domain": {email: "someone@" + store.TestFixtureEmailDomain,
+			create: func(t *testing.T, st store.Store, user *store.User) {
+				expires, issuer := time.Now().Add(time.Hour), DevUserID
+				user.Kind, user.ExpiresAt, user.IssuedBy = store.UserKindTestFixture, &expires, &issuer
+				require.NoError(t, st.CreateTestFixtureUser(context.Background(), user))
+			}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			ctx := context.Background()
+			user := &store.User{ID: tid("ds-refused"), Email: tc.email, DisplayName: "x",
+				Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()}
+			if tc.create != nil {
+				tc.create(t, f.st, user)
+			} else {
+				require.NoError(t, f.st.CreateUser(ctx, user))
+			}
+			ensureHubMembership(ctx, f.st, user.ID)
+			f.users["refused"] = user
+			if !tc.noOwner {
+				grantProjectRole(t, f.st, user.ID, f.project.ID, store.ProjectRoleOwner)
+			}
+			hidden := &store.Project{ID: tid("ds-hidden"), Name: "hidden", Slug: "hidden"}
+			require.NoError(t, f.st.CreateProject(ctx, hidden))
+			if tc.configure != nil {
+				tc.configure(f, tc.email)
+			}
+			calls := f.settingsAccess(t)
+
+			sameEverywhere := func(t *testing.T, do func(method, path, body string) *httptest.ResponseRecorder) {
+				for _, method := range []string{http.MethodGet, http.MethodPut} {
+					body := ""
+					if method == http.MethodPut {
+						body = enableBody
+					}
+					existing := do(method, f.path("/desktop-settings"), body)
+					// Request authentication refuses some accounts itself; the
+					// others reach the handler, which answers 403.
+					t.Logf("%s refused with %d", method, existing.Code)
+					assert.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, existing.Code, "%s: %s", method, existing.Body)
+					for _, id := range []string{hidden.ID, tid("ds-absent")} {
+						other := do(method, "/api/v1/projects/"+id+"/desktop-settings", body)
+						assert.Equal(t, existing.Code, other.Code, "%s %s", method, id)
+						assert.Equal(t, existing.Body.String(), other.Body.String(), "%s %s", method, id)
+					}
+				}
+				if detail := do(http.MethodGet, f.path(""), ""); detail.Code == http.StatusOK {
+					assert.False(t, capability(t, detail))
+				}
+			}
+			t.Run("session token", func(t *testing.T) {
+				sameEverywhere(t, func(method, path, body string) *httptest.ResponseRecorder {
+					return browserRequest(t, f.srv, user, method, path, body, nil)
+				})
+			})
+			if tc.webSignIn {
+				fresh := f.web(t, tc.email)
+				cookies := fresh.signIn(t)
+				for session, web := range map[string]desktopSettingsWeb{"fresh": fresh, "restored": f.web(t, "")} {
+					t.Run(session+" web session", func(t *testing.T) {
+						sameEverywhere(t, func(method, path, body string) *httptest.ResponseRecorder {
+							return web.do(t, method, path, body, cookies)
+						})
+					})
+				}
+			}
+			assert.Empty(t, *calls, "no project read or write")
+			assert.False(t, f.optedIn(t))
+		})
+	}
+}
+
+func (f *desktopSettingsFixture) addBinding(t *testing.T, st store.Store, user, email string, verified bool) error {
+	t.Helper()
+	return st.CreateExternalIdentity(context.Background(), &store.ExternalIdentityBinding{
+		ID: tid("ds-binding-" + email), Provider: "google", Issuer: "https://accounts.google.com",
+		Subject: email, UserID: f.users[user].ID, Email: email, EmailVerified: verified,
+	})
+}
+
+// A stored row of a non-human kind is refused even where it holds the owner
+// role. The store refuses to grant that today, so the row is reported by the
+// transaction's reads.
+func TestDesktopSettings_EligibilityNonHumanRow(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	hidden := &store.Project{ID: tid("ds-hidden"), Name: "hidden", Slug: "hidden"}
+	require.NoError(t, f.st.CreateProject(context.Background(), hidden))
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(&hubstorefakes.HookStore{Store: tx, OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+					u, err := tx.GetUser(ctx, id)
+					if err == nil {
+						u.Kind = store.UserKindFederated
+					}
+					return u, err
+				}})
+			})
+		}}
+	})
+	existing := f.put(t, "owner", enableBody)
+	require.Equal(t, http.StatusForbidden, existing.Code, existing.Body.String())
+	for _, id := range []string{hidden.ID, tid("ds-absent")} {
+		other := browserRequest(t, f.srv, f.users["owner"], http.MethodPut, "/api/v1/projects/"+id+"/desktop-settings", enableBody, nil)
+		assert.Equal(t, existing.Code, other.Code, id)
+		assert.Equal(t, existing.Body.String(), other.Body.String(), id)
+	}
+	assert.False(t, f.optedIn(t))
+}
+
+func (f *desktopSettingsFixture) changeOwnerEmail(t *testing.T, email string) {
+	t.Helper()
+	u := *f.users["owner"]
+	u.Email = email
+	require.NoError(t, f.st.UpdateUser(context.Background(), &u))
+}
+
+// Request authentication replaces a session's email with the account's current
+// one, so a session signed in before an email change stays usable.
+func TestDesktopSettings_EligibilitySessionFromBeforeAnEmailChange(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	f.changeOwnerEmail(t, "renamed@ds.test")
+	assert.Equal(t, http.StatusOK, f.put(t, "owner", enableBody).Code)
+}
+
+// The email changes between authentication and the transaction. The caller's
+// email is then accepted only as a verified linked identity of the account.
+func TestDesktopSettings_EligibilityCallerEmailAgainstAccount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bind, verified bool
+		status         int
+	}{
+		"no linked identity": {status: http.StatusForbidden},
+		"unverified alias":   {bind: true, status: http.StatusForbidden},
+		"verified alias":     {bind: true, verified: true, status: http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			owner := f.users["owner"]
+			if tc.bind {
+				require.NoError(t, f.addBinding(t, f.st, "owner", owner.Email, tc.verified))
+			}
+			var reads []string
+			installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+				return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+					f.changeOwnerEmail(t, "renamed@ds.test")
+					return inner.WithTx(ctx, func(tx store.Store) error {
+						return fn(&hubstorefakes.HookStore{Store: tx, OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+							reads = append(reads, id)
+							return tx.GetProject(ctx, id)
+						}})
+					})
+				}}
+			})
+			rec := f.put(t, "owner", enableBody)
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, tc.status == http.StatusOK, f.optedIn(t))
+			if tc.status != http.StatusOK {
+				assert.Empty(t, reads)
+			}
+
+			// The advisory capability applies the same comparison.
+			identity := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, string(ClientTypeWeb))
+			ctx := contextWithIdentity(context.Background(), identity)
+			ctx = authctx.WithCookieBridged(contextWithCredentialContext(ctx, credentialContextForIdentity(identity)))
+			assert.Equal(t, tc.status == http.StatusOK, canConfigureDesktops(ctx, desktopSettingsDeps{s: f.srv}, f.project))
+		})
+	}
+}
+
+func TestDesktopSettings_EligibilityLinkedServiceIdentity(t *testing.T) {
+	const robot = "robot@demo.iam.gserviceaccount.com"
+	for name, tc := range map[string]struct {
+		verified bool
+		status   int
+	}{
+		"verified":   {verified: true, status: http.StatusForbidden},
+		"unverified": {status: http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			require.NoError(t, f.addBinding(t, f.st, "owner", robot, tc.verified))
+			assert.Equal(t, tc.status, f.get(t, "owner").Code)
+			assert.Equal(t, tc.status, f.put(t, "owner", enableBody).Code)
+			assert.Equal(t, tc.status == http.StatusOK, f.optedIn(t))
+			detail := browserRequest(t, f.srv, f.users["owner"], http.MethodGet, f.path(""), "", nil)
+			assert.Equal(t, tc.status == http.StatusOK, capability(t, detail))
+		})
+	}
+}
+
+// A linked service identity committed while the request waits for the project
+// lock is seen before anything about the project is read. The barrier is
+// synthetic: it does not exercise PostgreSQL lock waiting.
+func TestDesktopSettings_EligibilityRecheckedAfterProjectLock(t *testing.T) {
+	f := newDesktopSettingsFixture(t)
+	var reads int
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+			return inner.WithTx(ctx, func(tx store.Store) error {
+				return fn(&hubstorefakes.HookStore{Store: tx,
+					OnLockProjectForMembership: func(ctx context.Context, id string) error {
+						if err := tx.LockProjectForMembership(ctx, id); err != nil {
+							return err
+						}
+						return f.addBinding(t, tx, "owner", "robot@demo.iam.gserviceaccount.com", true)
+					},
+					OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+						reads++
+						return tx.GetProject(ctx, id)
+					},
+				})
+			})
+		}}
+	})
+	rec := f.put(t, "owner", enableBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Zero(t, reads)
+	assert.False(t, f.optedIn(t))
+}
+
+func TestDesktopSettings_EligibilityLookupFaultsFailClosed(t *testing.T) {
+	boom := errors.New("boom")
+	arms := map[string]func(h *hubstorefakes.HookStore){
+		"user": func(h *hubstorefakes.HookStore) {
+			h.OnGetUser = func(context.Context, string) (*store.User, error) { return nil, boom }
+		},
+		"linked identities": func(h *hubstorefakes.HookStore) {
+			h.OnGetExternalIdentitiesByUserID = func(context.Context, string) ([]*store.ExternalIdentityBinding, error) { return nil, boom }
+		},
+	}
+	for name, arm := range arms {
+		t.Run(name+" in the transaction", func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+				return &hubstorefakes.HookStore{Store: inner, OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+					return inner.WithTx(ctx, func(tx store.Store) error {
+						h := &hubstorefakes.HookStore{Store: tx}
+						arm(h)
+						return fn(h)
+					})
+				}}
+			})
+			assert.Equal(t, http.StatusInternalServerError, f.get(t, "owner").Code)
+			rec := f.put(t, "owner", enableBody)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "boom")
+			assert.False(t, f.optedIn(t))
+		})
+		t.Run(name+" for the capability", func(t *testing.T) {
+			f := newDesktopSettingsFixture(t)
+			owner := f.users["owner"]
+			identity := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, string(ClientTypeWeb))
+			ctx := contextWithIdentity(context.Background(), identity)
+			ctx = authctx.WithCookieBridged(contextWithCredentialContext(ctx, credentialContextForIdentity(identity)))
+			deps := desktopSettingsDeps{s: f.srv}
+			require.True(t, canConfigureDesktops(ctx, deps, f.project))
+
+			installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+				h := &hubstorefakes.HookStore{Store: inner}
+				arm(h)
+				return h
+			})
+			assert.False(t, canConfigureDesktops(ctx, deps, f.project))
+		})
+	}
+}
