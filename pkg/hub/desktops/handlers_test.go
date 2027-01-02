@@ -59,6 +59,7 @@ type testDeps struct {
 	isEffectiveMember   func(ctx context.Context, userID, projectID string) (bool, error)
 	hasContinuousMember func(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
 	deniedPrincipals    sync.Map // principal id -> struct{}: simulated project access loss
+	updateOnly          sync.Map // principal id -> struct{}: holds project update but not read
 }
 
 func (d *testDeps) denyProjectAccess(principalID string) {
@@ -75,7 +76,8 @@ func (d *testDeps) ProjectAccessAllowed(ctx context.Context, project *store.Proj
 		return false
 	}
 	_, denied := d.deniedPrincipals.Load(c.PrincipalID)
-	return !denied
+	_, unreadable := d.updateOnly.Load(c.PrincipalID)
+	return !denied && !unreadable
 }
 
 func (d *testDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
@@ -144,6 +146,11 @@ func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 	return c, ok
 }
 func (d *testDeps) ProjectUpdateAllowed(ctx context.Context, project *store.Project) bool {
+	if c, ok := ctx.Value(callerCtxKey{}).(Caller); ok {
+		if _, found := d.updateOnly.Load(c.PrincipalID); found {
+			return true
+		}
+	}
 	return d.ProjectAccessAllowed(ctx, project)
 }
 
@@ -160,7 +167,11 @@ func (d *testDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request
 	if d.authzProjectAccess != nil {
 		return d.authzProjectAccess(w, r, project, mutate)
 	}
-	if !d.ProjectAccessAllowed(r.Context(), project) {
+	allowed := d.ProjectAccessAllowed
+	if mutate {
+		allowed = d.ProjectUpdateAllowed
+	}
+	if !allowed(r.Context(), project) {
 		writeErr(w, http.StatusForbidden, "forbidden", "project access denied")
 		return false
 	}

@@ -24,6 +24,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,4 +281,105 @@ func TestDenialOrder_NotEligibleReservedForConfigurators(t *testing.T) {
 	missing := env.doJSON(t, http.MethodGet, "/api/v1/projects/00000000-0000-4000-8000-000000000000/desktops", "owner-1", store.DesktopPrincipalHuman, nil)
 	assert.Equal(t, missing.StatusCode, resp.StatusCode)
 	assert.Equal(t, decodeBody(t, missing)["_raw"], hidden["_raw"])
+}
+
+// DELETE needs project update and desktop ownership, not project read. A
+// caller who cannot read the project and does not own the desktop gets the
+// missing-desktop answer.
+func TestDenialOrder_UpdateOnlyDeleteException(t *testing.T) {
+	env := newIntentEnv(t, 2)
+	resp := env.create(t, "owner-1", CreateDesktopRequest{Name: "Box", RequestID: "req-box"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	_ = resp.Body.Close()
+	d := env.onlyDesktop(t)
+	del := func(id, principal string) (int, map[string]any) {
+		resp := env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+id, principal, store.DesktopPrincipalHuman, nil)
+		return resp.StatusCode, decodeBody(t, resp)
+	}
+
+	// A reader who does not own the desktop sees the real refusal.
+	status, body := del(d.ID, "reader-2")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "owner_required", errCode(body))
+
+	env.deps.updateOnly.Store("owner-1", struct{}{})
+	env.deps.updateOnly.Store("other-2", struct{}{})
+	status, body = del(d.ID, "other-2")
+	missingStatus, missing := del("00000000-0000-4000-8000-000000000000", "other-2")
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, missingStatus, status)
+	assert.Equal(t, missing["_raw"], body["_raw"])
+	assert.Nil(t, env.onlyDesktop(t).DeletedAt)
+
+	// Ownership without update or read grants nothing.
+	env.deps.updateOnly.Delete("owner-1")
+	env.deps.denyProjectAccess("owner-1")
+	status, body = del(d.ID, "owner-1")
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, missing["_raw"], body["_raw"])
+
+	env.deps.allowProjectAccess("owner-1")
+	env.deps.updateOnly.Store("owner-1", struct{}{})
+	status, body = del(d.ID, "owner-1")
+	assert.Equal(t, http.StatusOK, status, body["_raw"])
+}
+
+// callRecorder records the order of the dispatch-authorization calls made on
+// each transaction.
+type callRecorder struct {
+	store.Store
+	mu  *sync.Mutex
+	txs *[][]string
+}
+
+func (r callRecorder) WithTx(ctx context.Context, fn func(store.Store) error) error {
+	return r.Store.WithTx(ctx, func(tx store.Store) error {
+		rec := &txRecorder{Store: tx}
+		err := fn(rec)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		*r.txs = append(*r.txs, rec.calls)
+		return err
+	})
+}
+
+type txRecorder struct {
+	store.Store
+	calls []string
+}
+
+func (r *txRecorder) LockProjectForMembership(ctx context.Context, id string) error {
+	r.calls = append(r.calls, "LockProjectForMembership")
+	return r.Store.LockProjectForMembership(ctx, id)
+}
+
+func (r *txRecorder) GetProject(ctx context.Context, id string) (*store.Project, error) {
+	r.calls = append(r.calls, "GetProject")
+	return r.Store.GetProject(ctx, id)
+}
+
+func (r *txRecorder) TransitionDesktop(ctx context.Context, id string, guard store.DesktopWriteGuard, t store.DesktopTransition) (*store.Desktop, error) {
+	r.calls = append(r.calls, "TransitionDesktop")
+	return r.Store.TransitionDesktop(ctx, id, guard, t)
+}
+
+// The dispatch authorization takes the project row lock before it reads the
+// Desktops setting. SQLite serializes transactions anyway, so only the call
+// order shows that the lock is there.
+func TestDispatchOrder_LocksProjectBeforeReadingSetting(t *testing.T) {
+	env := newIntentEnv(t, 2)
+	var txs [][]string
+	env.deps.setStore(callRecorder{Store: env.deps.Store(), mu: &sync.Mutex{}, txs: &txs})
+
+	resp := env.create(t, "owner-1", CreateDesktopRequest{Name: "Box", RequestID: "req-box"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	var authorizations [][]string
+	for _, calls := range txs {
+		if slices.Contains(calls, "GetProject") {
+			authorizations = append(authorizations, calls)
+		}
+	}
+	assert.Equal(t, [][]string{{"LockProjectForMembership", "GetProject", "TransitionDesktop"}}, authorizations)
 }
