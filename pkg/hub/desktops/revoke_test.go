@@ -296,6 +296,26 @@ func TestRevoke_PeriodicRecheck_ProjectAccessLoss(t *testing.T) {
 	f.requireControlRevoked(t, "owner-1")
 }
 
+// Opting the project out has no revocation hook: the periodic recheck closes an
+// open stream and releases control, while the experiment and the caller's
+// project access are unchanged.
+func TestRevoke_PeriodicRecheck_ProjectOptOut(t *testing.T) {
+	f := newRevokeFixture(t, "opt-out-stream")
+	f.env.handler.streamRevalidate = 50 * time.Millisecond // set before any stream is served
+	f.createDesktop(t, "owner-1")
+	f.driveAs(t, "owner-1")
+
+	require.NoError(t, f.env.st.SetProjectDesktopsOptIn(context.Background(), f.proj.ID, true, false))
+	requireStreamClosed(t, f.ws)
+	require.Eventually(t, func() bool {
+		d, err := f.env.st.GetDesktop(context.Background(), f.d.ID)
+		return err == nil && d.ControlPaused && d.ActiveOperatorID == ""
+	}, 3*time.Second, 20*time.Millisecond)
+	f.requireControlRevoked(t, "owner-1")
+	assert.True(t, f.env.deps.GlobalDesktopsExperimentEnabled())
+	requireStreamDial403(t, f.env.srv.URL, f.d.ID, "owner-1")
+}
+
 // Turning hub.desktops off closes already-open streams, not just new dials.
 func TestRevoke_FlagOff_ClosesOpenStreams(t *testing.T) {
 	f := newRevokeFixture(t, "flag-off-stream")

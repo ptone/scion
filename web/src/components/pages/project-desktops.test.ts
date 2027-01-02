@@ -792,6 +792,32 @@ describe('scion-page-project-desktops late replies', () => {
     });
   }
 
+  it('drops a late Create reply after a refresh is forbidden', async () => {
+    const m = await mount();
+    const release = await operations.create(m);
+    await refresh(m, 403, { error: { code: 'forbidden', message: 'x' } });
+    release();
+    await settle();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(m.rows() ?? 0).toBe(0);
+    expect(m.el.createDialogOpen).toBe(false);
+  });
+
+  it('resends the same request ID after a refresh is unauthorized', async () => {
+    const m = await mount();
+    await operations.create(m);
+    await refresh(m, 401, { error: { code: 'unauthorized', message: 'x' } });
+    m.sent('POST', LIST)[0].reply(502);
+    await settle();
+
+    void m.el.handleCreateSubmit(new Event('submit'));
+    await settle();
+
+    const posts = m.sent('POST', LIST).map((r) => (r.body as { request_id: string }).request_id);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toBe(posts[0]);
+  });
+
   it('keeps a pending Create when a refresh is throttled', async () => {
     const m = await mount();
     const release = await operations.create(m);
